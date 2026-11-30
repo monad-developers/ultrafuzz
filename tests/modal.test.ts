@@ -2,7 +2,7 @@
 // A fake Volume is a pair of local directories: the files of its writer, and the last commit, which is what a
 // read-only mount and a later mount see. The fake sandbox runs the unpack, pack and stop scripts with the local
 // sh, tar and sha256sum, so the scripts themselves are tested.
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -688,6 +688,66 @@ describe("launch", () => {
     expect(modal.boxes).toEqual([]);
     expect(modal.volumeRequests).toEqual([]);
   });
+  test("a secret that cannot be made leaves no worker request: the store is removed, also after an error that a new try can repair", async () => {
+    const { modal, executor } = world();
+    modal.secrets.fromObject = async () => { throw grpc(14, "UNAVAILABLE: connection refused"); };
+    let failure: unknown;
+    await notices(async () => { failure = await executor.launch(record(), staged(), key).catch(error => error); });
+    expect((failure as Error).message).toContain("UNAVAILABLE: connection refused");
+    expect(failure).toBeInstanceOf(LaunchNotStarted);
+    expect(modal.workers()).toEqual([]);
+    expect(modal.helpers()[0]!.terminated).toEqual([{ wait: true }]);
+    expect(modal.lookups).toHaveLength(1);
+    expect(modal.deleted.map(item => item.name)).toEqual([id]);
+  });
+
+  test("two launches at the same time share one image build and one announcement", async () => {
+    /** Keep every image build of `modal` in flight until the returned function is called. */
+    const heldBuilds = (modal: FakeModal): () => void => {
+      let release!: () => void;
+      const released = new Promise<void>(done => { release = done; });
+      const fromRegistry = modal.images.fromRegistry;
+      const held = (image: Record<string, any>): Record<string, unknown> => ({
+        ...image, dockerfileCommands: (more: string[]) => held(image.dockerfileCommands(more)),
+        build: async (app: { appId: string }) => { await released; return image.build(app); },
+      });
+      modal.images.fromRegistry = tag => held(fromRegistry(tag));
+      return release;
+    };
+    /** Both launches have asked for the app, so both wait for the image. */
+    const bothWait = async (modal: FakeModal) => {
+      for (let turn = 0; turn < 400 && modal.appRequests.length < 2; turn++) await Bun.sleep(5);
+      await Bun.sleep(20);
+    };
+    const { modal, executor } = world();
+    const built = heldBuilds(modal);
+    const printed = await notices(async () => {
+      const both = Promise.all([executor.prepare(record()), executor.prepare(record({}, other))]);
+      await bothWait(modal);
+      built();
+      await both;
+    });
+    expect(modal.builds).toHaveLength(1);
+    expect(printed.match(/Building the worker image/g)).toHaveLength(1);
+
+    // A build that fails is the failure of both launches, and the next launch builds again.
+    const failing = world();
+    failing.modal.buildFailure = grpc(7, "PERMISSION_DENIED: no access to the app");
+    const failed = heldBuilds(failing.modal);
+    let failures: unknown[] = [];
+    await notices(async () => {
+      const both = Promise.all([record(), record({}, other)].map(run => failing.executor.prepare(run).catch(error => error)));
+      await bothWait(failing.modal);
+      failed();
+      failures = await both;
+    });
+    expect(failures).toHaveLength(2);
+    for (const failure of failures) expect(failure).toBe(failing.modal.buildFailure);
+    expect(failing.modal.builds).toHaveLength(1);
+    failing.modal.buildFailure = undefined;
+    await notices(() => failing.executor.prepare(record()));
+    expect(failing.modal.builds).toHaveLength(2);
+  });
 });
 
 describe("observe", () => {
@@ -1021,6 +1081,48 @@ describe("observe", () => {
     const working = plain.modal.worker();
     await plain.executor.observe(working.run);
     expect(working.box.terminated).toEqual([]);
+  });
+
+  test("the store is looked at again after a minute, and a stop that failed is then tried again", async () => {
+    const { modal, executor } = world();
+    modal.store(id, { "run.json": record() });
+    const { box, run } = modal.worker();
+    await executor.observe(run);
+    await executor.observe(run);
+    expect(box.stats).toEqual(["/run-data/complete.json"]);
+    try {
+      setSystemTime(new Date(Date.now() + 61_000));
+      await executor.observe(run);
+      expect(box.stats).toEqual(["/run-data/complete.json", "/run-data/complete.json"]);
+    } finally { setSystemTime(); }
+
+    // A launch without a sandbox: its store is read by a second helper after the minute.
+    const launching = world();
+    launching.modal.store(id, { "run.json": record() });
+    await launching.executor.observe(record());
+    await launching.executor.observe(record());
+    expect(launching.modal.helpers()).toHaveLength(1);
+    try {
+      setSystemTime(new Date(Date.now() + 61_000));
+      await launching.executor.observe(record());
+      expect(launching.modal.helpers()).toHaveLength(2);
+    } finally { setSystemTime(); }
+
+    // A sandbox that stayed alive after its record and could not be stopped is asked to stop again, one minute later.
+    const failing = world();
+    const old = new Date(Date.now() - 120_000);
+    utimesSync(join(failing.modal.store(id, { "complete.json": finished() }), "complete.json"), old, old);
+    const stuck = failing.modal.worker();
+    failing.modal.terminateFailure = new Error("terminate failed");
+    await failing.executor.observe(stuck.run);
+    await failing.executor.observe(stuck.run);
+    expect(stuck.box.terminated).toHaveLength(1);
+    try {
+      setSystemTime(new Date(Date.now() + 61_000));
+      delete failing.modal.terminateFailure;
+      expect(await failing.executor.observe(stuck.run)).toMatchObject({ runtime_id: stuck.box.sandboxId, complete: finished() });
+      expect(stuck.box.terminated).toHaveLength(2);
+    } finally { setSystemTime(); }
   });
 });
 
