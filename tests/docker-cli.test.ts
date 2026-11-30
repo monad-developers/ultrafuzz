@@ -26,10 +26,10 @@ const searchPath = (first: string) => variable("PATH", `${first}:${valueOf("PATH
 
 const environmentWithSearchPath = (first: string): Record<string, string | undefined> => ({ ...process.env, PATH: `${first}:${valueOf("PATH") ?? ""}` })
 
-const directoryWithClient = Effect.fn("directoryWithClient")(function*(script: string, mode = 0o755) {
+const directoryWithClient = Effect.fn("directoryWithClient")(function*(script: string) {
   const fs = yield* FileSystem.FileSystem
   const directory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-docker-cli-test-" }))
-  yield* fs.writeFileString(join(directory, "docker"), `#!/bin/sh\n${script}\n`, { mode })
+  yield* fs.writeFileString(join(directory, "docker"), `#!/bin/sh\n${script}\n`, { mode: 0o755 })
   return directory
 })
 

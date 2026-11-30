@@ -46,6 +46,7 @@ The Docker executor runs one container and one named volume for each run, throug
 - After a failed step the executor removes what never ran. It removes the container only when its state is `created`: a container that ran is evidence and stays. A container that never started has no evidence, but its configuration holds the key, so it goes. Then it removes the volume. Only an answer of Docker counts as a confirmation. When Docker cannot be asked or a removal fails, the launch error is the one reported, and the launch is unconfirmed.
 - This removal runs only after a failure. An interruption removes nothing, because the user may be about to look at what is there.
 - Before the call that creates the container, an interruption ends the launch at once, and what exists stays. From that call to the start, the launch cannot be interrupted: only the answer of the call says whether the daemon has the container, and a container that exists and never starts holds the key for nothing.
+- The interrupt key of the terminal still reaches the docker clients of that part, because they are in the process group of the command. A client that it ends fails its step, and the launch is then settled as after any other failed step.
 - Two failures are unconfirmed although nothing was created: a record that belongs to another executor or has unusable names, and a private directory of the start files that cannot be made.
 
 ## Reading the store

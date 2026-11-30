@@ -337,11 +337,11 @@ live("an archive of a completion record that the tar library refuses fails the s
     expect(yield* TestConsole.errorLines).toEqual([])
   }))
 
-live("a completion record that is not JSON ends as a run without one, with one line on stderr unless the run has ended", () =>
+live("a completion record behind a byte order mark is not JSON: the run ends as a run without one, with one line on stderr unless the run has ended", () =>
   Effect.gen(function*() {
     const docker = dockerThatAnswers({
       "container inspect": () => Effect.succeed(exited({ stdout: `${CONTAINER_ID} exited 3 ${ID}\n` })),
-      "cp": copiesFromStore(archiveWithFile("complete.json", "﻿{}"))
+      "cp": copiesFromStore(archiveWithFile("complete.json", `\uFEFF${JSON.stringify(finished)}`))
     })
     const executor = yield* executorOn(docker)
     expect(yield* executor.observe(launching)).toEqual({ _tag: "Exited", code: 3, runtimeId: CONTAINER_ID })
