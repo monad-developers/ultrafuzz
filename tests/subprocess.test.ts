@@ -8,7 +8,7 @@ import * as it from "./support/effect"
 
 const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
 
-const SUBPROCESS_MODULE = resolve(import.meta.dir, "../src/subprocess.ts")
+const PARENT = resolve(import.meta.dir, "fixtures/subprocess/parent.ts")
 
 const isAlive = (pid: number): boolean => {
   try {
@@ -329,16 +329,7 @@ live("an output file with a limit that cannot be opened is a RedirectError, and 
 live("with the output on the parent's stderr, both streams of the child go to descriptor 2 of this process", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
-    const fs = yield* FileSystem.FileSystem
-    const directory = yield* fs.makeTempDirectoryScoped()
-    yield* fs.writeFileString(`${directory}/parent.ts`, [
-      "import { Effect } from \"effect\"",
-      `import { Subprocess } from ${JSON.stringify(SUBPROCESS_MODULE)}`,
-      "const shown = Subprocess.use((subprocess) => subprocess.run([\"sh\", \"-c\", \"echo shown-out; echo shown-err >&2; exit 6\"], { output: { _tag: \"ParentStderr\" } }))",
-      "const result = await Effect.runPromise(shown.pipe(Effect.provide(Subprocess.layer)))",
-      "process.stdout.write(JSON.stringify(result))"
-    ].join("\n"))
-    const parent = yield* subprocess.run([process.execPath, `${directory}/parent.ts`])
+    const parent = yield* subprocess.run([process.execPath, PARENT, "shown"])
     expect(JSON.parse(parent.stdout)).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 6 }, cutoff: "none" })
     expect(lines(parent.stderr)).toEqual(["shown-out", "shown-err"])
   }))
@@ -480,14 +471,7 @@ live("this process can end while a detached command still runs", () =>
     const subprocess = yield* Subprocess
     const fs = yield* FileSystem.FileSystem
     const directory = yield* fs.makeTempDirectoryScoped()
-    yield* fs.writeFileString(`${directory}/parent.ts`, [
-      "import { Effect } from \"effect\"",
-      `import { Subprocess } from ${JSON.stringify(SUBPROCESS_MODULE)}`,
-      `const left = Subprocess.use((subprocess) => subprocess.detached(["sh", "-c", "sleep 2; echo done > finished; sleep 300"], { cwd: ${JSON.stringify(directory)} }))`,
-      "const pid = await Effect.runPromise(left.pipe(Effect.provide(Subprocess.layer)))",
-      "process.stdout.write(String(pid))"
-    ].join("\n"))
-    const parent = yield* subprocess.run([process.execPath, `${directory}/parent.ts`])
+    const parent = yield* subprocess.run([process.execPath, PARENT, "left", directory])
     const pid = Number(parent.stdout)
     yield* Effect.addFinalizer(() => Effect.sync(() => killGroup(pid)))
     expect(parent.ending).toEqual({ _tag: "Exited", code: 0 })

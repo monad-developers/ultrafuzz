@@ -30,6 +30,7 @@
     "tests/console.test.ts",
     "tests/effect-diagnostics.test.ts",
     "tests/fixtures/runtime",
+    "tests/fixtures/subprocess",
     "tests/legacy.test.ts",
     "tests/lint.test.ts",
     "tests/lock.test.ts",
