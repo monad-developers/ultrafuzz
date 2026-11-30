@@ -389,9 +389,9 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         if (record.state === "prepared") return yield* reconcilePrepared(record)
         const readBeforeObservation = { state: record.state, runtime_id: record.executor.runtime_id, error: record.error }
         const ended = record.state === "finished"
-        const asked = yield* Effect.result(Effect.flatMap(executors.get(record.executor.name), (executor) => executor.observe(record)))
+        const answer = Effect.flatMap(executors.get(record.executor.name), (executor) => executor.observe(record))
+        const asked = ended ? yield* Effect.result(defectAsFailure(answer)) : Result.succeed(yield* answer)
         if (Result.isFailure(asked)) {
-          if (!ended) return yield* asked.failure
           yield* Console.error(
             `Run ${id}: the ${record.executor.name} executor could not be asked again for the completion record (${redactedSentence(asked.failure)}). The run stays as it is.`
           )

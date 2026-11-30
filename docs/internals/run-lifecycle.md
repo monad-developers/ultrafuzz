@@ -62,7 +62,7 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 - A `launching` run has no `unknown_since`. Its 30 minutes count from the hand-over to the executor (`started_at`), because the preparation before it can take longer.
 - Each engine writes the warning of an unknown run once for each row of such answers. A second command writes it again, with the minutes that are left.
 - A run that ended without a completion record has the mark `unrecorded`. Each later `status` asks the executor about it again, because the record can show later and "lost" can be wrong. A completion record replaces the verdict, and the run is collected again. A runtime that is alive drops the end, and the run is `running` again. An exit code for a run that was ended as `lost` corrects the end to `error` and keeps `finished_at`. The same answer as before changes nothing.
-- An executor that cannot be asked does not fail the status of a run that has ended. The verdict stays, one line is written, and the collection goes on, because the collected package does not need the executor.
+- An executor that cannot be asked, or that throws when it is asked, does not fail the status of a run that has ended. The verdict stays, one line is written, and the collection goes on, because the collected package does not need the executor. For a run that is active the failure of the executor fails the status call, and a throw is passed on as it was thrown.
 
 ## Collection and publication
 

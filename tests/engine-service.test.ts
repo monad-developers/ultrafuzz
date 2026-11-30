@@ -4,13 +4,13 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
 import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, RecoveryRefused, WaitGaveUp, type WatchEvent } from "../src/engine"
-import { type CancelAnswer, type Observation, storedRunRecord, type Submission } from "../src/executor"
+import { type CancelAnswer, ExecutorRegistry, type Observation, storedRunRecord, type Submission } from "../src/executor"
 import { ForcedCollectionFailed, Publisher, RunReconciler } from "../src/reconciler"
 import { RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import * as it from "./support/effect"
-import { engineWith, type FakeExecutor, registryOf } from "./support/engine"
+import { engineWith, executorOf, type FakeExecutor, registryOf } from "./support/engine"
 import { temporaryDirectory, workspaceAt } from "./support/workspace"
 
 const KEY = "ULTRAFUZZ_ENGINE_SERVICE_TEST_KEY"
@@ -512,4 +512,35 @@ live("a completion record without the list of omitted paths is a failed collecti
     ])
     expect(value.waited).toMatchObject({ state: "finished", collection: { state: "failed" } })
     expect(err).toBe("Runs watched: 2. Not settled: 1. A cycle starts every 0 seconds.\n")
+  }))
+
+live("an executor that throws when it is asked again does not fail the status of a run that has ended, and its throw is passed on for a run that is active", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const bug = new TypeError("the adapter has a bug")
+    const adapter: { broken: boolean; observation: Observation } = { broken: false, observation: { _tag: "Alive" } }
+    const working = executorOf(fake({
+      launch: async () => "runtime-1",
+      observe: async () => adapter.observation,
+      downloadOutputs: async ({ destination }) => outputsOfAWorker(destination)
+    }))
+    const executors = ExecutorRegistry.loadedOnceBy(() =>
+      Effect.succeed({ ...working, observe: (record) => adapter.broken ? Effect.die(bug) : working.observe(record) })
+    )
+    const worked = Effect.gen(function*() {
+      const engine = yield* Engine
+      const run = yield* engine.launch({ repository: "example", label: "ended" })
+      adapter.broken = true
+      const whileActive = yield* Effect.exit(engine.status(run.id))
+      adapter.broken = false
+      adapter.observation = { _tag: "Exited", code: 1 }
+      const ended = yield* engine.status(run.id)
+      adapter.broken = true
+      return { run, whileActive, ended, askedAgain: yield* engine.status(run.id) }
+    }).pipe(Effect.provide(engineWith({ home, executors })), Effect.provideService(HostEnvironment, environment))
+    const { value, err } = yield* processOutput(worked)
+    expect(Result.getOrThrow(Exit.findDefect(value.whileActive))).toBe(bug)
+    expect(value.ended).toMatchObject({ state: "finished", end: "error", exit_code: 1, unrecorded: true, collection: { state: "collected" } })
+    expect(value.askedAgain).toEqual(value.ended)
+    expect(err).toBe(`Run ${value.run.id}: the docker executor could not be asked again for the completion record (the adapter has a bug). The run stays as it is.\n`)
   }))
