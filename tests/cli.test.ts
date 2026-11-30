@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { endHeldProcess, main } from "../src/cli";
 import { initWorkspace } from "../src/config";
-import type { Publisher, WatchOptions } from "../src/engine";
+import type { Publisher } from "../src/engine";
 import { unansweredRequest, unansweredRequests, type ExecutorSource } from "../src/executor";
 import { writeRun } from "../src/store";
 import type { RunRecord } from "../src/types";

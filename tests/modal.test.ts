@@ -96,6 +96,12 @@ function tarEntry(name: string, type = "0", body = "", target = ""): Buffer {
 const tarEnd = Buffer.alloc(1024);
 
 class FakeSandbox {
+  private modal: FakeModal;
+  readonly sandboxId: string;
+  readonly options: Record<string, any>;
+  private store: string | null;
+  private readOnly: boolean;
+  private volume: string | null;
   execs: string[][] = [];
   /** The options of each exec() call. */
   execOptions: Array<Record<string, unknown> | undefined> = [];
@@ -107,7 +113,9 @@ class FakeSandbox {
   exit: number | null = null;
   private disk = scratch();
   /** `store` is the directory that the mount shows, `volume` the name of its Volume. */
-  constructor(private modal: FakeModal, readonly sandboxId: string, readonly options: Record<string, any>, private store: string | null, private readOnly: boolean, private volume: string | null = null) {}
+  constructor(modal: FakeModal, sandboxId: string, options: Record<string, any>, store: string | null, readOnly: boolean, volume: string | null = null) {
+    this.modal = modal; this.sandboxId = sandboxId; this.options = options; this.store = store; this.readOnly = readOnly; this.volume = volume;
+  }
 
   /** What a lookup or a creation gives to the client. Like the SDK's object, it fails after detach(), and each one is detached by itself. */
   handle(): FakeSandbox {
@@ -223,12 +231,12 @@ class FakeModal {
   pending = new Set<string>();
   /** When true, the commit at the end of a sandbox is not visible at once, also for a caller that waited. */
   delayed = false;
-  volumeRequests: Array<{ name: string; params?: Record<string, unknown> }> = [];
-  deleted: Array<{ name: string; params?: Record<string, unknown> }> = [];
-  appRequests: Array<{ name: string; params?: Record<string, unknown> }> = [];
+  volumeRequests: Array<{ name: string; params?: Record<string, unknown> | undefined }> = [];
+  deleted: Array<{ name: string; params?: Record<string, unknown> | undefined }> = [];
+  appRequests: Array<{ name: string; params?: Record<string, unknown> | undefined }> = [];
   boxes: FakeSandbox[] = [];
   named = new Map<string, FakeSandbox>();
-  lookups: Array<{ app: string; name: string; params?: Record<string, unknown> }> = [];
+  lookups: Array<{ app: string; name: string; params?: Record<string, unknown> | undefined }> = [];
   builds: Array<{ base: string; commands: string[]; app: string }> = [];
   imageIds: string[] = [];
   /** What each secrets.fromObject() call received. The returned object does not hold it. */
@@ -243,18 +251,18 @@ class FakeModal {
   archive?: Buffer;
   /** What logs.tail() gives for a worker sandbox. */
   output: string[] = [];
-  logFailure?: Error;
+  logFailure?: Error | undefined;
   /** Exit codes of commands, by their first word. */
   exits = new Map<string, number>();
   stderr = "";
   corrupt = false;
   unavailable = false;
   /** Every build fails with `buildFailure`. The errors in `buildFailures` come first, one for each build. */
-  buildFailure?: Error;
+  buildFailure?: Error | undefined;
   buildFailures: Error[] = [];
   copyFailure?: Error;
   /** When set, copyToLocal() writes its file only after this promise. */
-  copyWait?: Promise<void>;
+  copyWait?: Promise<void> | undefined;
   /** What the wait for the end of a command throws, as the SDK does at the time limit of the command. */
   waitFailure?: Error;
   pollFailure?: Error;

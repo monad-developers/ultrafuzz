@@ -47,13 +47,13 @@ export interface WatchRow { id: string; run: RunRecord | null; gave_up: boolean 
 export interface WatchOptions {
   /** Watch these runs only. Without IDs: the runs of `label`, or every run that is not settled. */
   ids?: string[];
-  label?: string;
+  label?: string | undefined;
   /** The pause between cycles, in milliseconds. */
   interval?: number;
   once?: boolean;
   attempts?: number;
   /** The pause before the second attempt of a failed collection or publication, in milliseconds. Each later pause is twice as long. */
-  retry?: number;
+  retry?: number | undefined;
   /** A run is given up when every status call for it failed for this long, in milliseconds. */
   patience?: number;
   /** An abort ends the watch after the run that is being refreshed. */

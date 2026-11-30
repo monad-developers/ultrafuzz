@@ -18,7 +18,7 @@ export const WORKER_COMMAND = ["sh", "-c", `mkdir -p /opt/ultrafuzz && cp -R ${R
  * undefined when the platform no longer knows the runtime.
  * `complete` is the worker's complete.json, when it reached the durable store.
  */
-export interface Observation { code: number | null | undefined; runtime_id?: string; complete: RunRecord | null }
+export interface Observation { code: number | null | undefined; runtime_id?: string | undefined; complete: RunRecord | null }
 
 /**
  * A launch that failed, when the executor is sure that nothing of the run is left on the platform: nothing was

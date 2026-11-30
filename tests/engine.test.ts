@@ -21,20 +21,21 @@ afterEach(async () => {
 });
 
 class Cloud implements Executor {
+  private home: string;
   records = new Map<string, RunRecord>();
   reports = new Map<string, string>();
   cancelled: string[] = [];
   launches = 0;
   downloads = 0;
   observations = 0;
-  downloadFailure?: string;
-  onDownload?: () => Promise<void>;
+  downloadFailure?: string | undefined;
+  onDownload?: (() => Promise<void>) | undefined;
   /** When set, `observe` returns this instead of the state of the fake remote record. */
-  observation?: Observation;
-  onPrepare?: (record: RunRecord) => Promise<void>;
+  observation?: Observation | undefined;
+  onPrepare?: ((record: RunRecord) => Promise<void>) | undefined;
   outputs = new Map<string, Record<string, string | Buffer>>();
-  onLaunch?: (record: RunRecord) => Promise<void>;
-  constructor(private home: string) {}
+  onLaunch?: ((record: RunRecord) => Promise<void>) | undefined;
+  constructor(home: string) { this.home = home; }
   async prepare(record: RunRecord): Promise<void> { await this.onPrepare?.(record); }
   async launch(record: RunRecord, stage: string, key: string): Promise<string> {
     expect((await readRun(this.home, record.id)).state).toBe("launching");

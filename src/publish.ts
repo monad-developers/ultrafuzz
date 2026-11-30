@@ -14,8 +14,10 @@ interface PullRequest { number: number; state: "OPEN" | "CLOSED" | "MERGED"; url
  */
 export class ResultsMerged extends Error {
   /** `pr_url` is the merged pull request. A local record can be without it: a recovered run, or a first publication that failed after the request was made. */
-  constructor(id: string, readonly pr_url?: string) {
+  readonly pr_url: string | undefined;
+  constructor(id: string, pr_url?: string) {
     super(`Results for ${id} were already merged; these artifacts differ. Preserve the merged result and publish a new run.`);
+    this.pr_url = pr_url;
     this.name = "ResultsMerged";
   }
 }

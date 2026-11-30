@@ -18,7 +18,7 @@ export interface HarnessContext {
   workspace: string;
   raw: string;
   model: string;
-  effort?: string;
+  effort?: string | undefined;
 }
 const executables: Record<Harness, string> = { "claude-code": "claude", opencode: "opencode", codex: "codex" };
 export const unknownUsage = (): Usage => ({ input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unavailable" });

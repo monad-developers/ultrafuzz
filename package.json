@@ -11,7 +11,7 @@
   "scripts": {
     "dev": "bun src/cli.ts",
     "build": "bun scripts/build.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun --bun tsc --noEmit",
     "test": "bun test",
     "test:docker": "ULTRAFUZZ_DOCKER_TEST=1 bun test ./tests/docker.integration.test.ts --timeout 1800000",
     "test:modal": "ULTRAFUZZ_MODAL_TEST=1 bun test ./tests/modal.integration.test.ts --timeout 1800000",

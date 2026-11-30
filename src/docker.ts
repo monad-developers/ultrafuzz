@@ -210,8 +210,13 @@ interface Container { id: string; status: string; exit: number }
 
 /** Docker adapter: one container and one named volume per run, driven through the docker command. */
 export class DockerExecutor implements Executor {
+  private readonly runner: DockerRunner;
+  private readonly root: string;
   /** `root` holds the Dockerfile, dist/worker.js and plugins/. Tests point it at a fixture. */
-  constructor(private readonly runner: DockerRunner = commandRunner(), private readonly root: string = ROOT) {}
+  constructor(runner: DockerRunner = commandRunner(), root: string = ROOT) {
+    this.runner = runner;
+    this.root = root;
+  }
 
   private async run(args: string[], options?: DockerOptions): Promise<DockerResult> {
     try { return await this.runner(args, options); }

@@ -3,7 +3,7 @@ import { createReadStream, createWriteStream } from "node:fs";
 import { pipeline } from "node:stream/promises";
 import { chmod, mkdir, readFile, readdir, readlink, rm, stat } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
-import { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError, type App, type Image, type Sandbox, type Volume } from "modal";
+import { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError, type App, type AppFromNameParams, type Image, type Sandbox, type SandboxFromNameParams, type Volume, type VolumeDeleteParams, type VolumeFromNameParams } from "modal";
 import { c as createTar, t as listTar, x as extractTar, type ReadEntry } from "tar";
 import { LaunchNotStarted, RUN_ROOT, WORKER_COMMAND, stageRuntime, startingJob, storedRecord, unansweredRequest, type Executor, type Observation } from "./executor";
 import type { Config, ExecutorRecord, ModalConfig, RunRecord } from "./types";
@@ -177,6 +177,12 @@ export function dockerInstructions(text: string): { base: string; commands: stri
  * `root` holds the Dockerfile, dist/worker.js and plugins/.
  */
 export class ModalExecutor implements Executor {
+  private readonly connect: () => ModalClient;
+  private readonly root: string;
+  private readonly settle: number;
+  private readonly part: string;
+  private readonly look: number;
+  private readonly copy: number;
   private client?: ModalClient;
   private readonly images = new Map<string, Promise<Image>>();
   /** When the store of a running sandbox was last looked at, by run ID. */
@@ -186,7 +192,13 @@ export class ModalExecutor implements Executor {
   /** `settle` is the pause in milliseconds between two looks for a completion record that is not visible yet, and between two tries of an image build. */
   /** `look` is the longest wait in milliseconds for one look at a file in a running worker sandbox. */
   /** `copy` is the longest time in milliseconds for the copy of the outputs of a run, from the start of its helper. */
-  constructor(private readonly connect: () => ModalClient = sharedClient, private readonly root: string = ROOT, private readonly settle = 5000, private readonly part = PART_SIZE, private readonly look = LOOK_LIMIT, private readonly copy = COLLECT_SECONDS * 1000 - COPY_MARGIN) {
+  constructor(connect: () => ModalClient = sharedClient, root: string = ROOT, settle = 5000, part = PART_SIZE, look = LOOK_LIMIT, copy = COLLECT_SECONDS * 1000 - COPY_MARGIN) {
+    this.connect = connect;
+    this.root = root;
+    this.settle = settle;
+    this.part = part;
+    this.look = look;
+    this.copy = copy;
     if (!/^[1-9]\d*[KMG]?$/.test(part)) throw new Error("Invalid archive part size");
   }
 
@@ -203,12 +215,12 @@ export class ModalExecutor implements Executor {
   }
 
   private app(place: Place): Promise<App> {
-    return this.modal.apps.fromName(place.app, { environment: place.environment, createIfMissing: true });
+    return this.modal.apps.fromName(place.app, { environment: place.environment, createIfMissing: true } as AppFromNameParams);
   }
 
   /** The store of a run. Null when Modal has no Volume with this name. */
   private async store(place: Place, name: string): Promise<Volume | null> {
-    try { return await this.modal.volumes.fromName(name, { environment: place.environment }); }
+    try { return await this.modal.volumes.fromName(name, { environment: place.environment } as VolumeFromNameParams); }
     catch (error) { if (error instanceof NotFoundError) return null; throw error; }
   }
 
@@ -262,7 +274,7 @@ export class ModalExecutor implements Executor {
   private async find(record: RunRecord, byName = false): Promise<Sandbox> {
     const config = handles(record);
     return config.runtime_id && !byName ? this.modal.sandboxes.fromId(config.runtime_id)
-      : this.modal.sandboxes.fromName(config.app, record.id, { environment: config.environment, includeTerminated: true });
+      : this.modal.sandboxes.fromName(config.app, record.id, { environment: config.environment, includeTerminated: true } as SandboxFromNameParams);
   }
 
   /**
@@ -271,11 +283,11 @@ export class ModalExecutor implements Executor {
    */
   private async discard(config: ModalRecord, id: string): Promise<boolean> {
     try {
-      (await this.modal.sandboxes.fromName(config.app, id, { environment: config.environment, includeTerminated: true })).detach();
+      (await this.modal.sandboxes.fromName(config.app, id, { environment: config.environment, includeTerminated: true } as SandboxFromNameParams)).detach();
       return false;
     } catch (error) {
       if (!(error instanceof NotFoundError)) return false;
-      return this.modal.volumes.delete(config.volume_name, { environment: config.environment, allowMissing: true }).then(() => true, () => false);
+      return this.modal.volumes.delete(config.volume_name, { environment: config.environment, allowMissing: true } as VolumeDeleteParams).then(() => true, () => false);
     }
   }
 
@@ -302,7 +314,7 @@ export class ModalExecutor implements Executor {
     } catch (error) { throw new LaunchNotStarted(error); } // Nothing was created for the run.
     let requested = false;
     try {
-      const store = await client.volumes.fromName(config.volume_name, { environment: config.environment, createIfMissing: true, version: 2 });
+      const store = await client.volumes.fromName(config.volume_name, { environment: config.environment, createIfMissing: true, version: 2 } as VolumeFromNameParams);
       await this.helper(app, store, true, async sandbox => {
         await upload(sandbox, staging);
         // Modal ends the sandbox after 24 hours at most, so a run of that length gets a deadline that leaves the slack.

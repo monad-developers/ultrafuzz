@@ -9,10 +9,10 @@ export type ExecutorName = (typeof EXECUTORS)[number];
 export interface RepositoryConfig {
   url: string;
   /** Optional: only needed for runs launched with publication enabled. */
-  results_repository?: string;
-  scope?: string;
+  results_repository?: string | undefined;
+  scope?: string | undefined;
   /** Optional commit, tag or branch to audit. Without it the default branch is cloned. */
-  revision?: string;
+  revision?: string | undefined;
 }
 
 /** Settings every executor shares. The timeout covers continuation and export time. */
@@ -20,19 +20,19 @@ export interface ExecutorResources {
   cpu: number;
   memory_mib: number;
   timeout_seconds: number;
-  image?: string;
+  image?: string | undefined;
 }
 export type DockerConfig = ExecutorResources;
 export interface ModalConfig extends ExecutorResources {
   app: string;
-  environment?: string;
+  environment?: string | undefined;
 }
 
 export interface Config {
-  defaults: { executor: ExecutorName; harness: Harness; model: string; effort?: string; audit_profile: string };
+  defaults: { executor: ExecutorName; harness: Harness; model: string; effort?: string | undefined; audit_profile: string };
   /** Only the table of the selected executor is required. */
-  docker?: DockerConfig;
-  modal?: ModalConfig;
+  docker?: DockerConfig | undefined;
+  modal?: ModalConfig | undefined;
   openrouter: { key_env: string };
   repositories: Record<string, RepositoryConfig>;
 }
@@ -76,9 +76,9 @@ export interface RunRecord {
   id: string;
   label: string;
   ultrafuzz_version: string;
-  source: { repository: string; commit: string; scope?: string };
+  source: { repository: string; commit: string; scope?: string | undefined };
   profile: { name: string; sha256: string };
-  harness: { name: Harness; version?: string; model: string; effort?: string };
+  harness: { name: Harness; version?: string | undefined; model: string; effort?: string | undefined };
   state: "prepared" | "launching" | "running" | "finished";
   status: "pending" | "succeeded" | "failed";
   end: "completed" | "error" | "timeout" | "cancelled" | "lost" | null;
@@ -135,7 +135,7 @@ interface ExecutorHandles extends ExecutorResources {
   runtime_id: string | null;
 }
 export type ExecutorRecord =
-  | (ExecutorHandles & { name: "modal"; app: string; environment?: string })
+  | (ExecutorHandles & { name: "modal"; app: string; environment?: string | undefined })
   | (ExecutorHandles & { name: "docker"; container_name: string });
 
 // This file is staged in the per-run durable store. Credentials are never part of it.
@@ -152,17 +152,17 @@ export interface WorkerJob {
 export interface LaunchOptions {
   repository: string;
   label: string;
-  audit_profile?: string;
-  executor?: ExecutorName;
+  audit_profile?: string | undefined;
+  executor?: ExecutorName | undefined;
   /** Commit, tag or branch to audit; overrides the repository's configured revision. */
   revision?: string;
   /** Publication is off unless this is true. */
   publish?: boolean;
-  harness?: Harness;
-  model?: string;
-  effort?: string;
-  properties?: string;
-  key_env?: string;
+  harness?: Harness | undefined;
+  model?: string | undefined;
+  effort?: string | undefined;
+  properties?: string | undefined;
+  key_env?: string | undefined;
   inputs?: Array<{ name: string; path?: string; repository?: string; revision?: string }>;
-  timeout_seconds?: number;
+  timeout_seconds?: number | undefined;
 }

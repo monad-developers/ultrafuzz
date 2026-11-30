@@ -73,7 +73,7 @@ function contents(directory: string): string {
 
 /** A small model of the Docker Engine. It records every call and answers like the docker command. */
 class FakeDocker {
-  calls: Array<{ args: string[]; options?: DockerOptions }> = [];
+  calls: Array<{ args: string[]; options?: DockerOptions | undefined }> = [];
   info: Partial<DockerResult> = { stdout: "8 16777216000 linux\n" };
   images = new Set<string>(["example/worker:1"]);
   containers = new Map<string, { id: string; status: string; exit: number; run: string; volume?: string }>();

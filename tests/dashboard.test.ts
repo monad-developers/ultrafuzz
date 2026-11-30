@@ -48,7 +48,7 @@ async function dashboard(overrides: Partial<Executor> = {}, patience?: number) {
   const stderr = process.stderr.write;
   process.stderr.write = (() => true) as typeof process.stderr.write; // The start notice stays out of the test output.
   try { servers.push(await serveDashboard(home, port, async () => executor, undefined, patience)); } finally { process.stderr.write = stderr; }
-  const get = (path: string, headers?: Record<string, string>) => fetch(`http://127.0.0.1:${port}${path}`, { headers });
+  const get = (path: string, headers?: Record<string, string>) => fetch(`http://127.0.0.1:${port}${path}`, { headers } as RequestInit);
   const post = (path: string, body: unknown, headers: Record<string, string> = { "x-ultrafuzz-client": "dashboard" }) =>
     fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
   return { home, port, calls, get, post };
@@ -280,10 +280,11 @@ test("a busy lock after a failed status check changes nothing: the mark stays, a
 
 /** A small stand-in for a DOM element: what web/app.js reads and writes. */
 class FakeElement {
+  readonly tag: string;
   children: FakeElement[] = []; textContent = ""; className = ""; title = ""; value = ""; href = ""; target = ""; rel = ""; type = "";
   hidden = false; disabled = false; required = false;
   private parts = new Map<string, FakeElement>();
-  constructor(readonly tag: string) {}
+  constructor(tag: string) { this.tag = tag; }
   append(...nodes: FakeElement[]) { this.children.push(...nodes); }
   replaceChildren(...nodes: FakeElement[]) { this.children = nodes; }
   addEventListener() {}

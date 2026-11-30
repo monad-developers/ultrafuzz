@@ -195,7 +195,7 @@ export async function runInvocation(context: HarnessContext, prompt: string, cut
  * With `skipped`, a directory or an entry that cannot be read is counted there and the walk continues: a tool that
  * still runs can remove a file between the listing and the look at it.
  */
-function* workspaceFiles(root: string, skipped?: { count: number; first?: string }): Generator<string> {
+function* workspaceFiles(root: string, skipped?: { count: number; first?: string | undefined }): Generator<string> {
   const fail = (error: unknown) => { if (!skipped) throw error; skipped.count++; skipped.first ??= String(error); };
   let names: string[] = [];
   try { names = readdirSync(root); } catch (error) { fail(error); }

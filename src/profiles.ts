@@ -97,7 +97,7 @@ export async function stageProfile(profile: Profile, destination: string): Promi
 export interface PromptContext {
   repository: string;
   commit: string;
-  scope?: string;
+  scope?: string | undefined;
   workspace: string;
   output_dir: string;
   reference_dir: string;
