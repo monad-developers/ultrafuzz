@@ -59,7 +59,7 @@ export const lock = Effect.fn("Lock.lock")((file: string, policy: LockPolicy) =>
         Effect.timeoutOption(RELEASE_LIMIT)
       )
   ).pipe(
-    Effect.retry({ times: policy.retries, schedule: Schedule.spaced(policy.every), while: (error) => error._tag === "LockBusy" }),
+    Effect.retry({ times: policy.retries, schedule: Schedule.spaced(policy.every) }),
     Effect.asVoid
   )
 )

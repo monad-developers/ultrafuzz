@@ -2,7 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
-import { join } from "node:path"
+import { dirname, join } from "node:path"
 import { Cause, Effect, Exit, Fiber, FileSystem, type Scope } from "effect"
 import lockfile from "proper-lockfile"
 import { lock, LockBusy, LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "../src/lock"
@@ -21,6 +21,8 @@ const lockTarget = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   return join(yield* fs.makeTempDirectoryScoped(), "operation")
 })
+
+const unlockableTarget = Effect.map(lockTarget, (file) => join(file, "no-such-directory/operation"))
 
 const during = <A, E, R, LE>(taken: Effect.Effect<void, LE, Scope.Scope>, body: Effect.Effect<A, E, R>) =>
   Effect.scoped(Effect.andThen(taken, body))
@@ -129,14 +131,17 @@ live("a lock directory that was removed inside the scope does not fail the relea
     expect([yield* isHeld(file), yield* fs.exists(`${file}.lock`)]).toEqual([false, false])
   }))
 
-live("a path that cannot be locked fails with LockFailed, in the words and with the code of the system, without a retry", () =>
+live("a path that cannot be locked fails with LockFailed after the tries of its policy, in the words and with the code of the system", () =>
   Effect.gen(function*() {
-    const file = join(yield* lockTarget, "no-such-directory/operation")
+    const file = yield* unlockableTarget
     const started = performance.now()
-    const error = yield* Effect.flip(during(lock(file, { ...quick, retries: 50, every: "100 millis" }), Effect.void))
+    const error = yield* Effect.flip(during(lock(file, quick), Effect.void))
+    const waited = performance.now() - started
+    expect(error).toBeInstanceOf(LockFailed)
     expect(error).toMatchObject({ _tag: "LockFailed", file, code: "ENOENT" })
     expect(error.message).toStartWith("ENOENT: no such file or directory")
-    expect(performance.now() - started).toBeLessThan(1000)
+    expect(waited).toBeGreaterThanOrEqual(190)
+    expect(waited).toBeLessThan(1500)
   }))
 
 it.effect("the two policies have the numbers of the locks before the migration", () =>
@@ -145,10 +150,14 @@ it.effect("the two policies have the numbers of the locks before the migration",
     expect(operationPolicy).toEqual({ stale: "30 seconds", update: "10 seconds", retries: 120, every: "250 millis" })
   }))
 
-const pausesBeforeGivingUp = Effect.fn("pausesBeforeGivingUp")(function*(policy: LockPolicy, every: number) {
+interface GivingUp {
+  readonly file: string
+  readonly policy: LockPolicy
+  readonly every: number
+}
+
+const pausesBeforeGivingUp = Effect.fn("pausesBeforeGivingUp")(function*({ file, policy, every }: GivingUp) {
   const time = yield* TestTime
-  const file = yield* lockTarget
-  yield* lock(file, policy)
   const pauses = { count: 0 }
   const error = yield* time.intercept(Effect.flip(during(lock(file, policy), Effect.void)), {
     every,
@@ -162,6 +171,33 @@ const pausesBeforeGivingUp = Effect.fn("pausesBeforeGivingUp")(function*(policy:
 
 timed("a busy registry lock is given up after 50 pauses of 20 ms, and a busy operation lock after 120 pauses of 250 ms", () =>
   Effect.gen(function*() {
-    expect(yield* pausesBeforeGivingUp(registryPolicy, 20)).toEqual({ tag: "LockBusy", pauses: 50 })
-    expect(yield* pausesBeforeGivingUp(operationPolicy, 250)).toEqual({ tag: "LockBusy", pauses: 120 })
+    const registry = yield* lockTarget
+    const operation = yield* lockTarget
+    yield* lock(registry, registryPolicy)
+    yield* lock(operation, operationPolicy)
+    expect(yield* pausesBeforeGivingUp({ file: registry, policy: registryPolicy, every: 20 })).toEqual({ tag: "LockBusy", pauses: 50 })
+    expect(yield* pausesBeforeGivingUp({ file: operation, policy: operationPolicy, every: 250 })).toEqual({ tag: "LockBusy", pauses: 120 })
+  }))
+
+timed("a path that cannot be locked is tried as often as a busy lock: 50 pauses of 20 ms for the registry lock, 120 pauses of 250 ms for the operation lock", () =>
+  Effect.gen(function*() {
+    const file = yield* unlockableTarget
+    expect(yield* pausesBeforeGivingUp({ file, policy: registryPolicy, every: 20 })).toEqual({ tag: "LockFailed", pauses: 50 })
+    expect(yield* pausesBeforeGivingUp({ file, policy: operationPolicy, every: 250 })).toEqual({ tag: "LockFailed", pauses: 120 })
+  }))
+
+timed("a taker whose tries fail for another reason than a held lock gets the lock when the reason is gone", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const fs = yield* FileSystem.FileSystem
+    const file = yield* unlockableTarget
+    const tries = { failed: 0 }
+    const held = yield* time.intercept(during(lock(file, registryPolicy), isHeld(file)), {
+      every: 20,
+      between: (cycle) => {
+        tries.failed = cycle
+        return cycle === 3 ? Effect.orDie(fs.makeDirectory(dirname(file), { recursive: true })) : Effect.void
+      }
+    })
+    expect({ held, failedTries: tries.failed }).toEqual({ held: true, failedTries: 3 })
   }))
