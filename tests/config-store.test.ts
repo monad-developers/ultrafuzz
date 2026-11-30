@@ -56,7 +56,7 @@ test("workspace init installs profiles and preserves user config and profile edi
   const loaded = await loadConfig(home);
   expect(loaded.repositories.sample!.results_repository).toBe("example/results");
   expect(loaded.repositories.sample!.revision).toBe("v1.2.3");
-  expect((await profilesOfWorkspace(home)).map(profile => profile.directory)).toContain(join(home, "prompts/v2/stateful-fuzzing"));
+  expect((await profilesOfWorkspace(home)).map(profile => profile.directory).sort()).toEqual(["v2/pareto", "v2/property-specification-collaborative", "v2/stateful-fuzzing"].map(name => join(home, "prompts", name)));
   await writeFile(config, text.replace('harness = "opencode"', 'harness = "unsupported"'));
   await expect(loadConfig(home)).rejects.toThrow("defaults.harness");
   await writeFile(config, text.replace("timeout_seconds = 21600", "timeout_seconds = 60"));
