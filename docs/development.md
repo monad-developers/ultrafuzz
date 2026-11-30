@@ -6,11 +6,25 @@ This page describes the checks, the two live tests and the CI workflows.
 bun run check
 ```
 
-`check` runs the type checker, the unit tests (`bun test`), the Python tests of the Pareto tools and the build. It needs Bun, Git and Python 3.11 or later. It needs no Docker, no Modal account and no key. You can also run the Pareto tests alone:
+`check` runs six steps in this order and stops at the first one that fails. It needs Bun, Git and Python 3.11 or later. It needs no Docker, no Modal account and no key. Every step runs under Bun, so the host needs no Node.
 
-```sh
-bun run test:pareto
-```
+| Step | Command | What it checks |
+|---|---|---|
+| Types | `bun run typecheck` | The TypeScript compiler with the strict flags of `tsconfig.json`, over `src`, `scripts` and `tests`. |
+| Lint | `bun run lint` | Five rules that a file cannot switch off: no comments, no type assertion except `as const`, no non-null assertion, no `any`, and no global `console` in `src`. |
+| Effect diagnostics | `bun run lint:effect` | The diagnostics of the Effect language service over the whole project. Errors and warnings fail the step. The step also fails when the language service did not check every file. |
+| Unit tests | `bun test` | The tests in `tests/`. Some start real child processes: `sh`, `ps`, `id` and other standard tools, and Bun itself. |
+| Pareto tests | `bun run test:pareto` | The Python tests of the Pareto tools. |
+| Build | `bun run build` | The two bundles in `dist/`. |
+
+You can run each step alone. `bun scripts/lint.ts <path>...` checks the files and directories that you name.
+
+The source is being moved to Effect, and two lists in `package.json` describe how far the move is. When the move is complete, `lintPaths` names the whole tree and the baseline is empty. [Platform modules](internals/platform-modules.md) describes the modules that the moved code builds on.
+
+- `lintPaths` names the files and directories that `bun run lint` checks. A file that is new or was moved to Effect is on the list. The old files are not on it yet: they still have comments and type assertions.
+- `effectDiagnosticsBaseline` names the diagnostics of the Effect language service that are accepted for now. Each entry accepts one diagnostic of one rule in one file. An entry whose diagnostic is gone fails the step, so the list can only shrink.
+
+The one comment that the lint allows is `// @ts-expect-error: <reason>` in `tests/`. To change how strict an Effect diagnostic is, change its severity in the `plugins` block of `tsconfig.json`.
 
 Two live tests are not part of `check`. **They create and delete real resources.** Each one cleans up only what it launched.
 
