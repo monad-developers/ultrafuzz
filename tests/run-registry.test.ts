@@ -1,14 +1,19 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { readdirSync } from "node:fs"
-import { join } from "node:path"
-import { Effect, Exit, FileSystem } from "effect"
+import { join, resolve } from "node:path"
+import { Effect, Exit, Fiber, FileSystem, Layer, Option, Stream } from "effect"
 import lockfile from "proper-lockfile"
+import { RunBusy } from "../src/store"
+import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
 import { registryAt, temporaryDirectory } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
+const withChildren = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
+
+const HOLDER = resolve(import.meta.dir, "fixtures/registry/holder.ts")
 
 const ID = "20261103-120000-aabbccdd"
 
@@ -149,7 +154,7 @@ live("an operation holds the directory operation.lock, an update holds registry.
     expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
   }))
 
-live("an update of a run whose registry lock another process holds gives up after about a second, in the words of the lock", () =>
+live("an update of a run whose registry lock is held gives up after about a second, in the words of the lock", () =>
   Effect.gen(function*() {
     const home = yield* temporaryDirectory
     const runs = yield* registryAt(home)
@@ -163,6 +168,54 @@ live("an update of a run whose registry lock another process holds gives up afte
     expect(waited).toBeGreaterThanOrEqual(900)
     expect(waited).toBeLessThan(5000)
     expect((yield* runs.read(ID)).state).toBe("prepared")
+  }))
+
+const heldByAnotherProcess = Effect.fn("heldByAnotherProcess")(function*(file: string) {
+  const fs = yield* FileSystem.FileSystem
+  const subprocess = yield* Subprocess
+  const releaseMarker = join(yield* temporaryDirectory, "release")
+  const holder = yield* subprocess.spawn([process.execPath, HOLDER, file, releaseMarker])
+  const said = yield* holder.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead)
+  expect(said).toEqual(Option.some("held"))
+  return { release: Effect.andThen(fs.writeFileString(releaseMarker, ""), holder.closed) }
+})
+
+withChildren("an update gives up after about a second while another process holds the registry lock as release 0.2.0 takes it, and goes through after the release", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const holder = yield* heldByAnotherProcess(join(runDirectory(home), "registry"))
+    const started = performance.now()
+    const error = yield* Effect.flip(runs.update(ID, (current) => ({ ...current, state: "running" })))
+    const waited = performance.now() - started
+    expect(error).toBeInstanceOf(RunBusy)
+    expect(error.message).toBe("Lock file is already being held")
+    expect(waited).toBeGreaterThanOrEqual(900)
+    expect(waited).toBeLessThan(5000)
+    expect((yield* runs.read(ID)).state).toBe("prepared")
+    expect(yield* holder.release).toEqual({ _tag: "Exited", code: 0 })
+    expect((yield* runs.update(ID, (current) => ({ ...current, state: "running" }))).state).toBe("running")
+    expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
+  }))
+
+withChildren("an update and an operation wait for another process that releases the lock in time", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    for (const name of ["registry", "operation"] as const) {
+      const holder = yield* heldByAnotherProcess(join(runDirectory(home), name))
+      const waiter = yield* Effect.forkScoped(
+        name === "registry" ? runs.update(ID, (current) => ({ ...current, label: "after the wait" })) : Effect.scoped(Effect.andThen(runs.operation(ID), runs.read(ID)))
+      )
+      yield* Effect.sleep("300 millis")
+      expect(waiter.pollUnsafe()).toBeUndefined()
+      expect(yield* entries(runDirectory(home))).toEqual([`${name}.lock`, "run.json"])
+      expect(yield* holder.release).toEqual({ _tag: "Exited", code: 0 })
+      expect((yield* Fiber.join(waiter)).label).toBe("after the wait")
+    }
+    expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
   }))
 
 live("runs are listed newest first, and of two runs of one time the larger ID first", () =>
