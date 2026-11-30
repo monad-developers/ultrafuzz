@@ -287,6 +287,9 @@ live("a run ID of another form is refused before the registry is read", () =>
       expect((yield* Effect.flip(runs.write({ ...record(), id }))).message).toBe(`Invalid run ID: ${id}`)
     }
     expect(yield* entries(home)).toEqual([])
+    // @ts-expect-error: the ID of a record is a string
+    const withoutId = yield* Effect.flip(runs.write({ ...record(), id: undefined }))
+    expect(withoutId.message).toBe("Invalid run ID: undefined")
   }))
 
 live("an update of a run that the registry does not have fails and leaves an empty run directory", () =>

@@ -138,16 +138,16 @@ export class RunRegistry extends Context.Service<RunRegistry, {
       }).pipe(failInSystemWords, Effect.withSpan("RunRegistry.list"))
 
       const write = Effect.fn("RunRegistry.write")(function*(record: RunRecord) {
-        if (!isRunId(record.id)) return yield* new InvalidRunId({ id: record.id })
+        if (!isRunId(record.id)) return yield* new InvalidRunId({ id: String(record.id) })
         const valid = yield* recordOf(record, record.id)
         yield* underRegistryLock(valid.id, (directory) => replaceRecord(directory, valid))
       }, failInSystemWords)
 
-      const update = Effect.fn("RunRegistry.update")(function*(id: string, update: SynchronousRecordUpdate) {
+      const update = Effect.fn("RunRegistry.update")(function*(id: string, change: SynchronousRecordUpdate) {
         return yield* underRegistryLock(id, (directory) =>
           Effect.gen(function*() {
             const current = yield* readIn(directory, id)
-            const next = yield* recordOf(update(current), id)
+            const next = yield* recordOf(change(current), id)
             yield* replaceRecord(directory, next)
             return next
           }))
