@@ -401,7 +401,7 @@ live("with the output on the parent's stderr, both streams of the child go to de
 live("spawn gives the output as streams while the child runs, and a signal to the group ends it as a value", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
-    const handle = yield* subprocess.spawn(["sh", "-c", "cat; echo '{\"n\":1}'; echo warn >&2; sleep 300"], { input: "first line\n" })
+    const handle = yield* subprocess.spawn(["sh", "-c", "cat; echo warn >&2; echo '{\"n\":1}'; sleep 300"], { input: "first line\n" })
     const seen = yield* handle.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.take(2), Stream.runCollect)
     expect([...seen]).toEqual(["first line", "{\"n\":1}"])
     expect(isAlive(handle.pid)).toBe(true)
