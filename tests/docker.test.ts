@@ -3,8 +3,12 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Header, c as createTar, t as listTar, x as extractTar, type HeaderData } from "tar";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { Effect } from "effect";
 import { initWorkspace } from "./support/workspace";
-import { IMAGE_LABEL, READER_LABEL, RUN_LABEL, SCHEMA_LABEL, DockerExecutor, commandRunner, createArguments, unpack, type DockerOptions, type DockerResult, type DockerRunner } from "../src/docker";
+import { executorOfThisHost, executorOver, runnerOfThisHost, type DockerOptions, type DockerResult, type DockerRunner } from "./support/docker";
+import { DOCKERFILE_SHA256_LABEL as IMAGE_LABEL, READER_RUN_ID_LABEL as READER_LABEL, RUN_ID_LABEL as RUN_LABEL, RECORD_SCHEMA_LABEL as SCHEMA_LABEL, createArguments as argumentsOfCreate } from "../src/docker";
+import { unpackDockerCopy } from "../src/docker-archive";
 import { LaunchNotStarted, WORKER_COMMAND } from "../src/executor";
 import { createEngine, loadExecutor } from "../src/legacy";
 import { settled } from "../src/reconciler";
@@ -30,6 +34,9 @@ async function notices(action: () => Promise<unknown>): Promise<string> {
   return printed;
 }
 const scratch = (): string => { const path = mkdtempSync(join(tmpdir(), "ultrafuzz-docker-test-")); temporary.push(path); return path; };
+/** The two functions that the tests call with positional arguments, over the functions of the source that take one object. */
+const createArguments = (id: string, docker: Parameters<typeof argumentsOfCreate>[0]["docker"], image: string) => argumentsOfCreate({ id, docker, image });
+const unpack = (archive: string, destination: string, top: string, _partsAboveTheDestination: 1) => Effect.runPromise(Effect.provide(unpackDockerCopy({ archive, destination, copied: { _tag: "Directory", name: top } }), BunFileSystem.layer));
 
 const id = "20261103-120000-aabbccdd", other = "20261103-130000-11223344";
 const key = "test-key-that-must-stay-out-of-every-argument";
@@ -194,7 +201,7 @@ function staging(run: RunRecord): string {
 }
 function setup(dockerfile?: string) {
   const docker = new FakeDocker(), root = packageRoot(dockerfile);
-  return { docker, root, executor: new DockerExecutor(docker.runner, root) };
+  return { docker, root, executor: executorOver(docker.runner, root) };
 }
 const config: Config = {
   defaults: { executor: "docker", harness: "opencode", model: "example/model", audit_profile: "v2/pareto" },
@@ -443,7 +450,7 @@ describe("observe", () => {
     const { docker, executor } = setup(), run = record();
     const complete = record({ state: "finished", status: "succeeded", end: "completed", exit_code: 0 });
     docker.finished(run, complete);
-    expect(await executor.observe(run)).toEqual({ code: 0, runtime_id: containerId, complete });
+    expect(await executor.observe(run)).toEqual({ code: undefined, runtime_id: containerId, complete });
     docker.finished(run, null, undefined, 137); docker.store.clear();
     expect(await executor.observe(run)).toEqual({ code: 137, runtime_id: containerId, complete: null });
     docker.containers.get(`ultrafuzz-${id}`)!.status = "dead";
@@ -477,7 +484,7 @@ describe("observe", () => {
   test("a container that was created but never started is not a runtime", async () => {
     const { docker, executor } = setup(), run = record();
     docker.containers.set(`ultrafuzz-${id}`, { id: containerId, status: "created", exit: 0, run: id });
-    expect(await executor.observe(run)).toEqual({ code: undefined, runtime_id: containerId, complete: null });
+    expect(await executor.observe(run)).toEqual({ code: undefined, runtime_id: undefined, complete: null });
   });
 
   test("resources of another owner and foreign completion records are refused", async () => {
@@ -534,9 +541,9 @@ describe("observe", () => {
       return full.docker.runner(args, options);
     };
     let failure: unknown;
-    expect(await notices(async () => { failure = await new DockerExecutor(unwritten, full.root).observe(good).catch(error => error); })).toBe("");
+    expect(await notices(async () => { failure = await executorOver(unwritten, full.root).observe(good).catch(error => error); })).toBe("");
     expect((failure as Error).message).toContain("ENOSPC: no space left on device");
-    await expect(new DockerExecutor(unwritten, full.root).recover(config)).rejects.toThrow("ENOSPC");
+    await expect(executorOver(unwritten, full.root).recover(config)).rejects.toThrow("ENOSPC");
   });
 });
 
@@ -678,7 +685,7 @@ describe("download", () => {
       }
       return result;
     };
-    const printed = await notices(async () => { expect(await new DockerExecutor(runner, root).observe(run)).toEqual({ code: 1, runtime_id: containerId, complete: null }); });
+    const printed = await notices(async () => { expect(await executorOver(runner, root).observe(run)).toEqual({ code: 1, runtime_id: containerId, complete: null }); });
     expect(printed).toContain("cannot be used (Invalid stored run record)");
     expect(readdirSync(outside)).toEqual([]);
   });
@@ -799,10 +806,14 @@ describe("recover", () => {
 });
 
 describe("the real command runner", () => {
+  /** The real runner finds `docker` on the search path of this process, so the directory of the script goes first on it. */
+  function onSearchPath(directory: string, runner = runnerOfThisHost()): DockerRunner {
+    return (args, options) => { process.env.PATH = `${directory}:${saved.path}`; return runner(args, options); };
+  }
   function client(script: string): DockerRunner {
-    const path = join(scratch(), "client");
-    writeFileSync(path, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-    return commandRunner(path);
+    const directory = scratch();
+    writeFileSync(join(directory, "docker"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
+    return onSearchPath(directory);
   }
   test("passes arguments without a shell, and extra variables only through the environment", async () => {
     const run = client('printf "%s|" "$@"; printf "%s" "$EXTRA" >&2; exit 3');
@@ -831,11 +842,10 @@ describe("the real command runner", () => {
     const directory = scratch(), input = join(directory, "in.bin"), output = join(directory, "out.bin");
     const bytes = Buffer.from(Array.from({ length: 200_000 }, (_, index) => index % 251));
     writeFileSync(input, bytes);
-    const path = join(directory, "client");
-    writeFileSync(path, "#!/bin/sh\ncat\n", { mode: 0o755 });
+    writeFileSync(join(directory, "docker"), "#!/bin/sh\ncat\n", { mode: 0o755 });
     // The system can write a part of a chunk only. Here one call writes 1000 bytes at most.
     let calls = 0;
-    const short = commandRunner(path, (file, chunk, offset) => { calls++; return writeSync(file, chunk, offset, Math.min(1000, chunk.length - offset)); });
+    const short = onSearchPath(directory, runnerOfThisHost((file, chunk) => { calls++; return writeSync(file, chunk, 0, Math.min(1000, chunk.length)); }));
     expect(await short([], { input, output, limit: 300_000 })).toEqual({ code: 0, stdout: "", stderr: "" });
     // Each byte is in the file, in its place.
     expect(readFileSync(output).equals(bytes)).toBe(true);
@@ -860,13 +870,14 @@ describe("the real command runner", () => {
     for (let i = 0; i < 40 && !existsSync(marker); i++) await Bun.sleep(100);
     expect(existsSync(marker)).toBe(true);
   });
-  test("a missing command is reported as ENOENT, which the adapter turns into advice", async () => {
-    const missing = join(scratch(), "no-such-client");
-    await expect(commandRunner(missing)(["info"])).rejects.toMatchObject({ code: "ENOENT" });
-    await expect(new DockerExecutor(commandRunner(missing)).observe(record())).rejects.toThrow("The docker command was not found.");
+  test("a missing command is reported as DockerCommandNotFound, which carries the advice", async () => {
+    process.env.PATH = scratch();
+    await expect(runnerOfThisHost()(["info"])).rejects.toMatchObject({ _tag: "DockerCommandNotFound" });
+    await expect(executorOfThisHost().observe(record())).rejects.toThrow("The docker command was not found.");
   });
   test("the factory builds the Docker adapter with the real runner", async () => {
-    expect(await loadExecutor("docker")).toBeInstanceOf(DockerExecutor);
+    process.env.PATH = scratch();
+    await expect((await loadExecutor("docker")).observe(record())).rejects.toThrow("The docker command was not found.");
   });
 });
 

@@ -6,7 +6,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { initWorkspace } from "./support/workspace";
-import { DockerExecutor, commandRunner } from "../src/docker";
+import { executorOfThisHost, runnerOfThisHost } from "./support/docker";
 import { createEngine } from "../src/legacy";
 import type { RunRecord } from "../src/types";
 
@@ -17,7 +17,7 @@ const target = { url: "https://github.com/rheo-xyz/very-liquid-vaults", revision
 const key = "fake-openrouter-key-for-the-docker-integration-test";
 const minutes = 60_000;
 
-const docker = commandRunner();
+const docker = runnerOfThisHost();
 const root = enabled ? mkdtempSync(join(tmpdir(), "ultrafuzz-docker-integration-")) : "";
 const home = join(root, "home");
 /** Every run this test launched. Only their containers and volumes are removed at the end. */
@@ -79,7 +79,7 @@ let shared: Promise<Awaited<ReturnType<typeof createEngine>>> | undefined;
 /** One workspace and one engine for all tests. The Docker executor is the real one; only its package root differs. */
 function engine() {
   shared ??= (async () => {
-    const executor = new DockerExecutor(docker, packageRoot());
+    const executor = executorOfThisHost(packageRoot());
     const [pinned, small] = [await pinnedTarget(), await smallTarget()];
     await initWorkspace(home);
     writeFileSync(join(home, "ultrafuzz.toml"), [
