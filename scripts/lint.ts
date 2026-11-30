@@ -26,6 +26,8 @@ const consoleFreeRoots: ReadonlyArray<string> = ["src"]
 
 const globalObjects: ReadonlyArray<string> = ["globalThis", "global", "window", "self"]
 
+const sourceFiles = new Bun.Glob("**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}")
+
 const Manifest = Schema.fromJsonString(Schema.Struct({ lintPaths: Schema.Array(Schema.String) }))
 
 const root = process.cwd()
@@ -42,7 +44,7 @@ const files = targets
   .filter((target) => !missing.includes(target))
   .flatMap((target) =>
     statSync(resolve(root, target)).isDirectory()
-      ? [...new Bun.Glob("**/*.ts").scanSync({ cwd: resolve(root, target), absolute: true })]
+      ? [...sourceFiles.scanSync({ cwd: resolve(root, target), absolute: true })]
       : [resolve(root, target)]
   )
   .sort()
@@ -65,9 +67,29 @@ const namesAMember = (node: ts.Identifier): boolean => {
   )
 }
 
+const hasJsxChildren = (node: ts.Node): boolean => ts.isJsxElement(node) || ts.isJsxFragment(node)
+
+const endsBeforeJsxText = (token: ts.Node): boolean => {
+  const parent = token.parent
+  if (token.kind === ts.SyntaxKind.CloseBraceToken) return ts.isJsxExpression(parent) && hasJsxChildren(parent.parent)
+  if (token.kind !== ts.SyntaxKind.GreaterThanToken) return false
+  if (ts.isJsxOpeningElement(parent)) return token.end === parent.end
+  if (ts.isJsxOpeningFragment(parent)) return true
+  if (ts.isJsxSelfClosingElement(parent)) return token.end === parent.end && hasJsxChildren(parent.parent)
+  if (ts.isJsxClosingElement(parent) || ts.isJsxClosingFragment(parent)) return hasJsxChildren(parent.parent.parent)
+  return false
+}
+
+const namesTheGlobalConsole = (node: ts.Node): boolean =>
+  ts.isElementAccessExpression(node) &&
+  ts.isIdentifier(node.expression) &&
+  globalObjects.includes(node.expression.text) &&
+  ts.isStringLiteralLike(node.argumentExpression) &&
+  node.argumentExpression.text === "console"
+
 const check = (file: string): ReadonlyArray<Violation> => {
   const text = ts.sys.readFile(file) ?? ""
-  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true, ts.ScriptKind.TS)
+  const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true)
   const name = relative(root, file)
   const inRoot = (prefix: string): boolean => name.startsWith(`${prefix}/`)
   const consoleFree = consoleFreeRoots.some(inRoot)
@@ -102,7 +124,7 @@ const check = (file: string): ReadonlyArray<Violation> => {
     if (ts.isToken(node)) {
       if (node.kind !== ts.SyntaxKind.JsxText) {
         comments(ts.getLeadingCommentRanges(text, node.pos))
-        comments(ts.getTrailingCommentRanges(text, node.end))
+        if (!endsBeforeJsxText(node)) comments(ts.getTrailingCommentRanges(text, node.end))
       }
       if (node.kind === ts.SyntaxKind.AnyKeyword) report("no-any", span(node))
       if (consoleFree && ts.isIdentifier(node) && node.text === "console" && !namesAMember(node)) {
@@ -113,6 +135,7 @@ const check = (file: string): ReadonlyArray<Violation> => {
     if ((ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) && !isConstAssertion(node.type)) {
       report("no-type-assertion", span(node))
     }
+    if (consoleFree && namesTheGlobalConsole(node)) report("no-console", span(node))
     if (ts.isNonNullExpression(node)) report("no-non-null", span(node))
     if ((ts.isPropertyDeclaration(node) || ts.isVariableDeclaration(node)) && node.exclamationToken !== undefined) {
       report("no-non-null", span(node))

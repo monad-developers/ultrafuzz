@@ -17,7 +17,7 @@ bun run check
 | Pareto tests | `bun run test:pareto` | The Python tests of the Pareto tools. |
 | Build | `bun run build` | The two bundles in `dist/`. |
 
-You can run each step alone. `bun scripts/lint.ts <path>...` checks the files and directories that you name.
+You can run each step alone. `bun scripts/lint.ts <path>...` checks the files and directories that you name. In a directory it checks every TypeScript and JavaScript file.
 
 The source is being moved to Effect, and two lists in `package.json` describe how far the move is. When the move is complete, `lintPaths` names the whole tree and the baseline is empty. [Platform modules](internals/platform-modules.md) describes the modules that the moved code builds on.
 

@@ -196,6 +196,9 @@ live("the global console is reported in src in every form, and nowhere else", ()
       "export const text = \"console.log(1)\"",
       "export const member = record.console",
       "export const literal = { console: 1 }",
+      "globalThis[\"console\"].log(\"x\")",
+      "export const info = window[`console`].info",
+      "export const element = record[\"console\"]",
       "export { warn }"
     ]
     const violations = yield* found({ "src/output.ts": lines, "tests/output.ts": lines, "scripts/output.ts": lines }, ["src", "tests", "scripts"])
@@ -203,7 +206,33 @@ live("the global console is reported in src in every form, and nowhere else", ()
       at({ rule: "no-console", file: "src/output.ts", line: 2, text: "console.log" }),
       at({ rule: "no-console", file: "src/output.ts", line: 3, text: "globalThis.console" }),
       at({ rule: "no-console", file: "src/output.ts", line: 4, text: "{ warn } = console" }),
-      at({ rule: "no-console", file: "src/output.ts", line: 5, text: "[console]" })
+      at({ rule: "no-console", file: "src/output.ts", line: 5, text: "[console]" }),
+      at({ rule: "no-console", file: "src/output.ts", line: 9, text: "globalThis[\"console\"]" }),
+      at({ rule: "no-console", file: "src/output.ts", line: 10, text: "window[`console`]" })
+    ])
+  }))
+
+live("a directory is checked in every TypeScript and JavaScript file, whatever the extension", () =>
+  Effect.gen(function*() {
+    const comment = ["// a comment", "export const answer = 42"]
+    const extensions = ["cjs", "cts", "js", "jsx", "mjs", "mts", "ts", "tsx"]
+    const sources = Object.fromEntries(extensions.map((extension) => [`src/deep/file.${extension}`, comment]))
+    const violations = yield* found({ ...sources, "src/deep/page.md": comment, "src/deep/data.json": ["{}"] }, ["src"])
+    expect(violations).toEqual(extensions.map((extension) => at({ rule: "no-comment", file: `src/deep/file.${extension}`, line: 1, text: "// a comment" })))
+    const component = yield* found({
+      "src/view.tsx": [
+        "export const view = <b>// text {/* a comment */} // text <i /> // text <i>x</i> // text <>y</> // text</b> // a comment",
+        "export const part = <>// text <i title={view} // a comment",
+        "/>// text</>",
+        "console.log(view as unknown)"
+      ]
+    }, ["src/view.tsx"])
+    expect(component).toEqual([
+      at({ rule: "no-comment", file: "src/view.tsx", line: 1, text: "/* a comment */" }),
+      at({ rule: "no-comment", file: "src/view.tsx", line: 1, text: "// a comment" }),
+      at({ rule: "no-comment", file: "src/view.tsx", line: 2, text: "// a comment" }),
+      at({ rule: "no-console", file: "src/view.tsx", line: 4, text: "console.log" }),
+      at({ rule: "no-type-assertion", file: "src/view.tsx", line: 4, text: "view as unknown" })
     ])
   }))
 
