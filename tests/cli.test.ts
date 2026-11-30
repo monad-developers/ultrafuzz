@@ -718,7 +718,7 @@ test("collect refuses a run that still runs, list marks a failed collection, and
   }
 });
 
-test("viewer serves on port 3000 when no port is given, as the help text and the README say", async () => {
+test("viewer serves on port 3000 when no port is given, as the help text and docs/cli.md say", async () => {
   const home = await workspace(); await settledRun(home);
   const started = await cli("viewer", "--home", home);
   // Another program can have the port on this machine. Then there is nothing to check.
@@ -743,20 +743,20 @@ test("every flag of the launch options in --help is accepted by launch", async (
   }
 });
 
-test("the version is an experimental semver that matches package.json, and the README documents every command and flag of --help", async () => {
+test("the version is an experimental semver that matches package.json, and docs/cli.md documents every command and flag of --help", async () => {
   const root = join(import.meta.dir, "..");
   const version = (await cli("--version")).out.trim();
   expect(version).toBe(JSON.parse(await readFile(join(root, "package.json"), "utf8")).version);
   expect(version).toMatch(/^\d+\.\d+\.\d+-experimental$/);
-  const help = (await cli("--help")).out, readme = await readFile(join(root, "README.md"), "utf8");
+  const help = (await cli("--help")).out, reference = await readFile(join(root, "docs/cli.md"), "utf8");
   expect(help).toContain(`ultrafuzz ${version}`);
   expect(help).toContain("Experimental release");
   const commands = [...help.matchAll(/^  ([a-z]+) /gm)].map(match => match[1]!);
   expect(commands).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "cancel", "recover", "profiles", "viewer"]);
-  for (const command of commands) expect(readme).toContain(`| \`${command}`);
+  for (const command of commands) expect(reference).toContain(`| \`${command}`);
   const flags = new Set(help.match(/--[a-z][a-z-]*/g));
   expect(flags.size).toBeGreaterThan(15);
   // Each flag needs its own row in the options table, or a place in the list of global options.
   // A mention in running text does not count, and `--inputs` does not count for `--input`.
-  for (const flag of flags) expect(new RegExp(`(\\| |^Global options:.*)\`${flag}(?![a-z-])`, "m").test(readme) ? "" : flag).toBe("");
+  for (const flag of flags) expect(new RegExp(`(\\| |^Global options:.*)\`${flag}(?![a-z-])`, "m").test(reference) ? "" : flag).toBe("");
 });

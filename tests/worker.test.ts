@@ -424,8 +424,8 @@ describe("worker execution contract", () => {
       }
     } finally { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   });
-  test("a profile config fragment wins over the generated configuration, as the README says", () => {
-    // A profile is trusted: its fragment can change the model and the provider route. If this changes, change the README too.
+  test("a profile config fragment wins over the generated configuration, as docs/profiles.md says", () => {
+    // A profile is trusted: its fragment can change the model and the provider route. If this changes, change docs/profiles.md too.
     const { root, job } = jobFixture("opencode");
     mkdirSync(join(job.profile_dir, "config"));
     writeFileSync(join(job.profile_dir, "config/opencode.json"), JSON.stringify({ model: "other/model", provider: { openrouter: { options: { baseURL: "https://example.invalid/v1" } } } }));
