@@ -7,7 +7,7 @@
   "bin": {
     "ultrafuzz": "dist/cli.js"
   },
-  "files": ["dist", "profiles", "plugins", "web", "Dockerfile", "README.md", "LICENSE.md"],
+  "files": ["dist", "profiles", "plugins", "web", "docs", "Dockerfile", "README.md", "LICENSE.md"],
   "scripts": {
     "dev": "bun src/cli.ts",
     "build": "bun scripts/build.ts",

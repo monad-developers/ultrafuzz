@@ -1,0 +1,33 @@
+# Result package
+
+Collection downloads the worker's outputs to `runs/<run-id>/collected/` and writes the result package to `runs/<run-id>/artifacts/`. On Modal the outputs travel as one tar archive in parts of 4,000 MiB, because Modal copies at most 5 GiB in one file (measured); the archive is a temporary file beside `collected/`, so collection needs about twice the size of the outputs on disk. A collection on Modal has time limits: 2 hours to pack the outputs, and about 6 hours from its start to the end of the copy. A collection that passes a limit fails with a text that names the run and the Volume, and the outputs stay in the Volume. No collection of this size has been run.
+
+A collection that cannot end in its limits also holds other work. One attempt can take about 6 hours. `watch` works on one run at a time, so during an attempt it does not refresh or collect another run. In that time it writes one line to standard error each ten minutes. `watch` makes 5 attempts for a run, and it works on the other runs between two attempts. Thus one such run can hold the other runs of a `watch` for about 30 hours in total before `watch` gives it up. To collect the other runs in that time, start a second `watch` with their IDs, or use `status <id>` for each of them. The run list of the dashboard does not refresh the other runs again while one collection runs.
+
+The package has these files:
+
+```text
+run.yml
+usage.yml
+prompt.txt
+raw/report.md
+raw/transcript.jsonl
+raw/sessions/
+raw/profile/
+raw/agents/       when the run wrote them
+raw/workspace/    when the run wrote them
+```
+
+`run.yml` records the source and the cloned commit, the profile digest, the harness, its version, the model and the effort, the times, the continuation, the outcome and the omissions. `usage.yml` records the token counts and the cost estimate that were available, with the source of the estimate.
+
+The package holds text files only. Text over 10 MiB is compressed with gzip. The limits are 50 MiB for one file and 200 MiB for one run. Optional workspace output is removed first. Fuzzing corpus, build and cache directories and package environments (for example `out`, `cache`, `.venv`) are always left out: each is one entry with a file count. Omissions are recorded in the run record; a very long list is cut, with a count of the rest. If the report, a transcript, or session or profile evidence does not fit, collection fails. The original outputs stay in the run's volume.
+
+The rule for build and cache directories and package environments holds for the workspace export only. A directory with such a name that the agent made in the output directory itself is packaged like other output, within the size limits. A fuzzing corpus is left out in both places; in the output directory it gives one entry for each file.
+
+On Modal, an output file whose name has a backslash or a control character is left out, and the run record lists it. On Docker such a file is collected with its name.
+
+No link is made on your machine. A symbolic link and a special file in the outputs are left out, and the run record lists them. A file with two names (a hard link) is collected as two files; on Docker the second name is left out when its file is not in the outputs. On Docker the copies for such second names have a size limit: together they get at most as many bytes as the archive of the outputs has. A name whose copy does not fit is left out, and the run record lists it. On Modal each name is a full file in the archive, so there is no such limit. If `raw/report.md` itself is left out, the run is collected as a run without a report. If `raw/transcript.jsonl` is left out, collection fails.
+
+If one file of the workspace cannot be copied, the worker copies the others and the run record says that the export is incomplete.
+
+Redaction replaces the known secret values and some credential patterns that it can identify, such as valid BIP39 mnemonics, labelled private keys and JWTs. The known secret values are the key of the run and, on the host, the value of each environment variable with `TOKEN`, `KEY`, `PASSWORD` or `SECRET` in its name. A value of fewer than 8 characters is not used: such a value, for example `1` or `false`, is an ordinary word, and its replacement would change the report. So a host secret that is shorter than 8 characters is not replaced. Common development mnemonics and the default Anvil keys are kept. This is not a general protection against data leaks.
