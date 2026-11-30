@@ -33,6 +33,7 @@ The `Subprocess` service starts every child process, through `node:child_process
 
 - The console of Bun does not write through `process.stdout.write`. A test that replaces that function sees nothing from the default console.
 - `log`, `info` and `debug` go to stdout. `error` and `warn` go to stderr. Each call is one line.
+- Every other method of the `Console`, such as `dir`, `table`, `trace`, `assert`, `group`, `time` and `count`, fails with an error that names the method. The console of Bun would write its output past the two write functions.
 
 ## Process entry: `src/runtime.ts`
 

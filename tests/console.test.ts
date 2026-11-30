@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Console, Effect, Logger } from "effect"
+import { Cause, Console, Effect, Exit, Logger } from "effect"
 import { TestConsole } from "effect/testing"
 import { ProcessConsole } from "../src/console"
 import { processOutput } from "./support/capture"
@@ -39,6 +39,38 @@ it.live("a string is written as it is, and other values are shown after it, sepa
   Effect.gen(function*() {
     const seen = yield* processOutput(Console.log("50% done %s %d %o", 7, { state: "running" }, ["a"]).pipe(Effect.provide(ProcessConsole)))
     expect(seen.out).toBe("50% done %s %d %o 7 {\n  state: \"running\",\n} [ \"a\" ]\n")
+  }))
+
+const unsupportedCalls = (console: Console.Console): Readonly<Record<string, () => void>> => ({
+  assert: () => console.assert(false, "wrong"),
+  clear: () => console.clear(),
+  count: () => console.count("label"),
+  countReset: () => console.countReset("label"),
+  dir: () => console.dir({ state: "running" }),
+  dirxml: () => console.dirxml({ state: "running" }),
+  group: () => console.group("label"),
+  groupCollapsed: () => console.groupCollapsed("label"),
+  groupEnd: () => console.groupEnd(),
+  table: () => console.table([{ state: "running" }]),
+  time: () => console.time("label"),
+  timeEnd: () => console.timeEnd("label"),
+  timeLog: () => console.timeLog("label"),
+  trace: () => console.trace("here")
+})
+
+it.live("every other Console method fails with its name instead of writing past the process streams", () =>
+  Effect.gen(function*() {
+    const seen = yield* processOutput(Effect.gen(function*() {
+      const console = yield* Console.Console
+      const calls = unsupportedCalls(console)
+      for (const [method, call] of Object.entries(calls)) {
+        expect(call).toThrow(`ProcessConsole does not support Console.${method}. Use Console.log or Console.error.`)
+      }
+      expect(Object.keys(console).sort()).toEqual(["debug", "error", "info", "log", "warn", ...Object.keys(calls)].sort())
+      return yield* Effect.exit(Console.table([{ state: "running" }]))
+    }).pipe(Effect.provide(ProcessConsole)))
+    expect(Exit.isFailure(seen.value) && Cause.hasDies(seen.value.cause)).toBe(true)
+    expect(seen).toMatchObject({ out: "", err: "" })
   }))
 
 it.live("the write function is looked up at each call, so a swap after the layer was built is seen", () =>
