@@ -56,6 +56,7 @@ The `Subprocess` service starts every child process, through `node:child_process
 - SIGINT and SIGTERM interrupt the program. Its finalizers run, and the exit code is 130 or 143.
 - A program that claimed the `Stop` service is not interrupted. It gets the signal as a value. `watch`, `viewer` and the worker need this: each one finishes work after the signal.
 - A repeated signal within two seconds is ignored, because some senders signal a process and then its group. The entry point decides what a later repeat does. For the command line it ends the process at once with the code of the signal. For the worker it does nothing: a cancellation and the deadline timer of the container can each send a SIGTERM, and the worker must still finish its record.
+- The program gets `ProcessConsole`. A line that it prints through `Console` comes after the output that it wrote to the process stream before. The console of Bun writes past the process stream, so its line can arrive in the middle of output that a pipe has not taken yet.
 - The logger of Effect writes to stderr, so a log line cannot enter the output on stdout.
 
 ## Promise code: `src/legacy.ts`

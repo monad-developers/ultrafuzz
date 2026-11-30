@@ -49,6 +49,14 @@ live("the megabyte also arrives whole at a reader that starts late", () =>
     expect(failed).toEqual({ bytes: MEGABYTE, code: "code=1" })
   }), SLOW)
 
+live("a line that the program prints through Console comes after the megabyte that it wrote to the process stream before", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const lateReader = "\"$0\" \"$1\" \"$2\" | { sleep 0.3; tail -c 20; }"
+    const result = yield* subprocess.run(["sh", "-c", lateReader, process.execPath, ENTRY, "megabyte-then-console-line"])
+    expect(result.stdout).toBe("yyyyy\nthe last line\n")
+  }), SLOW)
+
 live("a failure and a defect give exit code 1 and the runner prints nothing by itself", () =>
   Effect.gen(function*() {
     expect(yield* entry("fail")).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 1 }, cutoff: "none" })

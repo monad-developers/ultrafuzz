@@ -41,6 +41,7 @@ const programs: Readonly<Record<string, Effect.Effect<unknown, Refused | Process
   "succeed": Console.log("fine"),
   "megabyte-then-succeed": write("stdout", megabyte),
   "megabyte-then-fail": Effect.andThen(write("stdout", megabyte), Effect.fail(new Refused({ message: "refused after the output" }))),
+  "megabyte-then-console-line": Effect.andThen(write("stdout", `${megabyte}\n`), Console.log("the last line")),
   "megabyte-on-stderr-then-fail": Effect.andThen(write("stderr", megabyte), Effect.fail(new Refused({ message: "refused after the output" }))),
   "fail": Effect.fail(new Refused({ message: "this sentence must not be printed" })),
   "defect": Effect.die(new TypeError("this defect must not be printed")),
