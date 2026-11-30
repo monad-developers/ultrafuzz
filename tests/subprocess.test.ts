@@ -99,6 +99,13 @@ live("without input the child has no stdin to wait for: a command that reads std
     expect(yield* handle.closed.pipe(Effect.timeoutOption("3 seconds"))).toEqual(Option.some({ _tag: "Exited", code: 0 }))
   }))
 
+live("a child that ends without reading megabytes of input gives the normal result, and the broken pipe is not an error of this process", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const result = yield* subprocess.run(["true"], { input: "x".repeat(5_000_000) })
+    expect(result).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 0 }, cutoff: "none" })
+  }))
+
 live("run passes arguments without a shell", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
