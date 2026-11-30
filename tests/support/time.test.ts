@@ -171,10 +171,14 @@ test("Promise style: one runtime per fixture, and the test paces a call that it 
 
 const THREE_POLLS = "done polls=00:00,01:00,02:00"
 
-const pollFile = Effect.fn("pollFile")(function*(path: string) {
-  const stamps: Array<string> = []
+interface Poll {
+  readonly read: () => Promise<unknown>
+  readonly stamps: Array<string>
+}
+
+const pollFile = Effect.fn("pollFile")(function*({ read, stamps }: Poll) {
   while (true) {
-    yield* Effect.promise(() => readFile(path, "utf8"))
+    yield* Effect.promise(read)
     stamps.push(DateTime.formatIso(yield* DateTime.now).slice(14, 19))
     if (stamps.length >= 3) return stamps
     yield* Effect.sleep(60_000)
@@ -187,25 +191,30 @@ const outcomes = Effect.fn("outcomes")(function*(once: (path: string) => Effect.
 })
 
 const withPlainTestClock = Effect.fn("withPlainTestClock")(function*(path: string) {
-  const fiber = yield* pollFile(path).pipe(Effect.forkChild)
+  const clockMoved = Promise.withResolvers<void>()
+  const stamps: Array<string> = []
+  const readAfterTheClockMoved = (): Promise<unknown> => clockMoved.promise.then(() => readFile(path, "utf8"))
+  const fiber = yield* pollFile({ read: readAfterTheClockMoved, stamps }).pipe(Effect.forkChild)
   yield* TestClock.adjust("2 minutes")
+  clockMoved.resolve()
+  yield* TestClock.withLive(Effect.sleep("1 millis").pipe(Effect.repeat({ until: () => stamps.length > 0 })))
   yield* TestClock.withLive(Effect.sleep("30 millis"))
-  const exit = fiber.pollUnsafe()
+  const state = fiber.pollUnsafe() === undefined ? "pending" : "done"
   yield* Fiber.interrupt(fiber)
-  return exit !== undefined && exit._tag === "Success" ? `done polls=${exit.value.join(",")}` : "pending"
+  return `${state} polls=${stamps.join(",")}`
 }, Effect.provide(Layer.fresh(TestClock.layer())))
 
 const withTestTime = Effect.fn("withTestTime")(function*(path: string) {
   jumpTo("1970-01-01T00:00:00.000Z")
   const time = yield* TestTime.TestTime
-  const stamps = yield* time.pace(pollFile(path), 60_000)
+  const stamps = yield* time.pace(pollFile({ read: () => readFile(path, "utf8"), stamps: [] }), 60_000)
   return `done polls=${stamps.join(",")}`
 }, Effect.provide(Layer.fresh(TestTime.layer)))
 
-it.live("plain TestClock loses the race against real file reads: fork, adjust and join do not give three polls every time", () =>
+it.live("plain TestClock does not wait for a file read: when the read ends after adjust, the pause that follows never ends, so fork, adjust and join do not give three polls", () =>
   Effect.gen(function*() {
-    const seen = yield* outcomes(withPlainTestClock, 30)
-    expect(seen.filter((outcome) => outcome !== THREE_POLLS).length).toBeGreaterThan(0)
+    const seen = yield* outcomes(withPlainTestClock, 5)
+    expect(seen).toEqual(Array.from({ length: 5 }, () => "pending polls=02:00"))
   }))
 
 it.live("TestTime.pace gives three polls at the right minutes in every one of 200 runs of the same program", () =>
