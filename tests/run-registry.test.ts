@@ -1,0 +1,377 @@
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { expect } from "bun:test"
+import { readdirSync } from "node:fs"
+import { join } from "node:path"
+import { Effect, Exit, FileSystem } from "effect"
+import lockfile from "proper-lockfile"
+import type { RunRecord } from "../src/types"
+import * as it from "./support/effect"
+import { registryAt, temporaryDirectory } from "./support/workspace"
+
+const live = it.liveLayer(BunFileSystem.layer)
+
+const ID = "20261103-120000-aabbccdd"
+
+const record = (id = ID, created_at = "2026-11-03T12:00:00Z"): RunRecord => ({
+  schema: "ultrafuzz.run.v2",
+  id,
+  label: "test",
+  ultrafuzz_version: "0.2.0",
+  source: { repository: "https://github.com/example/source", commit: "a".repeat(40) },
+  profile: { name: "v2/stateful-fuzzing", sha256: "b".repeat(64) },
+  harness: { name: "opencode", model: "example/model" },
+  state: "prepared",
+  status: "pending",
+  end: null,
+  exit_code: null,
+  created_at,
+  started_at: null,
+  finished_at: null,
+  last_observed_at: null,
+  session_id: null,
+  continuation: null,
+  inputs: [],
+  omitted: [],
+  redactions: 0,
+  usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
+  executor: { name: "docker", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, container_name: `ultrafuzz-${id}`, volume_name: `ultrafuzz-${id}`, runtime_id: null },
+  collection: { state: "pending", path: null, report: null },
+  publication: { state: "disabled", repository: null, branch: `ultrafuzz/${id}`, path: `attempts/test/runs/${id}`, pr_url: null }
+})
+
+const fromANewerVersion = `{
+  "zzz_added_later": [1, 2],
+  "id": "${ID}",
+  "schema": "ultrafuzz.run.v2",
+  "usage": { "cost_provenance": "unknown", "cost_usd": null, "output_tokens": null, "input_tokens": null, "cache_tokens": 7 },
+  "label": "test",
+  "state": "prepared",
+  "executor": {
+    "runtime_id": null,
+    "name": "docker",
+    "volume_name": "ultrafuzz-${ID}",
+    "container_name": "ultrafuzz-${ID}",
+    "timeout_seconds": 3600,
+    "memory_mib": 1024,
+    "cpu": 1,
+    "gpu": "none"
+  },
+  "status": "pending",
+  "ultrafuzz_version": "0.3.0",
+  "source": { "commit": "", "repository": "https://github.com/example/source" },
+  "profile": { "sha256": "", "name": "v2/stateful-fuzzing" },
+  "harness": { "model": "example/model", "name": "opencode" },
+  "end": null,
+  "exit_code": null,
+  "created_at": "2026-11-03T12:00:00Z",
+  "started_at": null,
+  "finished_at": null,
+  "last_observed_at": null,
+  "session_id": null,
+  "continuation": null,
+  "inputs": [],
+  "omitted": [],
+  "collection": { "report": null, "path": null, "state": "pending" },
+  "publication": { "pr_url": null, "pr_number": 9, "path": "attempts/test/runs/${ID}", "branch": "ultrafuzz/${ID}", "repository": null, "state": "disabled" },
+  "added_later": { "n": 1 }
+}
+`
+
+const mode = Effect.fn("mode")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return ((yield* fs.stat(path)).mode & 0o777).toString(8)
+})
+
+const runDirectory = (home: string, id = ID) => join(home, "runs", id)
+
+const entries = Effect.fn("entries")(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  return (yield* fs.readDirectory(directory)).sort()
+})
+
+const notFound = (home: string, id = ID) => `Run ${id} was not found in ${join(home, "runs")}. Use ultrafuzz list to see the runs of this workspace.`
+
+live("a record is written as JSON with two spaces, in the key order of the object, with a final newline", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    expect(yield* fs.readFileString(join(runDirectory(home), "run.json"))).toBe(`${JSON.stringify(record(), null, 2)}\n`)
+    expect(yield* runs.read(ID)).toEqual(record())
+  }))
+
+live("an update keeps the key order of the file and the keys that this version does not know", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* fs.makeDirectory(runDirectory(home), { recursive: true })
+    yield* fs.writeFileString(join(runDirectory(home), "run.json"), fromANewerVersion)
+    const updated = yield* runs.update(ID, (current) => ({ ...current, state: "running" }))
+    expect(updated.state).toBe("running")
+    const expected: unknown = JSON.parse(fromANewerVersion.replace('"state": "prepared"', '"state": "running"'))
+    expect(yield* fs.readFileString(join(runDirectory(home), "run.json"))).toBe(`${JSON.stringify(expected, null, 2)}\n`)
+  }))
+
+live("a record without the first end of a continued harness call is read", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    const continued: RunRecord = { ...record(), continuation: { trigger: "missing-report", sent_at: "2026-11-03T13:00:00Z", minutes_left: 30, exit_code: 0, report_after: true } }
+    yield* runs.write(continued)
+    expect((yield* runs.read(ID)).continuation).toEqual({ trigger: "missing-report", sent_at: "2026-11-03T13:00:00Z", minutes_left: 30, exit_code: 0, report_after: true })
+  }))
+
+live("the registry and a run directory are open to the owner only, and a record is readable by the owner only", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    expect(yield* mode(join(home, "runs"))).toBe("700")
+    expect(yield* mode(runDirectory(home))).toBe("700")
+    expect(yield* mode(join(runDirectory(home), "run.json"))).toBe("600")
+  }))
+
+live("an operation holds the directory operation.lock, an update holds registry.lock, and only the record is left", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const duringOperation = yield* Effect.scoped(Effect.andThen(runs.operation(ID), entries(runDirectory(home))))
+    expect(duringOperation).toEqual(["operation.lock", "run.json"])
+    const duringUpdate: Array<string> = []
+    yield* runs.update(ID, (current) => {
+      duringUpdate.push(...readdirSync(runDirectory(home)).sort())
+      return current
+    })
+    expect(duringUpdate).toEqual(["registry.lock", "run.json"])
+    expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
+  }))
+
+live("an update of a run whose registry lock another process holds gives up after about a second, in the words of the lock", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const file = join(runDirectory(home), "registry")
+    yield* Effect.acquireRelease(Effect.promise(() => lockfile.lock(file, { realpath: false })), (release) => Effect.promise(() => release()))
+    const started = performance.now()
+    const error = yield* Effect.flip(runs.update(ID, (current) => ({ ...current, state: "running" })))
+    const waited = performance.now() - started
+    expect(error.message).toBe("Lock file is already being held")
+    expect(waited).toBeGreaterThanOrEqual(900)
+    expect(waited).toBeLessThan(5000)
+    expect((yield* runs.read(ID)).state).toBe("prepared")
+  }))
+
+live("runs are listed newest first, and of two runs of one time the larger ID first", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    const written = [
+      record("20261103-120000-00000001", "2026-11-03T12:00:00Z"),
+      record("20261105-120000-00000002", "2026-11-05T12:00:00Z"),
+      record("20261104-120000-0000000a", "2026-11-04T12:00:00Z"),
+      record("20261104-120000-0000000b", "2026-11-04T12:00:00Z"),
+      record("20261101-120000-0000000c", "2026-11-06T12:00:00Z")
+    ]
+    yield* Effect.forEach(written, (run) => runs.write(run), { concurrency: 1 })
+    expect((yield* runs.list).map((run) => run.id)).toEqual([
+      "20261101-120000-0000000c",
+      "20261105-120000-00000002",
+      "20261104-120000-0000000b",
+      "20261104-120000-0000000a",
+      "20261103-120000-00000001"
+    ])
+  }))
+
+live("a workspace without a registry has no runs", () =>
+  Effect.gen(function*() {
+    const runs = yield* registryAt(yield* temporaryDirectory)
+    expect(yield* runs.list).toEqual([])
+  }))
+
+live("the list ignores names that are no run IDs and skips a run directory that has no record", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    yield* fs.makeDirectory(join(home, "runs", "20261103-130000-00000000"))
+    yield* fs.makeDirectory(join(home, "runs", "notes"))
+    yield* fs.writeFileString(join(home, "runs", ".DS_Store"), "")
+    expect((yield* runs.list).map((run) => run.id)).toEqual([ID])
+  }))
+
+live("a file with the name of a run fails the list", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    yield* fs.writeFileString(join(home, "runs", "20261103-130000-00000000"), "")
+    expect((yield* Effect.flip(runs.list)).message).toBe("Invalid run registry directory: 20261103-130000-00000000")
+  }))
+
+live("one record that is damaged fails the list of the whole workspace", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const other = "20261103-130000-00000000"
+    yield* runs.write(record(other))
+    yield* fs.writeFileString(join(runDirectory(home, other), "run.json"), JSON.stringify({ ...record(other), state: "paused" }))
+    expect((yield* Effect.flip(runs.list)).message).toBe(`Invalid run record: ${other}`)
+    yield* fs.writeFileString(join(runDirectory(home, other), "run.json"), '{"schema":')
+    expect(Exit.isFailure(yield* Effect.exit(runs.list))).toBe(true)
+  }))
+
+live("a record that is not JSON is refused in the words of the JSON parser", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    yield* fs.writeFileString(join(runDirectory(home), "run.json"), '{"schema":')
+    expect((yield* Effect.flip(runs.read(ID))).message).toBe("JSON Parse error: Unexpected EOF")
+  }))
+
+live("a record that is a symbolic link is refused", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const elsewhere = join(yield* temporaryDirectory, "run.json")
+    yield* fs.rename(join(runDirectory(home), "run.json"), elsewhere)
+    yield* fs.symlink(elsewhere, join(runDirectory(home), "run.json"))
+    expect((yield* Effect.flip(runs.read(ID))).message).toBe(`Run record must not be a symlink: ${ID}`)
+  }))
+
+live("a registry that is a symbolic link is refused", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    const elsewhere = yield* temporaryDirectory
+    yield* fs.symlink(elsewhere, join(home, "runs"))
+    const refusal = `Run registry path must be a directory, not a symlink: ${join(home, "runs")}`
+    expect((yield* Effect.flip(runs.write(record()))).message).toBe(refusal)
+    expect((yield* Effect.flip(runs.read(ID))).message).toBe(refusal)
+    expect((yield* Effect.flip(runs.list)).message).toBe(refusal)
+  }))
+
+live("a run that the registry does not have is not found, in one sentence that names the registry", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    expect((yield* Effect.flip(runs.read(ID))).message).toBe(notFound(home))
+    yield* fs.makeDirectory(join(home, "runs"))
+    expect((yield* Effect.flip(runs.read(ID))).message).toBe(notFound(home))
+    yield* fs.makeDirectory(runDirectory(home))
+    expect((yield* Effect.flip(runs.read(ID))).message).toBe(notFound(home))
+  }))
+
+live("a run ID of another form is refused before the registry is read", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    const refused = ["../escape", "20261103-120000-AABBCCDD", "20261103-120000-aabbccdd/..", ""]
+    for (const id of refused) {
+      expect((yield* Effect.flip(runs.read(id))).message).toBe(`Invalid run ID: ${id}`)
+      expect((yield* Effect.flip(runs.update(id, (current) => current))).message).toBe(`Invalid run ID: ${id}`)
+      expect((yield* Effect.flip(Effect.scoped(runs.operation(id)))).message).toBe(`Invalid run ID: ${id}`)
+      expect((yield* Effect.flip(runs.write({ ...record(), id }))).message).toBe(`Invalid run ID: ${id}`)
+    }
+    expect(yield* entries(home)).toEqual([])
+  }))
+
+live("an update of a run that the registry does not have fails and leaves an empty run directory", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    expect((yield* Effect.flip(runs.update(ID, (current) => current))).message).toBe(notFound(home))
+    expect(yield* entries(runDirectory(home))).toEqual([])
+  }))
+
+live("an operation on a run that the registry does not have fails and leaves nothing, and an operation on a new run makes its directory", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    expect((yield* Effect.flip(Effect.scoped(runs.operation(ID)))).message).toBe(notFound(home))
+    expect(yield* fs.exists(join(home, "runs"))).toBe(false)
+    const during = yield* Effect.scoped(Effect.andThen(runs.operationOnNewRun(ID), entries(runDirectory(home))))
+    expect(during).toEqual(["operation.lock"])
+    expect(yield* mode(join(home, "runs"))).toBe("700")
+    expect(yield* mode(runDirectory(home))).toBe("700")
+    expect(yield* entries(runDirectory(home))).toEqual([])
+  }))
+
+live("an update function runs once, and the record that it returns is the one that is written and returned", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const seen: Array<RunRecord> = []
+    const next = { ...record(), label: "renamed" }
+    const returned = yield* runs.update(ID, (current) => {
+      seen.push(current)
+      return next
+    })
+    expect(seen).toEqual([record()])
+    expect(returned).toBe(next)
+    expect(yield* runs.read(ID)).toEqual(next)
+  }))
+
+live("an update function that returns a promise is refused", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    // @ts-expect-error: an update function is synchronous, so that no network call holds the registry lock
+    const refusal = yield* Effect.flip(runs.update(ID, async (current) => ({ ...current, state: "running" })))
+    expect(refusal.message).toBe(`Invalid run record: ${ID}`)
+    expect(yield* runs.read(ID)).toEqual(record())
+    expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
+  }))
+
+live("an update to a record that is not valid, or that has another ID, is refused and nothing is written", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const renamed = yield* Effect.flip(runs.update(ID, (current) => ({ ...current, id: "20261103-120000-eeeeeeee" })))
+    expect(renamed.message).toBe(`Invalid run record: ${ID}`)
+    // @ts-expect-error: paused is no state of a run
+    const paused = yield* Effect.flip(runs.update(ID, (current) => ({ ...current, state: "paused" })))
+    expect(paused.message).toBe(`Invalid run record: ${ID}`)
+    expect(yield* runs.read(ID)).toEqual(record())
+  }))
+
+live("an update function that throws releases the lock and writes nothing", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const exit = yield* Effect.exit(runs.update(ID, () => {
+      throw new Error("the update function failed")
+    }))
+    expect(Exit.isFailure(exit)).toBe(true)
+    expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
+    expect((yield* runs.update(ID, (current) => ({ ...current, state: "running" }))).state).toBe("running")
+  }))
+
+live("a write replaces the record of a run without reading it", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    yield* fs.writeFileString(join(runDirectory(home), "run.json"), '{"schema":')
+    yield* runs.write({ ...record(), state: "running" })
+    expect((yield* runs.read(ID)).state).toBe("running")
+  }))
