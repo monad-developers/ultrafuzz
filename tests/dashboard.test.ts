@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { initWorkspace } from "../src/config";
 import { serveDashboard } from "../src/dashboard";
 import type { Executor } from "../src/executor";
-import { readRun, writeRun } from "../src/store";
+import { readRun, writeRun } from "./support/workspace";
 import type { RunRecord } from "../src/types";
 
 const directories: string[] = [], servers: Array<() => void> = [];

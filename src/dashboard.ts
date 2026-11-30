@@ -3,7 +3,7 @@ import { WATCH_ATTEMPTS, createEngine, failure, settled, type Publisher } from "
 import { loadConfig } from "./config";
 import type { ExecutorSource } from "./executor";
 import { listProfiles } from "./profiles";
-import { validateRunId } from "./store";
+import { validateRunId } from "./legacy";
 import type { LaunchOptions, RunRecord } from "./types";
 
 const webRoot = resolve(import.meta.dir, "../web");

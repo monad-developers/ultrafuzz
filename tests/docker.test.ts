@@ -7,7 +7,7 @@ import { initWorkspace } from "../src/config";
 import { IMAGE_LABEL, READER_LABEL, RUN_LABEL, SCHEMA_LABEL, DockerExecutor, commandRunner, createArguments, unpack, type DockerOptions, type DockerResult, type DockerRunner } from "../src/docker";
 import { createEngine, settled } from "../src/engine";
 import { LaunchNotStarted, WORKER_COMMAND, loadExecutor } from "../src/executor";
-import { readRun } from "../src/store";
+import { readRun } from "./support/workspace";
 import type { Config } from "../src/config";
 import type { RunRecord, WorkerJob } from "../src/types";
 import { runWorker } from "../src/worker";

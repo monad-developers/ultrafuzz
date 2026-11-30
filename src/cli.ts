@@ -6,7 +6,7 @@ import { initWorkspace, loadConfig, resolveHome } from "./config";
 import type { Publisher, WatchEvent, WatchOptions, WatchRow } from "./engine";
 import { unansweredRequests, type ExecutorSource } from "./executor";
 import { listProfiles } from "./profiles";
-import { validateRunId } from "./store";
+import { validateRunId } from "./legacy";
 import { EXECUTORS, HARNESSES, VERSION, type ExecutorName, type Harness, type LaunchOptions, type RunRecord } from "./types";
 
 const help = `ultrafuzz ${VERSION} — prompt-driven audits on Docker or Modal

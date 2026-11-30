@@ -6,7 +6,7 @@ import { endHeldProcess, main } from "../src/cli";
 import { initWorkspace } from "../src/config";
 import type { Publisher } from "../src/engine";
 import { unansweredRequest, unansweredRequests, type ExecutorSource } from "../src/executor";
-import { writeRun } from "../src/store";
+import { writeRun } from "./support/workspace";
 import type { RunRecord } from "../src/types";
 
 const directories: string[] = [];

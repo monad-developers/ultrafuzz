@@ -1,6 +1,6 @@
 # Platform modules
 
-Five modules in `src/` wrap the foreign APIs for child processes, lock files, process output, the process entry and Promise code. The code that is moved to Effect builds on them. The source files that are not moved yet still call those APIs directly. This page states the facts that each module rests on. The tests of each module pin the behaviour of the module. The facts about Bun and about the lock library are the reasons for that behaviour, and no test here pins the library itself.
+Six modules in `src/` wrap the foreign APIs for child processes, lock files, file system failures, process output, the process entry and Promise code. The code that is moved to Effect builds on them. The source files that are not moved yet still call those APIs directly. This page states the facts that each module rests on. The tests of each module pin the behaviour of the module. The facts about Bun and about the lock library are the reasons for that behaviour, and no test here pins the library itself.
 
 ## Child processes: `src/subprocess.ts`
 
@@ -37,6 +37,14 @@ The `Subprocess` service starts a child process through `node:child_process`.
 - The library reads the time with `Date.now()` and compares it with the modification time of the lock directory. A held lock looks stale when the system time moves forward by more than the stale time of its policy, as `setSystemTime` does in a test.
 - The library checks a held lock on a timer. When the lock directory is gone or belongs to another holder at that check, the library throws from the timer, outside the scope of the lock, and the process ends with an uncaught error. The module does not replace that handler of the library.
 
+## File system failures: `src/files.ts`
+
+The moved code reads and writes files through the `FileSystem` service of Effect, with the layer of `@effect/platform-bun`.
+
+- A failure of that service is a `PlatformError`. Its message is a sentence of Effect, and the error of the system is its cause.
+- `failInSystemWords` turns a `PlatformError` into a `FileSystemFailure`. Its message is the sentence of the system, for example `EACCES: permission denied, scandir '<path>'`, and its `code` is the code of the system. These are the sentence and the code that a user saw before the move.
+- `isMissing` is true for a path that does not exist, and `ifPresent` gives no value for such a path. A module decides with them, before the conversion, what a missing file means for it.
+
 ## Process output: `src/console.ts`
 
 `ProcessConsole` is the `Console` of Effect on `process.stdout.write` and `process.stderr.write`. The write function is looked up at each call.
@@ -62,3 +70,5 @@ The `Subprocess` service starts a child process through `node:child_process`.
 ## Promise code: `src/legacy.ts`
 
 `toPromise` and `fromPromise` connect code that is not moved to Effect yet. A rejection and a failure keep their sentence in both directions. An Effect that Promise code runs through `toPromise` gets `ProcessConsole` and the logger on stderr, as the program of `runMain` does. The module is deleted when no Promise code is left.
+
+The module also has Promise functions with the names that the modules had before their move. Each one runs the service of the moved module with the production layers, and rejects with the error shape that the callers read today. [Run registry](run-registry.md) lists the shapes for the registry.

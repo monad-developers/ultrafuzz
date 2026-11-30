@@ -10,7 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { initWorkspace } from "../src/config";
 import { createEngine } from "../src/engine";
 import { LaunchNotStarted, WORKER_COMMAND, unansweredRequests } from "../src/executor";
-import { readRun } from "../src/store";
+import { readRun } from "./support/workspace";
 import type { Config } from "../src/config";
 import type { RunRecord, WorkerJob } from "../src/types";
 

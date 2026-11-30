@@ -7,7 +7,7 @@ import { LOST_AFTER, WATCH_ATTEMPTS, createEngine, settled, type WatchOptions } 
 import { LaunchNotStarted, type Executor, type Observation } from "../src/executor";
 import { dockerInstructions } from "../src/modal";
 import { ResultsMerged } from "../src/publish";
-import { readRun, writeRun } from "../src/store";
+import { readRun, writeRun } from "./support/workspace";
 import type { Config } from "../src/config";
 import type { ExecutorName, RunRecord } from "../src/types";
 

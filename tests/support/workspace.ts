@@ -1,10 +1,12 @@
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { resolve } from "node:path"
-import { Effect, FileSystem } from "effect"
+import { Effect, FileSystem, Layer, type Scope } from "effect"
 import { initWorkspace, loadConfig } from "../../src/config"
 import { createEngine } from "../../src/engine"
+import { WorkspaceHome } from "../../src/home"
 import { fromPromise } from "../../src/legacy"
 import { listProfiles, loadProfile, type Profile, renderPrompt, stageProfile, type PromptContext } from "../../src/profiles"
-import { listRuns, readRun, updateRun, withRunOperation, writeRun } from "../../src/store"
+import { RunRegistry, type SynchronousRecordUpdate } from "../../src/store"
 import type { Harness, LaunchOptions, RunRecord } from "../../src/types"
 
 export const bundledProfiles = resolve(import.meta.dir, "../../profiles")
@@ -14,37 +16,25 @@ export const temporaryDirectory = Effect.gen(function*() {
   return yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-test-" })
 })
 
-interface Held {
-  readonly release: () => Promise<void>
-}
-
-const holdOperation = (home: string, id: string, onNewRun: boolean): Promise<Held> =>
-  new Promise<Held>((resolveHeld, reject) => {
-    const gate = Promise.withResolvers<void>()
-    const done = withRunOperation(home, id, () => {
-      resolveHeld({
-        release: () => {
-          gate.resolve()
-          return done
-        }
-      })
-      return gate.promise
-    }, onNewRun)
-    done.catch(reject)
-  })
-
-const operation = (home: string, id: string, onNewRun: boolean) =>
-  Effect.asVoid(Effect.acquireRelease(fromPromise(() => holdOperation(home, id, onNewRun)), (held) => Effect.promise(() => held.release())))
+const files = BunFileSystem.layer
 
 export const registryAt = (home: string) =>
-  Effect.succeed({
-    read: (id: string) => fromPromise(() => readRun(home, id)),
-    list: fromPromise(() => listRuns(home)),
-    write: (record: RunRecord) => fromPromise(() => writeRun(home, record)),
-    update: (id: string, update: (record: RunRecord) => RunRecord) => fromPromise(() => updateRun(home, id, update)),
-    operation: (id: string) => operation(home, id, false),
-    operationOnNewRun: (id: string) => operation(home, id, true)
-  })
+  Effect.provide(RunRegistry.use((registry) => Effect.succeed(registry)), Layer.provide(RunRegistry.layer, Layer.mergeAll(files, WorkspaceHome.at(home))))
+
+const inRegistry = <A, E>(home: string, use: (registry: RunRegistry["Service"]) => Effect.Effect<A, E, Scope.Scope>): Promise<A> =>
+  Effect.runPromise(Effect.scoped(Effect.flatMap(registryAt(home), use)))
+
+export const readRun = (home: string, id: string): Promise<RunRecord> => inRegistry(home, (registry) => registry.read(id))
+
+export const listRuns = (home: string): Promise<Array<RunRecord>> => inRegistry(home, (registry) => registry.list)
+
+export const writeRun = (home: string, record: RunRecord): Promise<void> => inRegistry(home, (registry) => registry.write(record))
+
+export const updateRun = (home: string, id: string, update: SynchronousRecordUpdate): Promise<RunRecord> =>
+  inRegistry(home, (registry) => registry.update(id, update))
+
+export const withRunOperation = <T>(home: string, id: string, operation: () => Promise<T>): Promise<T> =>
+  inRegistry(home, (registry) => Effect.andThen(registry.operation(id), Effect.promise(operation)))
 
 const inCatalog = <A>(root: string, call: () => Promise<A>) =>
   fromPromise(() => {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initWorkspace, loadConfig } from "../src/config";
 import { parseInput } from "../src/cli";
-import { listRuns, readRun, updateRun, withRunOperation, writeRun } from "../src/store";
+import { listRuns, readRun, updateRun, withRunOperation, writeRun } from "./support/workspace";
 import type { RunRecord } from "../src/types";
 
 const directories: string[] = [];

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { loadConfig } from "./config";
-import { listRuns, readRun, updateRun, withRunOperation, writeRun } from "./store";
+import { listRuns, readRun, updateRun, withRunOperation, withRunOperationOnNewRun, writeRun } from "./legacy";
 import { loadProfile, renderPrompt, stageProfile } from "./profiles";
 import { prepareSource, prepareDependency, stageInputs } from "./source";
 import { environmentSecrets as knownSecrets, prepareArtifacts, redactText } from "./artifacts";
@@ -431,12 +431,12 @@ export async function createEngine(home: string, executors: ExecutorSource = loa
       for (const found of recovered) {
         // The package is a local file set, so a rebuilt record always starts uncollected.
         const record: RunRecord = { ...found, collection: { state: "pending", path: null, report: null } };
-        await withRunOperation(home, record.id, async () => {
+        await withRunOperationOnNewRun(home, record.id, async () => {
           const existing = await readRun(home, record.id).catch(absent);
           // Existing local collection and publication state is more current than the worker's record.
           if (!existing) await writeRun(home, record);
           records.push(existing ?? record);
-        }, true);
+        });
       }
       return records;
     },

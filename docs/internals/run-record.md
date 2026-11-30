@@ -2,6 +2,14 @@
 
 A run record is the JSON object in `runs/<id>/run.json`. Its schema name is `ultrafuzz.run.v2`. The worker writes the same object as `run.json` and `complete.json` in the store of the run, and `job.json` holds it in the field `record`. `src/types.ts` holds the schemas `RunRecord` and `WorkerJob`. This page states the facts about the record that no name in the code carries.
 
+## Validation in place
+
+- A record is checked against the schema and then the parsed object itself is used. No decoded copy of a record is written. The key order of the file stays, and a key that this version does not know stays at every depth. A record that a newer version wrote keeps its fields when this version updates it.
+- The record schemas have no default value, no brand and no transformation. `checked` accepts only a schema whose type and encoded form are the same type, so a schema that changes a value does not compile there.
+- Every number of a record is finite. JSON has no form for `NaN`, so a `NaN` in memory would be written as `null`, and the record could not be read again. The check refuses it before the write.
+- An optional field can be absent, and in memory it can hold `undefined`. A launch builds the record with `scope: undefined` for a repository without a scope. JSON drops such a key.
+- The schema is read-only, and the type `RunRecord` in the code is mutable, because the engine and the worker assign to the fields of a record. A record that was changed in memory is checked again when the registry writes it.
+
 ## Fields
 
 - `source.commit` and `profile.sha256` are empty strings from the creation of the record until the launch has cloned the source and staged the profile.

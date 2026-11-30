@@ -1,0 +1,43 @@
+# Run registry
+
+The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` holds the `RunRegistry` service, which reads and writes it. `WorkspaceHome` in `src/home.ts` gives the absolute path of the workspace. This page states the facts that the service rests on. [Run record](run-record.md) describes the record itself.
+
+## Layout
+
+- Each run has one directory with the run ID as its name, and the record is the file `run.json` in it. The engine keeps the other local files of the run in the same directory.
+- The registry and a run directory are made with mode 0700, and a record with mode 0600. A directory that exists keeps its mode.
+- The registry and a run directory must be real directories, and a record must be a real file. A symbolic link in one of these places is refused, so a registry cannot reach outside the workspace.
+- A run ID has the form `YYYYMMDD-HHMMSS-<8 hex digits>`. A name of another form is refused before the registry is read, so an ID cannot be a path.
+- `list` ignores a name in the registry that is no run ID. A file with the name of a run fails the list.
+- `list` skips a run directory that has no record. A launch or a `recover` is then between the making of the directory and the first write.
+- `list` returns the newest run first, by `created_at`. Of two runs with the same time, the one with the larger ID is first.
+- One record that cannot be read as a record fails `list` for the whole workspace.
+
+## Writes
+
+- A record is written as `JSON.stringify(record, null, 2)` and one newline. The keys keep the order of the object.
+- A record is first written to a new file `.run-<uuid>.tmp` in the run directory and then renamed to `run.json`. A reader sees the old file or the new one, never a part of one, so a read takes no lock. The write and the rename cannot be interrupted, and the temporary file is removed in every case.
+- `write` replaces the record of a run without reading it. The engine calls it for a new run, and for a recovered run under the operation lock after it found no record.
+- `update` reads the record, calls the update function once, checks the result and writes it, all under the registry lock. So no update is lost when two commands change one run.
+- An update function is synchronous. It runs while the registry lock is held, and a waiter for that lock gives up after about one second, so nothing that waits for a network or a disk may run there. A function that returns a promise is refused: its result is no run record.
+- The record that an update function returns must be valid and must have the ID of the run. Otherwise nothing is written.
+- `write` and `update` make the run directory. An update of a run that the registry does not have fails with `RunNotFound` and leaves an empty run directory behind, which `list` skips.
+
+## Locks
+
+- A run has two locks. Both are directories that `proper-lockfile` makes in the run directory: `registry.lock` and `operation.lock`. Every Ultrafuzz process that works on the workspace uses these names and this protocol, also a process of another version, so they cannot change.
+- The registry lock is held for one write or one update. A waiter tries 51 times with 20 ms between the tries, and then fails with `RunBusy`.
+- The operation lock is held for one long operation on a run: `status`, `collect` and `recover`. It lets only one command at a time observe, collect and publish a run. A waiter tries 121 times with 250 ms between the tries, which is 30 seconds, and then fails with `RunBusy`.
+- The two locks are separate so that a record can be updated while a long operation runs. `launch` and `cancel` take only the registry lock.
+- The locks are not re-entrant. A second `operation` on the same run in one process waits for the first one.
+- `operation` fails with `RunNotFound` for a run that the registry does not have, and leaves no directory behind. `operationOnNewRun` makes the run directory first. Only `recover` uses it, because it works on a run that has no local record yet.
+- The message of `RunBusy` is the sentence of the lock library, `Lock file is already being held`.
+
+## Failures
+
+- `InvalidRunId`: the ID has another form.
+- `RunNotFound`: the registry, the run directory or the record does not exist. The message names the registry and the `list` command.
+- `RunRecordDamaged`: the record is a symbolic link, is not JSON, is no valid run record or has another ID than its directory. For text that is not JSON the message is the sentence of the JSON parser. For the other cases it is `Invalid run record: <id>` or `Run record must not be a symlink: <id>`.
+- `RunRegistryDamaged`: the registry or a run directory is not a real directory.
+- `FileSystemFailure` and `LockFailed`: every other failure of the file system or of the lock library, in the words and with the code of the system.
+- Code that is not moved to Effect yet tells these cases apart by the `code` of the error. `src/legacy.ts` gives it `ENOENT` for `RunNotFound`, `ELOCKED` for `RunBusy`, the error of the system itself for `FileSystemFailure` and `LockFailed`, and an error without a code for the other cases.

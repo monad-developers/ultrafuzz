@@ -1,8 +1,53 @@
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
-import { Console, Effect, Fiber, Schema } from "effect"
-import { fromPromise, LegacyFailure, toPromise } from "../src/legacy"
+import { readdirSync } from "node:fs"
+import { join } from "node:path"
+import { Console, Effect, Fiber, FileSystem, Schema } from "effect"
+import lockfile from "proper-lockfile"
+import { fromPromise, LegacyFailure, listRuns, readRun, toPromise, updateRun, validateRunId, withRunOperation, withRunOperationOnNewRun, writeRun } from "../src/legacy"
+import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import * as it from "./support/effect"
+import { temporaryDirectory } from "./support/workspace"
+
+const live = it.liveLayer(BunFileSystem.layer)
+
+const ID = "20261103-120000-aabbccdd"
+
+const record: RunRecord = {
+  schema: "ultrafuzz.run.v2",
+  id: ID,
+  label: "test",
+  ultrafuzz_version: "0.2.0",
+  source: { repository: "https://github.com/example/source", commit: "" },
+  profile: { name: "v2/stateful-fuzzing", sha256: "" },
+  harness: { name: "opencode", model: "example/model" },
+  state: "prepared",
+  status: "pending",
+  end: null,
+  exit_code: null,
+  created_at: "2026-11-03T12:00:00Z",
+  started_at: null,
+  finished_at: null,
+  last_observed_at: null,
+  session_id: null,
+  continuation: null,
+  inputs: [],
+  omitted: [],
+  usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
+  executor: { name: "docker", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, container_name: `ultrafuzz-${ID}`, volume_name: `ultrafuzz-${ID}`, runtime_id: null },
+  collection: { state: "pending", path: null, report: null },
+  publication: { state: "disabled", repository: null, branch: `ultrafuzz/${ID}`, path: `attempts/test/runs/${ID}`, pr_url: null }
+}
+
+const rejection = (call: () => Promise<unknown>) =>
+  Effect.promise(() => call().then(() => new Error("The call did not reject."), (error: unknown) => error))
+
+const shape = (error: unknown) => ({
+  plain: error instanceof Error && error.constructor === Error,
+  message: error instanceof Error ? error.message : String(error),
+  code: Reflect.get(Object(error), "code")
+})
 
 class RunNotFound extends Schema.TaggedError<RunNotFound>()("RunNotFound", { id: Schema.String }) {
   override get message() {
@@ -54,4 +99,66 @@ it.live("Promise code gets a signal that aborts when the Effect is interrupted",
     yield* Effect.sleep("20 millis")
     yield* Fiber.interrupt(fiber)
     expect(seen.map((signal) => signal.aborted)).toEqual([true])
+  }))
+
+live("Promise code sees a run that the registry does not have as a plain error with the code ENOENT", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const sentence = `Run ${ID} was not found in ${join(home, "runs")}. Use ultrafuzz list to see the runs of this workspace.`
+    const absent = { plain: true, message: sentence, code: "ENOENT" }
+    expect(shape(yield* rejection(() => readRun(home, ID)))).toEqual(absent)
+    expect(shape(yield* rejection(() => updateRun(home, ID, (current) => current)))).toEqual(absent)
+    expect(shape(yield* rejection(() => withRunOperation(home, "20261103-120000-00000000", async () => "done")))).toMatchObject({ plain: true, code: "ENOENT" })
+    expect(yield* Effect.promise(() => listRuns(home))).toEqual([])
+  }))
+
+live("Promise code sees a held lock as a plain error with the code ELOCKED and the words of the lock", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    yield* Effect.promise(() => writeRun(home, record))
+    const file = join(home, "runs", ID, "registry")
+    yield* Effect.acquireRelease(Effect.promise(() => lockfile.lock(file, { realpath: false })), (release) => Effect.promise(() => release()))
+    const busy = yield* rejection(() => updateRun(home, ID, (current) => current))
+    expect(shape(busy)).toEqual({ plain: true, message: "Lock file is already being held", code: "ELOCKED" })
+  }))
+
+live("Promise code sees a damaged record and a bad run ID as errors without a code", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    yield* Effect.promise(() => writeRun(home, record))
+    yield* fs.writeFileString(join(home, "runs", ID, "run.json"), '{"schema":')
+    expect(shape(yield* rejection(() => readRun(home, ID)))).toMatchObject({ message: "JSON Parse error: Unexpected EOF", code: undefined })
+    yield* fs.writeFileString(join(home, "runs", ID, "run.json"), "{}")
+    expect(shape(yield* rejection(() => readRun(home, ID)))).toMatchObject({ message: `Invalid run record: ${ID}`, code: undefined })
+    expect(shape(yield* rejection(() => readRun(home, "../escape")))).toMatchObject({ message: "Invalid run ID: ../escape", code: undefined })
+    expect(() => validateRunId("../escape")).toThrow("Invalid run ID: ../escape")
+    expect(validateRunId(ID)).toBeUndefined()
+  }))
+
+live("Promise code sees a failure of the file system as the error of the system itself, with its code", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(home, "runs", ID), { recursive: true })
+    yield* fs.makeDirectory(join(home, "runs", ID, "run.json"))
+    const failure = yield* rejection(() => readRun(home, ID))
+    expect(shape(failure)).toEqual({ plain: true, message: "EISDIR: illegal operation on a directory, read", code: "EISDIR" })
+  }))
+
+live("an operation of Promise code runs under the operation lock and rejects with the error of the operation itself", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    yield* Effect.promise(() => writeRun(home, record))
+    const directory = join(home, "runs", ID)
+    const during = yield* Effect.promise(() => withRunOperation(home, ID, async () => readdirSync(directory).sort()))
+    expect(during).toEqual(["operation.lock", "run.json"])
+    const thrown = Object.assign(new Error("the operation failed"), { code: "ELOCKED" })
+    expect(yield* rejection(() => withRunOperation(home, ID, () => Promise.reject(thrown)))).toBe(thrown)
+    expect((yield* fs.readDirectory(directory)).sort()).toEqual(["run.json"])
+    const other = "20261103-130000-00000000"
+    const inside = yield* Effect.promise(() => withRunOperationOnNewRun(home, other, async () => "made"))
+    expect(inside).toBe("made")
+    expect(yield* fs.readDirectory(join(home, "runs", other))).toEqual([])
   }))
