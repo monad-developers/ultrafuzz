@@ -152,7 +152,7 @@ export function storedRecord(text: string): RunRecord {
   throw parsed.failure instanceof StoredRecordNotJson ? parsed.failure.cause : parsed.failure
 }
 
-export const outputPackageOfPromiseCode: Layer.Layer<OutputPackage> = Layer.succeed(
+const outputPackageOfPromiseCode: Layer.Layer<OutputPackage> = Layer.succeed(
   OutputPackage,
   OutputPackage.of({
     prepare: (request) =>
@@ -166,7 +166,7 @@ export const outputPackageOfPromiseCode: Layer.Layer<OutputPackage> = Layer.succ
 const staged = <A>(call: () => Promise<A>): Effect.Effect<A, SourceStagingFailed> =>
   Effect.tryPromise({ try: call, catch: (cause) => new SourceStagingFailed({ cause }) })
 
-export const sourceStagingOfPromiseCode: Layer.Layer<SourceStaging> = Layer.succeed(
+const sourceStagingOfPromiseCode: Layer.Layer<SourceStaging> = Layer.succeed(
   SourceStaging,
   SourceStaging.of({
     snapshot: (request) => staged(() => prepareSource(request.repository, request.scope, request.destination, request.revision)),
@@ -283,7 +283,7 @@ const withPauseOfCaller = <A, E, R>(watching: Effect.Effect<A, E, R>, pause: { r
         Duration.toMillis(duration) === pause.interval ? Effect.promise(() => pause.sleep(pause.interval, pause.signal)) : clock.sleep(duration)
     }))
 
-export const watchAsBefore = (engine: Engine["Service"], options: WatchOptions = {}) => {
+export const watchAsBefore = Effect.fn("Legacy.watchAsBefore")(function*(engine: Engine["Service"], options: WatchOptions = {}) {
   const { on, sleep } = options
   const interval = options.interval ?? 60_000
   const watching = engine.watch({
@@ -296,9 +296,9 @@ export const watchAsBefore = (engine: Engine["Service"], options: WatchOptions =
     stopAfterCurrentRun: stopRequestOf(options.signal),
     onEvent: on === undefined ? undefined : (event) => Effect.sync(() => on(eventAsBefore(event)))
   })
-  const paused = sleep === undefined ? watching : withPauseOfCaller(watching, { interval, sleep, signal: options.signal })
-  return Effect.map(paused, (rows) => rows.map(rowAsBefore))
-}
+  const rows = yield* (sleep === undefined ? watching : withPauseOfCaller(watching, { interval, sleep, signal: options.signal }))
+  return rows.map(rowAsBefore)
+})
 
 type Run = <A, E>(effect: Effect.Effect<A, E>) => Promise<A>
 
