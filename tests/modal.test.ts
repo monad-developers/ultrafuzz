@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { Duration } from "effect";
+import { modalExecutorOfTests, type ModalWorld, type ObservationAsBefore } from "./support/modal";
 import { initWorkspace } from "./support/workspace";
 import { createEngine } from "../src/legacy";
 import { LaunchNotStarted, WORKER_COMMAND, unansweredRequests } from "../src/executor";
@@ -20,7 +22,10 @@ process.env.MODAL_CONFIG_PATH = join(tmpdir(), "ultrafuzz-test-no-modal-profile.
 const { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError } = await import("modal");
 // The gRPC library of the SDK. A test builds the errors that the SDK passes on from it.
 const { ClientError, Status } = await import("nice-grpc");
-const { ModalExecutor, dockerInstructions } = await import("../src/modal");
+const { dockerInstructions } = await import("../src/modal");
+const executorOverSdk = modalExecutorOfTests({ NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError });
+/** A Modal executor over `connect` that does not pause between two tries. */
+const modalExecutor = (world: ModalWorld) => executorOverSdk({ ...world, settings: { retryPause: Duration.zero, ...world.settings } });
 if (savedProfilePath === undefined) delete process.env.MODAL_CONFIG_PATH; else process.env.MODAL_CONFIG_PATH = savedProfilePath;
 
 const repository = resolve(import.meta.dir, "..");
@@ -393,7 +398,7 @@ function staged(run = id): string {
 }
 function world() {
   const modal = new FakeModal();
-  return { modal, executor: new ModalExecutor(() => modal.client, packageRoot(), 0) };
+  return { modal, executor: modalExecutor({ connect: () => modal.client, packageRoot: packageRoot() }) };
 }
 /** The mounts of a sandbox as "<volume>:<rw|ro>", by mount point. */
 const mounts = (box: FakeSandbox) => Object.fromEntries(Object.entries(box.options.volumes as Record<string, { name: string; readOnly: boolean }>).map(([path, volume]) => [path, `${volume.name}:${volume.readOnly ? "ro" : "rw"}`]));
@@ -544,7 +549,7 @@ describe("launch", () => {
     for (const missing of ["dist/worker.js", "plugins"]) {
       const modal = new FakeModal(), root = packageRoot();
       rmSync(join(root, missing), { recursive: true });
-      await expect(new ModalExecutor(() => modal.client, root, 0).prepare(record())).rejects.toThrow("Worker bundle missing. Run bun run build before launching.");
+      await expect(modalExecutor({ connect: () => modal.client, packageRoot: root }).prepare(record())).rejects.toThrow("Worker bundle missing. Run bun run build before launching.");
       expect(modal.builds).toEqual([]);
       expect(modal.appRequests).toEqual([]);
     }
@@ -611,7 +616,7 @@ describe("launch", () => {
     // A failure before the store exists leaves nothing: a missing bundle, or an image that cannot be built.
     const early = new FakeModal(), root = packageRoot();
     rmSync(join(root, "dist/worker.js"));
-    failure = await new ModalExecutor(() => early.client, root, 0).launch(record({}, id, { image: "im-ready" }), staged(), key).catch(error => error);
+    failure = await modalExecutor({ connect: () => early.client, packageRoot: root }).launch(record({}, id, { image: "im-ready" }), staged(), key).catch(error => error);
     expect((failure as Error).message).toContain("Worker bundle missing");
     expect(failure).toBeInstanceOf(LaunchNotStarted);
     expect([early.volumeRequests, early.boxes, early.deleted]).toEqual([[], [], []]);
@@ -777,7 +782,7 @@ describe("observe", () => {
     const pending: Array<(error: Error) => void> = [], open = unansweredRequests();
     hung.box.filesystem.stat = () => new Promise((_answer, fail) => { pending.push(fail); });
     const started = Date.now();
-    expect(await new ModalExecutor(() => hanging.client, packageRoot(), 0, "4000M", 50).observe({ ...hung.run, end: "cancelled" })).toEqual({ code: null, runtime_id: hung.box.sandboxId, complete: null });
+    expect(await modalExecutor({ connect: () => hanging.client, packageRoot: packageRoot(), settings: { fileLookTimeout: Duration.millis(50) } }).observe({ ...hung.run, end: "cancelled" })).toEqual({ code: null, runtime_id: hung.box.sandboxId, complete: null });
     expect(Date.now() - started).toBeLessThan(5000);
     expect(hung.box.terminated).toEqual([]);
     // The two looks, for the record and for the marker of the cancellation, are still open. They are counted, so a
@@ -806,7 +811,7 @@ describe("observe", () => {
     const old = new Date(Date.now() - 120_000);
     utimesSync(join(store, "complete.json"), old, old);
     const { box, run } = modal.worker();
-    expect(await executor.observe(run)).toEqual({ code: 137, runtime_id: box.sandboxId, complete: finished() });
+    expect(await executor.observe(run)).toEqual({ code: undefined, runtime_id: box.sandboxId, complete: finished() });
     expect(box.terminated).toEqual([{ wait: true }]);
     expectReader(modal.helpers()[0]!);
 
@@ -817,7 +822,7 @@ describe("observe", () => {
     utimesSync(join(uncommitted, "complete.json"), old, old);
     late.modal.delayed = true;
     const slow = late.modal.worker();
-    expect(await late.executor.observe(slow.run)).toEqual({ code: 137, runtime_id: slow.box.sandboxId, complete: finished() });
+    expect(await late.executor.observe(slow.run)).toEqual({ code: undefined, runtime_id: slow.box.sandboxId, complete: finished() });
     expect(late.modal.helpers()[0]!.reloads).toBe(1);
     expect(slow.box.tails).toEqual([]);
 
@@ -835,7 +840,7 @@ describe("observe", () => {
     const { modal, executor } = world();
     modal.store(id, { "complete.json": finished() });
     const { box, run } = modal.worker(id, 0);
-    expect(await executor.observe(run)).toEqual({ code: 0, runtime_id: box.sandboxId, complete: finished() });
+    expect(await executor.observe(run)).toEqual({ code: undefined, runtime_id: box.sandboxId, complete: finished() });
     expect(modal.helpers()).toHaveLength(1);
     expectReader(modal.helpers()[0]!);
     expect(modal.helpers()[0]!.reloads).toBe(0);
@@ -870,7 +875,7 @@ describe("observe", () => {
     const stopped = late.modal.worker(id, 124);
     writeFileSync(join(store, "complete.json"), JSON.stringify(finished()));
     late.modal.onReload = count => { if (count === 2) late.modal.commit(id); };
-    expect(await notices(async () => { expect(await late.executor.observe(stopped.run)).toEqual({ code: 124, runtime_id: stopped.box.sandboxId, complete: finished() }); })).toBe("");
+    expect(await notices(async () => { expect(await late.executor.observe(stopped.run)).toEqual({ code: undefined, runtime_id: stopped.box.sandboxId, complete: finished() }); })).toBe("");
     expect(late.modal.helpers()[0]!.reloads).toBe(2);
     expect(stopped.box.tails).toEqual([]);
 
@@ -998,7 +1003,7 @@ describe("observe", () => {
     // A record that shows later is found by the one look of a later status.
     writeFileSync(join(store, "complete.json"), JSON.stringify(finished()));
     modal.commit(id);
-    expect(await executor.observe(ended)).toEqual({ code: 124, runtime_id: box.sandboxId, complete: finished() });
+    expect(await executor.observe(ended)).toEqual({ code: undefined, runtime_id: box.sandboxId, complete: finished() });
     expect(modal.helpers()[2]!.reloads).toBe(0);
     // The same run while the host still has it as running gets the wait: its worker has just ended.
     const fresh = world();
@@ -1193,14 +1198,14 @@ describe("download", () => {
     expect(modal.copies).toHaveLength(2);
 
     // An archive above the size that Modal copies in one piece travels in parts and is joined on this machine.
-    const small = new ModalExecutor(() => modal.client, packageRoot(), 0, "64K"), again = join(scratch(), "collected");
+    const small = modalExecutor({ connect: () => modal.client, packageRoot: packageRoot(), settings: { copyPartSize: "64K" } }), again = join(scratch(), "collected");
     modal.copies.length = 0;
     expect(await small.download(record({ state: "finished" }), again)).toEqual([]);
     expect(modal.copies.length).toBeGreaterThan(3);
     expect(modal.copies.at(-1)).toBe(`/tmp/ultrafuzz-outputs.tar.${String(modal.copies.length - 1).padStart(4, "0")}`);
     for (let index = 0; index < 300; index++) expect(readFileSync(join(again, `raw/part-${index % 40}/file-${index}.txt`), "utf8")).toBe(`content ${index}`);
     expect(readFileSync(join(again, long), "utf8")).toBe("long");
-    expect(() => new ModalExecutor(() => modal.client, packageRoot(), 0, "1M; rm -rf /")).toThrow("Invalid archive part size");
+    await expect(modalExecutor({ connect: () => modal.client, packageRoot: packageRoot(), settings: { copyPartSize: "1M; rm -rf /" } }).contract()).rejects.toThrow("Invalid archive part size");
   });
 
   test("an archive with a name that could leave the destination is rejected before anything is written", async () => {
@@ -1309,7 +1314,7 @@ describe("download", () => {
     let arrive!: () => void;
     modal.copyWait = new Promise(done => { arrive = done; });
     const directory = scratch(), destination = join(directory, "collected"), started = Date.now();
-    const failure = await new ModalExecutor(() => modal.client, packageRoot(), 0, "4000M", 50, 60).download(record({ state: "finished" }), destination).catch(error => error) as Error;
+    const failure = await modalExecutor({ connect: () => modal.client, packageRoot: packageRoot(), settings: { fileLookTimeout: Duration.millis(50), copyTimeout: Duration.millis(60) } }).download(record({ state: "finished" }), destination).catch(error => error) as Error;
     expect(failure.message).toBe(`The outputs of run ${id} were not copied in 0 minutes. They stay in Modal Volume ${id}.`);
     expect(Date.now() - started).toBeLessThan(5000);
     // The helper is stopped, and nothing of the copy is left beside the destination.
@@ -1328,7 +1333,7 @@ describe("download", () => {
     writeFileSync(join(directory, ".modal-sandbox-fs-tmp-0011223344556677"), "old copy");
     writeFileSync(join(directory, "run.json"), "{}");
     modal.copyWait = undefined;
-    await new ModalExecutor(() => modal.client, packageRoot(), 0).download(record({ state: "finished" }), destination);
+    await modalExecutor({ connect: () => modal.client, packageRoot: packageRoot() }).download(record({ state: "finished" }), destination);
     expect(listing(directory).filter(path => !path.startsWith("collected/"))).toEqual(["run.json"]);
     // A copy that ends in its time is not counted.
     const quick = world();
@@ -1344,14 +1349,14 @@ describe("download", () => {
     let arriveFirst!: () => void;
     modal.copyWait = new Promise(done => { arriveFirst = done; });
     const directory = scratch(), destination = join(directory, "collected");
-    await expect(new ModalExecutor(() => modal.client, packageRoot(), 0, "4000M", 50, 60).download(record({ state: "finished" }), destination)).rejects.toThrow(`The outputs of run ${id} were not copied in 0 minutes.`);
+    await expect(modalExecutor({ connect: () => modal.client, packageRoot: packageRoot(), settings: { fileLookTimeout: Duration.millis(50), copyTimeout: Duration.millis(60) } }).download(record({ state: "finished" }), destination)).rejects.toThrow(`The outputs of run ${id} were not copied in 0 minutes.`);
     expect(unansweredRequests()).toBe(open + 1);
     // The outputs change, so the archive of the second collection is not the archive of the first one.
     writeFileSync(join(store, "outputs/raw/report.md"), "# Second report\n");
     modal.commit(id);
     let arriveSecond!: () => void;
     modal.copyWait = new Promise(done => { arriveSecond = done; });
-    const second = new ModalExecutor(() => modal.client, packageRoot(), 0).download(record({ state: "finished" }), destination);
+    const second = modalExecutor({ connect: () => modal.client, packageRoot: packageRoot() }).download(record({ state: "finished" }), destination);
     for (let turn = 0; turn < 400 && modal.copies.length < 2; turn++) await Bun.sleep(5);
     expect(modal.copies).toEqual(["/tmp/ultrafuzz-outputs.tar.0000", "/tmp/ultrafuzz-outputs.tar.0000"]);
     // The copy of the second collection writes its part. Then the late copy of the first collection writes its part
@@ -1555,7 +1560,7 @@ describe("through the engine", () => {
     writeFileSync(join(home, "ultrafuzz.toml"), `[defaults]\nexecutor="modal"\nharness="opencode"\nmodel="provider/example"\naudit_profile="v2/pareto"\n[openrouter]\nkey_env="ULTRAFUZZ_MODAL_UNIT_KEY"\n[modal]\napp="ultrafuzz"\ncpu=2\nmemory_mib=2048\ntimeout_seconds=3600\n[repositories.example]\nurl=${JSON.stringify(source)}\n`);
     process.env.ULTRAFUZZ_MODAL_UNIT_KEY = key;
     const modal = new FakeModal();
-    const engine = await createEngine(home, async () => new ModalExecutor(() => modal.client, packageRoot(), 0));
+    const engine = await createEngine(home, async () => modalExecutor({ connect: () => modal.client, packageRoot: packageRoot() }));
 
     let run!: RunRecord;
     await notices(async () => { run = await engine.launch({ repository: "example", label: "cloud" }); });
@@ -1625,7 +1630,7 @@ describe("the real SDK", () => {
 
   test("prepare sends the app lookup and one image build with the Dockerfile instructions", async () => {
     const { calls, client } = transport(basics);
-    await notices(() => new ModalExecutor(() => client, packageRoot(), 0).prepare(record()));
+    await notices(() => modalExecutor({ connect: () => client, packageRoot: packageRoot() }).prepare(record()));
     // The SDK builds the base image first and then all instructions as one layer on top of it.
     expect(calls.map(call => call.method)).toEqual(["appGetOrCreate", "environmentGetOrCreate", "imageGetOrCreate", "imageGetOrCreate"]);
     expect(calls[0]!.request).toMatchObject({ appName: "ultrafuzz", environmentName: "main", objectCreationType: 1 });
@@ -1678,8 +1683,8 @@ describe("the real SDK", () => {
     const run = record({ state: "running" }, id, { runtime_id: "sb-0123456789" });
     const observe = async (wait: () => unknown) => {
       const { calls, client } = transport({ ...basics, sandboxWaitV2: wait, sandboxGetFromNameV2: notFound, volumeGetOrCreate: notFound });
-      let seen!: Awaited<ReturnType<InstanceType<typeof ModalExecutor>["observe"]>>;
-      const printed = await notices(async () => { seen = await new ModalExecutor(() => client, packageRoot(), 0).observe(run); });
+      let seen!: ObservationAsBefore;
+      const printed = await notices(async () => { seen = await modalExecutor({ connect: () => client, packageRoot: packageRoot() }).observe(run); });
       return { calls, seen, printed };
     };
     // Running: no result yet. The look at the store cannot reach the sandbox here, and that changes nothing.
@@ -1705,7 +1710,7 @@ describe("the real SDK", () => {
 
   test("a run without a runtime ID is looked up by name, also among ended sandboxes", async () => {
     const { calls, client } = transport({ ...basics, sandboxGetFromNameV2: notFound, volumeGetOrCreate: notFound });
-    const executor = new ModalExecutor(() => client, packageRoot(), 0);
+    const executor = modalExecutor({ connect: () => client, packageRoot: packageRoot() });
     expect(await executor.observe(record())).toEqual({ code: undefined, runtime_id: undefined, complete: null });
     expect(calls[0]).toEqual({ method: "sandboxGetFromNameV2", request: { sandboxName: id, appName: "ultrafuzz", environmentName: "main", includeTerminated: true } });
     await executor.cancel(record());
@@ -1745,7 +1750,7 @@ describe("credentials", () => {
 
   test("the check reads the profile of the real client", async () => {
     // Empty values override the environment and the profile file, so this client has no credentials on any machine.
-    const executor = new ModalExecutor(() => new ModalClient({ tokenId: "", tokenSecret: "" }), packageRoot(), 0);
+    const executor = modalExecutor({ connect: () => new ModalClient({ tokenId: "", tokenSecret: "" }), packageRoot: packageRoot() });
     await expect(executor.prepare(record())).rejects.toThrow(message);
     const real = new ModalClient({ tokenId: "ak-example", tokenSecret: "as-example" });
     expect(real.profile).toMatchObject({ tokenId: "ak-example", tokenSecret: "as-example" });
@@ -1764,7 +1769,7 @@ describe("credentials", () => {
     process.env.ULTRAFUZZ_MODAL_UNIT_KEY = key;
     const modal = new FakeModal();
     modal.profile = {};
-    const engine = await createEngine(home, async () => new ModalExecutor(() => modal.client, packageRoot(), 0));
+    const engine = await createEngine(home, async () => modalExecutor({ connect: () => modal.client, packageRoot: packageRoot() }));
     await expect(engine.launch({ repository: "target", label: "baseline" })).rejects.toThrow(message);
     const [run] = await engine.list();
     expect(run).toMatchObject({ state: "finished", status: "failed", end: "error", error: message, collection: { state: "collected", path: null } });

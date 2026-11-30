@@ -100,8 +100,35 @@ export type ExecutorSource = (name: ExecutorName) => Promise<Executor>
 
 export async function loadExecutor(name: ExecutorName): Promise<Executor> {
   if (name === "docker") return new (await import("./docker")).DockerExecutor()
-  if (name === "modal") return new (await import("./modal")).ModalExecutor()
+  if (name === "modal") return promiseExecutor(await rejectAsBefore(toPromise(Effect.provide((await import("./modal")).liveModalExecutor, BunFileSystem.layer))))
   throw new UnknownExecutor({ name: String(name) })
+}
+
+const answerAsBefore = (seen: ObservationCase): Observation => {
+  switch (seen._tag) {
+    case "Completed":
+      return { code: undefined, runtime_id: seen.runtimeId, complete: seen.record }
+    case "Alive":
+      return { code: null, runtime_id: seen.runtimeId, complete: null }
+    case "Exited":
+      return { code: seen.code, runtime_id: seen.runtimeId, complete: null }
+    case "Unknown":
+      return { code: undefined, complete: null }
+    default:
+      return seen satisfies never
+  }
+}
+
+function promiseExecutor(executor: EffectExecutor): Executor {
+  const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => rejectAsBefore(toPromise(effect))
+  return {
+    prepare: (record) => run(executor.prepare(record)),
+    launch: (record, staging, key) => run(executor.launch({ record, stagingDirectory: staging, apiKey: key })),
+    observe: (record) => run(Effect.map(executor.observe(record), answerAsBefore)),
+    download: (record, destination) => run(executor.downloadOutputs({ record, destination })),
+    cancel: (record) => run(Effect.map(executor.cancel(record), (answer) => answer === "stop-requested")),
+    recover: (config, id) => run(executor.recoverRecords({ config, id }))
+  }
 }
 
 const caseOf = (seen: Observation): ObservationCase => {
