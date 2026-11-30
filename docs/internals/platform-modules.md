@@ -25,6 +25,7 @@ The `Subprocess` service starts every child process, through `node:child_process
 - The library is called without retries. The waits are done by Effect, so an interrupted waiter stops at once. With the retries inside the library, an interrupted waiter kept waiting for the rest of the retry time (1.7 seconds of a 2 second budget in a probe).
 - `registryPolicy` gives up after 50 pauses of 20 ms. `operationPolicy` gives up after 120 pauses of 250 ms.
 - A held lock fails with `LockBusy`. Any other failure is a `LockFailed` and is not tried again.
+- A release that fails ends the scope with a defect. The defect is a `LockFailed` with the sentence and the code of the library, and a Promise caller gets it as the rejection. A finalizer has no error channel, and the failure must not be lost. A lock directory that is already gone does not fail the release.
 - The library reads the time with `Date.now()` and compares it with the modification time of the lock directory. A test that moves the system time forward while a lock is held makes the lock look stale.
 
 ## Process output: `src/console.ts`

@@ -3,9 +3,9 @@ import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Fiber, FileSystem, type Scope } from "effect"
+import { Cause, Effect, Exit, Fiber, FileSystem, type Scope } from "effect"
 import lockfile from "proper-lockfile"
-import { lock, LockBusy, type LockPolicy, operationPolicy, registryPolicy } from "../src/lock"
+import { lock, LockBusy, LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "../src/lock"
 import * as it from "./support/effect"
 import { TestTime } from "./support/time"
 
@@ -96,6 +96,37 @@ live("an interrupted holder releases the lock", () =>
     yield* isHeld(file).pipe(Effect.repeat({ until: (taken) => taken }))
     yield* Fiber.interrupt(holder)
     expect(yield* isHeld(file)).toBe(false)
+  }))
+
+live("a release that fails ends the scope with a defect: the LockFailed error in the words and with the code of the library", () =>
+  Effect.gen(function*() {
+    const file = yield* lockTarget
+    const releasedByAnother = Effect.promise(() => lockfile.unlock(file, { realpath: false }))
+    const exit = yield* Effect.exit(during(lock(file, quick), Effect.as(releasedByAnother, "the work was done")))
+    const cause = Exit.isFailure(exit) ? exit.cause : Cause.empty
+    const defect = Cause.squash(cause)
+    expect([Cause.hasDies(cause), Cause.hasFails(cause)]).toEqual([true, false])
+    expect(defect).toBeInstanceOf(LockFailed)
+    expect(defect).toMatchObject({ _tag: "LockFailed", file, code: "ERELEASED", message: "Lock is already released" })
+  }))
+
+test("a Promise caller that is not migrated gets the LockFailed error of a failed release as the rejection", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "ultrafuzz-lock-"))
+  const file = join(directory, "operation")
+  const releasedByAnother = Effect.promise(() => lockfile.unlock(file, { realpath: false }))
+  const rejection: unknown = await Effect.runPromise(during(lock(file, once), releasedByAnother)).then(() => "resolved", (error: unknown) => error)
+  await rm(directory, { recursive: true, force: true })
+  expect(rejection).toBeInstanceOf(LockFailed)
+  expect(rejection).toMatchObject({ code: "ERELEASED", message: "Lock is already released" })
+})
+
+live("a lock directory that was removed inside the scope does not fail the release", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const file = yield* lockTarget
+    const result = yield* during(lock(file, quick), Effect.as(fs.remove(`${file}.lock`, { recursive: true }), "the work was done"))
+    expect(result).toBe("the work was done")
+    expect([yield* isHeld(file), yield* fs.exists(`${file}.lock`)]).toEqual([false, false])
   }))
 
 live("a path that cannot be locked fails with LockFailed, in the words and with the code of the system, without a retry", () =>

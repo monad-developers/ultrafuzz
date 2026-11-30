@@ -35,10 +35,11 @@ const RELEASE_LIMIT: Duration.Input = "10 seconds"
 const systemCode = (cause: unknown): string | undefined =>
   Predicate.hasProperty(cause, "code") && Predicate.isString(cause.code) ? cause.code : undefined
 
+const failed = (file: string, cause: unknown): LockFailed =>
+  new LockFailed({ file, reason: cause instanceof Error ? cause.message : String(cause), code: systemCode(cause), cause })
+
 const refused = (file: string, cause: unknown): LockBusy | LockFailed =>
-  systemCode(cause) === "ELOCKED"
-    ? new LockBusy({ file })
-    : new LockFailed({ file, reason: cause instanceof Error ? cause.message : String(cause), code: systemCode(cause), cause })
+  systemCode(cause) === "ELOCKED" ? new LockBusy({ file }) : failed(file, cause)
 
 export const lock = Effect.fn("Lock.lock")((file: string, policy: LockPolicy) =>
   Effect.acquireRelease(
@@ -52,7 +53,11 @@ export const lock = Effect.fn("Lock.lock")((file: string, policy: LockPolicy) =>
         }),
       catch: (cause) => refused(file, cause)
     }),
-    (release) => Effect.promise(() => release()).pipe(Effect.timeoutOption(RELEASE_LIMIT))
+    (release) =>
+      Effect.tryPromise({ try: () => release(), catch: (cause) => failed(file, cause) }).pipe(
+        Effect.orDie,
+        Effect.timeoutOption(RELEASE_LIMIT)
+      )
   ).pipe(
     Effect.retry({ times: policy.retries, schedule: Schedule.spaced(policy.every), while: (error) => error._tag === "LockBusy" }),
     Effect.asVoid
