@@ -21,7 +21,8 @@
     "check": "bun run typecheck && bun run lint && bun run lint:effect && bun test && bun run test:pareto && bun run build"
   },
   "lintPaths": [
-    "scripts"
+    "scripts",
+    "tests/support"
   ],
   "effectDiagnosticsBaseline": [
     { "file": "src/executor.ts", "rule": "extendsNativeError" },
