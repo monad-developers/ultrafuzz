@@ -22,6 +22,7 @@ export type CopiedPath =
 
 const DIRECTORY_MODE = 0o755
 const FILE_MODE = 0o644
+const EXCLUSIVE_CREATE = "wx"
 const failOnAnyEntryThatTarWouldSkip = { strict: true } as const
 const neverTheOwnerOfTheArchive = { preserveOwner: false } as const
 
@@ -110,12 +111,11 @@ export const unpackDockerCopy = Effect.fn("DockerArchive.unpackDockerCopy")(func
   const sizeOfRegularFile = (path: string) =>
     Effect.match(fs.lstat(path), { onFailure: () => null, onSuccess: (info) => info.type === "File" ? Number(info.size) : null })
 
-  const copyAsNewRegularFile = (copy: { readonly from: string; readonly to: string }) =>
-    Effect.gen(function*() {
-      yield* fs.makeDirectory(dirname(copy.to), { recursive: true })
-      yield* Stream.run(fs.stream(copy.from), fs.sink(copy.to, { flag: "wx", mode: FILE_MODE }))
-      yield* fs.chmod(copy.to, FILE_MODE)
-    }).pipe(Effect.match({ onFailure: () => false, onSuccess: () => true }))
+  const copyAsNewRegularFile = Effect.fn("DockerArchive.copyAsNewRegularFile")(function*(copy: { readonly from: string; readonly to: string }) {
+    yield* fs.makeDirectory(dirname(copy.to), { recursive: true })
+    yield* Stream.run(fs.stream(copy.from), fs.sink(copy.to, { flag: EXCLUSIVE_CREATE, mode: FILE_MODE }))
+    yield* fs.chmod(copy.to, FILE_MODE)
+  }, Effect.match({ onFailure: () => false, onSuccess: () => true }))
 
   const copiesHardLinks = copied._tag === "Directory"
   const hardLinkCopyBytes = { left: copiesHardLinks && sorted.hardLinkEntries.length > 0 ? Number((yield* fs.stat(archive)).size) : 0 }

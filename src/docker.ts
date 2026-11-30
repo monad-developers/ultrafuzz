@@ -672,12 +672,11 @@ export const dockerExecutor = Effect.gen(function*() {
     return stopRequested
   }, Effect.mapError((cause) => new ExecutorFailure({ cause })))
 
-  const recordOfStore = (store: LabelledVolume & { readonly image: string | undefined }) =>
-    Effect.scoped(Effect.gen(function*() {
-      const reader = yield* unstartedReadOnlyReader(store)
-      const complete = yield* storedRecord({ container: reader, file: "complete.json" })
-      return Option.isSome(complete) ? complete : yield* storedRecord({ container: reader, file: "run.json" })
-    }))
+  const recordOfStore = Effect.fn("Docker.recordOfStore")(function*(store: LabelledVolume & { readonly image: string | undefined }) {
+    const reader = yield* unstartedReadOnlyReader(store)
+    const complete = yield* storedRecord({ container: reader, file: "complete.json" })
+    return Option.isSome(complete) ? complete : yield* storedRecord({ container: reader, file: "run.json" })
+  }, Effect.scoped)
 
   const recoverRecords = Effect.fn("Docker.recoverRecords")(function*(request: { readonly config: Config; readonly id?: string | undefined }) {
     const { id } = request
