@@ -56,6 +56,25 @@ test("the worker starts from the shared mount point and a fresh deadline", async
   expect(job.record.started_at).not.toBeNull();
 });
 
+test("the worker runs from a copy outside the writable store", () => {
+  expect(WORKER_COMMAND).toEqual(["sh", "-c", "mkdir -p /opt/ultrafuzz && cp -R /run-data/runtime/. /opt/ultrafuzz/ && exec bun /opt/ultrafuzz/worker.js --root /run-data"]);
+  const script = WORKER_COMMAND.at(-1)!;
+  expect(script.indexOf("cp -R /run-data/runtime/. /opt/ultrafuzz/")).toBeLessThan(script.indexOf("exec bun"));
+  expect(script).not.toContain("bun /run-data");
+});
+
+test("a Docker-only host never loads the Modal client", async () => {
+  const loaded = async (name: string) => {
+    const child = Bun.spawn(["bun", join(import.meta.dir, "fixtures/executor/loaded-modules.ts"), name], { stdout: "pipe", stderr: "pipe" });
+    const [out, err, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    expect([code, err]).toEqual([0, ""]);
+    return JSON.parse(out);
+  };
+  expect(await loaded("docker")).toEqual({ executor: "docker", modalClientLoaded: false });
+  // The same question for Modal shows that the check can see the client.
+  expect(await loaded("modal")).toEqual({ executor: "modal", modalClientLoaded: true });
+});
+
 test("records read back from a store must be v0.2 records with a known executor", () => {
   const record = { schema: "ultrafuzz.run.v2", id, executor: { name: "docker" } };
   expect(storedRecord(JSON.stringify(record)).id).toBe(id);

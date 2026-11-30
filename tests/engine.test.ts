@@ -384,8 +384,12 @@ test("wait keeps polling after a failed status call and gives up only after a lo
     expect(polls).toBe(7);
     expect(lines).toHaveLength(2);
   } finally { process.stderr.write = write; cloud.observe = observe; }
-  // A run that this machine does not know fails at once.
+});
+
+test("a wait for a run that this machine does not know fails at once, before the first poll", async () => {
+  const { cloud, engine } = await fixture({ results: false });
   await expect(engine.wait("20200101-000000-00000000")).rejects.toThrow();
+  expect(cloud.observations).toBe(0);
 });
 
 /**
@@ -1263,8 +1267,10 @@ test("a run that ended without a completion record is asked about again, and a w
     expect(verdict).toMatchObject({ end: "lost", exit_code: null });
   });
   setSystemTime();
+});
 
-  // An executor that cannot be asked does not fail the status of a run that has ended. The run stays as it is.
+test("an executor that cannot be asked does not fail the status of a run that has ended", async () => {
+  const { cloud, engine } = await fixture({ results: false });
   const gone = await engine.launch({ repository: "example", label: "gone" });
   cloud.observation = { code: 137, complete: null };
   const ended = await engine.status(gone.id);
@@ -1515,6 +1521,37 @@ test("a record from the store cannot change what the host decided at launch", as
   expect(recovered!.collection).toEqual({ state: "pending", path: null, report: null });
   expect((await readRun(home, run.id)).collection).toEqual({ state: "pending", path: null, report: null });
   expect((await engine.status(run.id)).collection.path).toBe(join(home, "runs", run.id, "artifacts"));
+});
+
+test("recover keeps an existing local record and rebuilds only a missing one", async () => {
+  const { home, cloud, engine } = await fixture({ results: false });
+  const kept = await engine.launch({ repository: "example", label: "kept" });
+  const gone = await engine.launch({ repository: "example", label: "gone" });
+  cloud.finish(kept.id, "# Report");
+  const collected = await engine.status(kept.id);
+  expect(collected.collection.state).toBe("collected");
+  // The record in the store of the first run is older than the local one: it has no package and no time of observation.
+  expect(cloud.records.get(kept.id)!.collection).toEqual({ state: "pending", path: null, report: null });
+  await rm(join(home, "runs", gone.id), { recursive: true });
+  const recovered = await engine.recover();
+  expect(recovered.map(record => record.id).sort()).toEqual([kept.id, gone.id].sort());
+  expect(recovered.find(record => record.id === kept.id)).toEqual(collected);
+  expect(await readRun(home, kept.id)).toEqual(collected);
+  expect((await readRun(home, gone.id)).collection).toEqual({ state: "pending", path: null, report: null });
+  // A local record that cannot be read is not replaced: the recovery fails, and the file stays as it is.
+  await writeFile(join(home, "runs", gone.id, "run.json"), '{"schema":');
+  await expect(engine.recover(gone.id)).rejects.toThrow();
+  expect(await readFile(join(home, "runs", gone.id, "run.json"), "utf8")).toBe('{"schema":');
+});
+
+test("a stop request that came before the watch starts no status call, and the watch returns its rows", async () => {
+  const { cloud, engine } = await fixture({ results: false });
+  const run = await engine.launch({ repository: "example", label: "early-stop" });
+  const stop = new AbortController();
+  stop.abort();
+  const stopped = await watching(engine, { signal: stop.signal });
+  expect(stopped.rows.map(row => [row.id, row.run!.state, row.gave_up])).toEqual([[run.id, "running", false]]);
+  expect([cloud.observations, stopped.cycles, stopped.events, stopped.lines]).toEqual([0, 0, [], []]);
 });
 
 test("only a collected run with no open publication is settled", () => {
