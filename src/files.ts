@@ -1,4 +1,4 @@
-import { Effect, PlatformError, Predicate, Schema } from "effect"
+import { Effect, FileSystem, PlatformError, Predicate, Schema } from "effect"
 
 export class FileSystemFailure extends Schema.TaggedError<FileSystemFailure>()("FileSystemFailure", {
   reason: Schema.String,
@@ -38,3 +38,13 @@ function inWordsIfFromSystem(failure: unknown): unknown {
 export const failInSystemWords = Effect.fn("Files.failInSystemWords")(<A, E, R>(self: Effect.Effect<A, E, R>) =>
   Effect.mapError(self, (failure) => inWordsIfFromSystem(failure))
 )
+
+export const isFile = Effect.fn("Files.isFile")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return yield* Effect.match(fs.stat(path), { onFailure: () => false, onSuccess: (info) => info.type === "File" })
+})
+
+export const isNonemptyFile = Effect.fn("Files.isNonemptyFile")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return (yield* isFile(path)) && (yield* fs.readFileString(path)).trim().length > 0
+})

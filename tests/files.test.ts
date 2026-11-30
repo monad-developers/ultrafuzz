@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { Effect, FileSystem } from "effect"
-import { failInSystemWords, FileSystemFailure, isMissing, textWithByteOrderMarkKept } from "../src/files"
+import { failInSystemWords, FileSystemFailure, isFile, isMissing, isNonemptyFile, textWithByteOrderMarkKept } from "../src/files"
 import * as it from "./support/effect"
 import { temporaryDirectory } from "./support/workspace"
 
@@ -48,4 +48,17 @@ live("the text of a file keeps a byte order mark, as a read with the utf8 encodi
     expect(textWithByteOrderMarkKept(yield* fs.readFile(file))).toBe(readFileSync(file, "utf8"))
     expect(yield* fs.readFileString(file)).toBe("{}")
     expect(textWithByteOrderMarkKept(Uint8Array.from([0x61, 0xff, 0x62]))).toBe("a\uFFFDb")
+  }))
+
+live("only a regular file is a file, and only one with more than white space is nonempty", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    const report = join(directory, "report.md")
+    const blank = join(directory, "blank.md")
+    yield* fs.writeFileString(report, "# Report\n")
+    yield* fs.writeFileString(blank, " \n\t")
+    yield* fs.symlink(report, join(directory, "link.md"))
+    expect(yield* Effect.all([isFile(report), isFile(blank), isFile(join(directory, "link.md")), isFile(directory), isFile(join(directory, "nothing"))], { concurrency: 1 })).toEqual([true, true, true, false, false])
+    expect(yield* Effect.all([isNonemptyFile(report), isNonemptyFile(blank), isNonemptyFile(directory), isNonemptyFile(join(directory, "nothing"))], { concurrency: 1 })).toEqual([true, false, false, false])
   }))

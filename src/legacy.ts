@@ -3,6 +3,7 @@ import { Effect, Layer, Logger, ManagedRuntime, Result, Schema, type Scope } fro
 import { prepareArtifacts } from "./artifacts"
 import { type Config, Workspace } from "./config"
 import { ProcessConsole } from "./console"
+import { Engine, SourceStaging, SourceStagingFailed } from "./engine"
 import {
   type Executor as EffectExecutor,
   ExecutorFailure,
@@ -22,7 +23,8 @@ import { WorkspaceHome } from "./home"
 import { LockFailed } from "./lock"
 import { type Profile, ProfileCatalog, type PromptContext } from "./profiles"
 import { publishRun, ResultsMerged as ResultsMergedOfPublish } from "./publish"
-import { PublicationFailed, Publisher as PublisherService, ResultsMerged, RunReconciler } from "./reconciler"
+import { OutputPackage, PackagingFailed, PublicationFailed, Publisher as PublisherService, ResultsMerged } from "./reconciler"
+import { prepareDependency, prepareSource, stageInputs } from "./source"
 import { InvalidRunId, isRunId, RunBusy, RunNotFound, RunRegistry, type SynchronousRecordUpdate } from "./store"
 import type { ExecutorName, Harness, RunRecord, WorkerJob } from "./types"
 
@@ -44,6 +46,7 @@ const withCode = (message: string, code: string): Error => Object.assign(new Err
 
 const asBefore = (failure: unknown): unknown => {
   if (failure instanceof LegacyFailure || failure instanceof ExecutorFailure || failure instanceof LaunchUnconfirmed) return failure.cause
+  if (failure instanceof PackagingFailed || failure instanceof SourceStagingFailed || failure instanceof PublicationFailed) return failure.cause
   if (failure instanceof StagedJobInvalid && failure.cause instanceof Error) return failure.cause
   if (failure instanceof RunNotFound) return withCode(failure.message, "ENOENT")
   if (failure instanceof RunBusy) return withCode(failure.message, "ELOCKED")
@@ -199,12 +202,28 @@ export function storedRecord(text: string): RunRecord {
   throw parsed.failure instanceof StoredRecordNotJson ? parsed.failure.cause : parsed.failure
 }
 
-export const packageOutputs = (request: {
-  readonly collected: string
-  readonly artifacts: string
-  readonly record: RunRecord
-  readonly secrets: ReadonlyArray<string>
-}) => fromPromise(() => prepareArtifacts(request.collected, request.artifacts, request.record, [...request.secrets]))
+export const outputPackageOfPromiseCode: Layer.Layer<OutputPackage> = Layer.succeed(
+  OutputPackage,
+  OutputPackage.of({
+    prepare: (request) =>
+      Effect.tryPromise({
+        try: () => prepareArtifacts(request.collected, request.artifacts, request.record, [...request.secrets]),
+        catch: (cause) => new PackagingFailed({ cause })
+      })
+  })
+)
+
+const staged = <A>(call: () => Promise<A>): Effect.Effect<A, SourceStagingFailed> =>
+  Effect.tryPromise({ try: call, catch: (cause) => new SourceStagingFailed({ cause }) })
+
+export const sourceStagingOfPromiseCode: Layer.Layer<SourceStaging> = Layer.succeed(
+  SourceStaging,
+  SourceStaging.of({
+    snapshot: (request) => staged(() => prepareSource(request.repository, request.scope, request.destination, request.revision)),
+    dependency: (request) => staged(() => prepareDependency(request.repository, request.revision, request.destination)),
+    stageInputs: (inputs, destination) => staged(() => stageInputs(inputs.map((input) => ({ ...input })), destination))
+  })
+)
 
 export type Publisher = typeof publishRun
 
@@ -223,10 +242,19 @@ export const publisherOf = (publish: Publisher = publishRun): Layer.Layer<Publis
     })
   )
 
-type EngineServices = RunReconciler | ExecutorRegistry
+type EngineServices = Engine | ExecutorRegistry
 
 export const engineRuntime = (home: string, executors: ExecutorSource = loadExecutor, publisher: Publisher = publishRun) => {
-  const services = Layer.provideMerge(RunReconciler.layer, Layer.mergeAll(RunRegistry.layer, executorRegistryOf(executors), publisherOf(publisher)))
+  const collaborators = Layer.mergeAll(
+    RunRegistry.layer,
+    Workspace.layer,
+    ProfileCatalog.layer,
+    executorRegistryOf(executors),
+    publisherOf(publisher),
+    outputPackageOfPromiseCode,
+    sourceStagingOfPromiseCode
+  )
+  const services = Layer.provideMerge(Engine.layer, collaborators)
   const runtime = ManagedRuntime.make(Layer.provideMerge(services, Layer.mergeAll(workspace(home), processOutput)))
   return <A, E>(effect: Effect.Effect<A, E, EngineServices>): Promise<A> => rejectAsBefore(runtime.runPromise(effect))
 }

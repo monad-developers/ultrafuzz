@@ -1,18 +1,41 @@
-import { randomBytes } from "node:crypto";
-import { cp, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import { Effect } from "effect";
-import { engineRuntime, listRuns, loadConfig, loadProfile, promiseExecutorOf, readRun, renderPrompt, stageProfile, updateRun, withRunOperationOnNewRun, writeRun, type Executor, type ExecutorSource, type Publisher } from "./legacy";
-import { prepareSource, prepareDependency, stageInputs } from "./source";
-import { environmentSecrets as knownSecrets, redactText } from "./artifacts";
-import { LOST_AFTER_UNKNOWN_MS, RunReconciler, settled } from "./reconciler";
-import { LaunchNotStarted, RUN_STORE_MOUNT as RUN_ROOT, configuredExecutor, executorRecord } from "./executor";
-import { EXECUTORS, HARNESSES, VERSION, type ExecutorName, type LaunchOptions, type RunRecord, type WorkerJob } from "./types";
+import { randomBytes } from "node:crypto"
+import { readdir } from "node:fs/promises"
+import { join, resolve } from "node:path"
+import { Console, Context, DateTime, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
+import { environmentSecrets as knownSecrets, redactText } from "./artifacts"
+import { Workspace } from "./config"
+import {
+  configuredExecutor,
+  type ExecutorFailure,
+  executorRecord,
+  ExecutorRegistry,
+  LaunchNotStarted,
+  RUN_STORE_MOUNT,
+  type UnknownExecutor
+} from "./executor"
+import { failInSystemWords, isNonemptyFile } from "./files"
+import { WorkspaceHome } from "./home"
+import type { ExecutorSource, Publisher } from "./legacy"
+import { ProfileCatalog, type ProfileError } from "./profiles"
+import {
+  type CollectFailure,
+  endedWithNothingOnExecutor,
+  LOST_AFTER_UNKNOWN_MS,
+  redactedSentence,
+  type RegistryFailure,
+  RunReconciler,
+  settled,
+  type StatusFailure
+} from "./reconciler"
+import { isRunId, RunRegistry } from "./store"
+import { EXECUTORS, type ExecutorName, HARNESSES, type InputRecord, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
 
-const now = () => new Date().toISOString();
+const LISTED_EXCLUDED_PATHS = 50
+const NAMED_EXCLUDED_PATHS = 5
+const SECONDS_KEPT_FOR_CONTINUATION_AND_EXPORT = 1800
+
 const idPattern = /^\d{8}-\d{6}-[a-f0-9]{8}$/;
 const message = (error: unknown) => redactText(error instanceof Error ? error.message : String(error), knownSecrets()).text;
-const nonempty = async (path: string) => !!(await stat(path).catch(() => null))?.isFile() && (await readFile(path, "utf8")).trim().length > 0;
 export { settled };
 export type { Publisher };
 const absent = (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; };
@@ -55,35 +78,369 @@ export interface WatchOptions {
   on?: (event: WatchEvent) => void;
   sleep?: typeof pause;
 }
-/**
- * End a run that has nothing on the executor: it never reached it, or the executor removed what the failed launch
- * left. Nothing exists to collect or to publish, so both are closed. A verdict that a poll made in between is dropped.
- */
-const unlaunched = ({ unrecorded: _unrecorded, unknown_since: _unknown, ...record }: RunRecord, end: "cancelled" | "error"): RunRecord => ({
-  ...record, state: "finished", status: "failed", end, finished_at: now(),
-  collection: { state: "collected", path: null, report: null }, publication: { ...record.publication, state: "disabled" },
-});
 
-export function newRunId(): string {
-  const stamp = now().replace(/[-:]/g, "");
-  return `${stamp.slice(0, 8)}-${stamp.slice(9, 15)}-${randomBytes(4).toString("hex")}`;
+export const HostEnvironment = Context.Reference<Readonly<Record<string, string | undefined>>>("ultrafuzz/HostEnvironment", {
+  defaultValue: () => process.env
+})
+
+export class SourceStagingFailed extends Schema.TaggedError<SourceStagingFailed>()("SourceStagingFailed", { cause: Schema.Defect() }) {
+  override get message() {
+    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+  }
+}
+
+export interface InputToStage {
+  readonly name: string
+  readonly path: string
+  readonly source_run?: string
+}
+
+export class SourceStaging extends Context.Service<SourceStaging, {
+  readonly snapshot: (request: {
+    readonly repository: string
+    readonly scope: string | undefined
+    readonly destination: string
+    readonly revision: string | undefined
+  }) => Effect.Effect<{ readonly archive: string; readonly commit: string; readonly excluded: ReadonlyArray<string> }, SourceStagingFailed>
+  readonly dependency: (request: {
+    readonly repository: string
+    readonly revision: string | undefined
+    readonly destination: string
+  }) => Effect.Effect<{ readonly checkout: string }, SourceStagingFailed>
+  readonly stageInputs: (inputs: ReadonlyArray<InputToStage>, destination: string) => Effect.Effect<Array<InputRecord>, SourceStagingFailed>
+}>()("ultrafuzz/SourceStaging") {}
+
+export class LaunchRefused extends Schema.TaggedError<LaunchRefused>()("LaunchRefused", { message: Schema.String }) {}
+
+export class LaunchStepFailed extends Schema.TaggedError<LaunchStepFailed>()("LaunchStepFailed", { message: Schema.String }) {}
+
+export class LaunchFailed extends Schema.TaggedError<LaunchFailed>()("LaunchFailed", {
+  id: Schema.String,
+  detail: Schema.String,
+  platformMayHaveAcceptedRun: Schema.Boolean
+}) {
+  override get message() {
+    return `Run ${this.id}: ${this.detail}${this.platformMayHaveAcceptedRun ? " Use status to reconcile a possibly accepted launch." : ""}`
+  }
+}
+
+export class CancelFoundNoRuntime extends Schema.TaggedError<CancelFoundNoRuntime>()("CancelFoundNoRuntime", {
+  id: Schema.String,
+  executor: Schema.String
+}) {
+  override get message() {
+    return `Run ${this.id}: the ${this.executor} executor does not know this run, so nothing was stopped. Check the credentials and the environment of this command.`
+  }
+}
+
+export class RunIdRefused extends Schema.TaggedError<RunIdRefused>()("RunIdRefused", {}) {
+  override get message() {
+    return "Invalid run id"
+  }
+}
+
+export class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRefused", { message: Schema.String }) {}
+
+const isLabel = (label: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label ?? "") && label !== "." && label !== ".."
+
+const namesAnEnvironmentVariable = (name: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+
+const runIdAt = (now: DateTime.Utc, random: Uint8Array): string => {
+  const stamp = DateTime.formatIso(now).replace(/[-:]/g, "")
+  return `${stamp.slice(0, 8)}-${stamp.slice(9, 15)}-${Buffer.from(random).toString("hex")}`
+}
+
+const excludedSourcePathEntries = (excluded: ReadonlyArray<string>): RunRecord["omitted"] => {
+  const reason = "tracked path left out of the source snapshot: it has the name of a credential store or a cache"
+  const listed = excluded.slice(0, LISTED_EXCLUDED_PATHS).map((path) => ({ path: `source/${path}`, reason }))
+  const rest = excluded.length - LISTED_EXCLUDED_PATHS
+  if (rest <= 0) return listed
+  const restReason = rest === 1
+    ? "1 more tracked path was left out of the source snapshot and is not listed"
+    : `${rest} more tracked paths were left out of the source snapshot and are not listed`
+  return [...listed, { path: "source", reason: restReason }]
+}
+
+const excludedSourcePathsLine = (id: string, excluded: ReadonlyArray<string>): string =>
+  `Run ${id}: the source snapshot leaves out ${excluded.length} tracked ${excluded.length === 1 ? "path" : "paths"} with the name of a credential store or a cache (${excluded.slice(0, NAMED_EXCLUDED_PATHS).join(", ")}${excluded.length > NAMED_EXCLUDED_PATHS ? ", ..." : ""}). The run record lists them in omitted.`
+
+type ListFailure = Extract<RegistryFailure, { readonly _tag: "RunRecordDamaged" | "RunRegistryDamaged" | "FileSystemFailure" }>
+
+export type LaunchFailure = LaunchRefused | LaunchFailed | ProfileError | RegistryFailure
+
+export type CancelFailure = RegistryFailure | ExecutorFailure | UnknownExecutor | CancelFoundNoRuntime
+
+export type RecoverFailure = RunIdRefused | RecoveryRefused | RegistryFailure | ExecutorFailure | UnknownExecutor
+
+export class Engine extends Context.Service<Engine, {
+  readonly list: Effect.Effect<Array<RunRecord>, ListFailure>
+  readonly status: (id: string) => Effect.Effect<RunRecord, StatusFailure>
+  readonly collect: (request: { readonly id: string; readonly downloadAgain: boolean }) => Effect.Effect<RunRecord, CollectFailure>
+  readonly cancel: (id: string) => Effect.Effect<RunRecord, CancelFailure>
+  readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Array<RunRecord>, RecoverFailure>
+  readonly launch: (options: LaunchOptions) => Effect.Effect<RunRecord, LaunchFailure>
+}>()("ultrafuzz/Engine") {
+  static readonly layerOverReconciler = Layer.effect(
+    Engine,
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const absoluteHome = yield* WorkspaceHome
+      const config = yield* (yield* Workspace).loadConfig
+      const registry = yield* RunRegistry
+      const catalog = yield* ProfileCatalog
+      const executors = yield* ExecutorRegistry
+      const reconciler = yield* RunReconciler
+      const sources = yield* SourceStaging
+      const runsDirectory = join(absoluteHome, "runs")
+      const files = Effect.provideService(FileSystem.FileSystem, fs)
+
+      const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
+
+      const usableExecutor = (name: ExecutorName) => {
+        if (!EXECUTORS.includes(name)) return Result.fail(`--executor must be one of ${EXECUTORS.join(", ")}.`)
+        const configured = configuredExecutor(config, name)
+        return configured ? Result.succeed(configured) : Result.fail(`Executor ${name} is not configured. Add a [${name}] table to ultrafuzz.toml.`)
+      }
+
+      const cancel = Effect.fn("Engine.cancel")(function*(id: string) {
+        const record = yield* registry.read(id)
+        if (record.state === "finished") return record
+        const executor = yield* executors.get(record.executor.name)
+        const answer = yield* executor.cancel(record)
+        if (answer === "runtime-unknown" && record.state === "running") return yield* new CancelFoundNoRuntime({ id, executor: record.executor.name })
+        return yield* registry.update(id, (current) => current.state === "finished" ? current : { ...current, end: "cancelled" })
+      })
+
+      const keepLocalRecordOrWrite = Effect.fn("Engine.keepLocalRecordOrWrite")(function*(recovered: RunRecord) {
+        yield* registry.operationOnNewRun(recovered.id)
+        const existing = yield* Effect.catchTag(Effect.asSome(registry.read(recovered.id)), "RunNotFound", () => Effect.succeedNone)
+        if (Option.isSome(existing)) return existing.value
+        yield* registry.write(recovered)
+        return recovered
+      }, Effect.scoped)
+
+      const recover = Effect.fn("Engine.recover")(function*(request: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined } = {}) {
+        if (request.id && !isRunId(request.id)) return yield* new RunIdRefused()
+        const usable = usableExecutor(request.executor ?? config.defaults.executor)
+        if (Result.isFailure(usable)) return yield* new RecoveryRefused({ message: usable.failure })
+        const executor = yield* executors.get(usable.success.name)
+        const found = yield* executor.recoverRecords({ config, id: request.id })
+        return yield* Effect.forEach(
+          found,
+          (record) => keepLocalRecordOrWrite({ ...record, collection: { state: "pending", path: null, report: null } }),
+          { concurrency: 1 }
+        )
+      })
+
+      const recordExcludedSourcePaths = Effect.fn("Engine.recordExcludedSourcePaths")(function*(draft: RunRecord, excluded: ReadonlyArray<string>) {
+        if (excluded.length === 0) return
+        draft.omitted.push(...excludedSourcePathEntries(excluded))
+        yield* Console.error(excludedSourcePathsLine(draft.id, excluded))
+      })
+
+      const reportOfPropertiesRun = Effect.fn("Engine.reportOfPropertiesRun")(function*(id: string) {
+        const previous = yield* reconciler.status(id)
+        if (previous.state !== "finished") return yield* new LaunchStepFailed({ message: "Properties run is still active" })
+        const report = previous.collection.report
+        if (!report || !(yield* files(isNonemptyFile(report)))) {
+          return yield* new LaunchStepFailed({ message: "Properties run has no collected report.md; collect it first." })
+        }
+        return { name: "properties", path: report, source_run: previous.id }
+      })
+
+      const inputsToStage = Effect.fn("Engine.inputsToStage")(function*(options: LaunchOptions, runDirectory: string) {
+        const inputs: Array<InputToStage> = []
+        if (options.properties) {
+          inputs.push(isRunId(options.properties) ? yield* reportOfPropertiesRun(options.properties) : { name: "properties", path: resolve(options.properties) })
+        }
+        for (const input of options.inputs ?? []) {
+          if (!!input.path === !!input.repository) return yield* new LaunchStepFailed({ message: `Input ${input.name} needs exactly one path or repository` })
+          if (input.path) inputs.push({ name: input.name, path: resolve(input.path) })
+          else if (input.repository) {
+            const dependency = yield* sources.dependency({
+              repository: input.repository,
+              revision: input.revision,
+              destination: join(runDirectory, `dependency-${inputs.length}`)
+            })
+            inputs.push({ name: input.name, path: dependency.checkout })
+          }
+        }
+        const properties = inputs.find((input) => input.name === "properties")
+        if (properties && ((yield* fs.stat(properties.path)).type !== "File" || !(yield* fs.readFileString(properties.path)).trim())) {
+          return yield* new LaunchStepFailed({ message: "Properties must be a nonempty report file." })
+        }
+        return inputs
+      })
+
+      const launch = Effect.fn("Engine.launch")(function*(options: LaunchOptions) {
+        const refused = (message: string) => new LaunchRefused({ message })
+        const repository = config.repositories[options.repository]
+        if (!repository) return yield* refused(`Unknown repository ${options.repository}; add it to ultrafuzz.toml.`)
+        if (!isLabel(options.label)) return yield* refused("--label is required; use letters, digits, dots, underscores or hyphens.")
+        const harness = options.harness ?? config.defaults.harness
+        if (!HARNESSES.includes(harness)) return yield* refused("Unsupported harness")
+        const profile = yield* catalog.load(options.audit_profile ?? config.defaults.audit_profile, harness)
+        if (profile.requires_properties && !options.properties && !options.inputs?.some((input) => input.name === "properties")) {
+          return yield* refused(`${profile.name} requires --properties <file | run-id>.`)
+        }
+        const usable = usableExecutor(options.executor ?? config.defaults.executor)
+        if (Result.isFailure(usable)) return yield* refused(usable.failure)
+        const executor = usable.success
+        if (options.publish !== undefined && typeof options.publish !== "boolean") return yield* refused("publish must be true or false.")
+        if (options.publish && !repository.results_repository) {
+          return yield* refused(
+            `--publish needs a results repository. Set results_repository under [repositories.${options.repository}] in ultrafuzz.toml, or launch without --publish to keep the report on this machine.`
+          )
+        }
+        const requestedTimeoutSeconds = options.timeout_seconds ?? executor.settings.timeout_seconds
+        if (!Number.isInteger(requestedTimeoutSeconds) || requestedTimeoutSeconds < 3600 || requestedTimeoutSeconds > 24 * 3600) {
+          return yield* refused("Timeout must be between 3600 and 86400 seconds, including continuation and export time.")
+        }
+        const keyName = options.key_env ?? config.openrouter.key_env
+        if (!namesAnEnvironmentVariable(keyName)) return yield* refused("Invalid key environment variable name")
+        const apiKey = (yield* HostEnvironment)[keyName]
+        if (!apiKey) return yield* refused(`Set ${keyName} to an OpenRouter API key.`)
+        const model = options.model ?? config.defaults.model
+        if (!model.trim()) return yield* refused("A model is required")
+
+        const createdAt = yield* DateTime.now
+        const id = runIdAt(createdAt, randomBytes(4))
+        const draft: RunRecord = {
+          schema: "ultrafuzz.run.v2",
+          id,
+          label: options.label,
+          ultrafuzz_version: VERSION,
+          source: { repository: repository.url, commit: "", scope: repository.scope },
+          profile: { name: profile.name, sha256: "" },
+          harness: { name: harness, model, effort: options.effort ?? config.defaults.effort },
+          state: "prepared",
+          status: "pending",
+          end: null,
+          exit_code: null,
+          created_at: DateTime.formatIso(createdAt),
+          started_at: null,
+          finished_at: null,
+          last_observed_at: null,
+          session_id: null,
+          continuation: null,
+          inputs: [],
+          omitted: [],
+          usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
+          executor: executorRecord({ executor, id, requestedTimeoutSeconds }),
+          collection: { state: "pending", path: null, report: null },
+          publication: {
+            state: options.publish ? "pending" : "disabled",
+            repository: repository.results_repository ?? null,
+            branch: `ultrafuzz/${id}`,
+            path: `attempts/${options.label}/runs/${id}`,
+            pr_url: null
+          }
+        }
+        yield* registry.write(draft)
+        const grantedTimeoutSeconds = draft.executor.timeout_seconds
+        const runDirectory = join(runsDirectory, id)
+        const stagingDirectory = join(runDirectory, "staging")
+        const handOver = { reachedExecutor: false }
+
+        const stageAndSubmit = Effect.gen(function*() {
+          yield* fs.makeDirectory(stagingDirectory, { recursive: true })
+          const platform = yield* executors.get(executor.name)
+          yield* platform.prepare(draft)
+          const source = yield* sources.snapshot({
+            repository: repository.url,
+            scope: repository.scope,
+            destination: join(runDirectory, "source"),
+            revision: options.revision ?? repository.revision
+          })
+          draft.source.commit = source.commit
+          yield* recordExcludedSourcePaths(draft, source.excluded)
+          yield* fs.copyFile(source.archive, join(stagingDirectory, "source.tar.gz"))
+          draft.profile.sha256 = yield* catalog.stage(profile, join(stagingDirectory, "profile"))
+          draft.inputs = yield* sources.stageInputs(yield* inputsToStage(options, runDirectory), join(stagingDirectory, "reference"))
+          const job: WorkerJob = {
+            record: draft,
+            deadline_at: DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: grantedTimeoutSeconds })),
+            workspace: `${RUN_STORE_MOUNT}/workspace`,
+            output_dir: `${RUN_STORE_MOUNT}/outputs`,
+            profile_dir: `${RUN_STORE_MOUNT}/profile`,
+            reference_dir: `${RUN_STORE_MOUNT}/reference`,
+            prompt_path: `${RUN_STORE_MOUNT}/prompt.txt`
+          }
+          const prompt = yield* catalog.renderPrompt(profile, {
+            repository: repository.url,
+            commit: source.commit,
+            scope: repository.scope,
+            workspace: job.workspace,
+            output_dir: `${job.output_dir}/raw`,
+            reference_dir: job.reference_dir,
+            skill_dir: `${job.profile_dir}/skills`,
+            timeout_seconds: grantedTimeoutSeconds - SECONDS_KEPT_FOR_CONTINUATION_AND_EXPORT,
+            inputs: draft.inputs
+          })
+          yield* fs.writeFileString(join(stagingDirectory, "prompt.txt"), prompt)
+          yield* fs.writeFileString(join(stagingDirectory, "job.json"), JSON.stringify(job))
+          const handedOverAt = yield* nowIso
+          const launching = yield* registry.update(id, (current) =>
+            current.end === "cancelled"
+              ? endedWithNothingOnExecutor(draft, { end: "cancelled", at: handedOverAt })
+              : { ...draft, state: "launching", started_at: handedOverAt })
+          if (launching.state === "finished") return launching
+          handOver.reachedExecutor = true
+          return yield* Effect.uninterruptibleMask((restore) =>
+            Effect.gen(function*() {
+              const runtimeId = yield* restore(platform.launch({ record: launching, stagingDirectory, apiKey }))
+              const acceptedAt = yield* nowIso
+              const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
+                ...current,
+                state: "running",
+                status: "pending",
+                end: current.end === "cancelled" ? "cancelled" : null,
+                exit_code: null,
+                started_at: acceptedAt,
+                finished_at: null,
+                collection: { state: "pending", path: null, report: null },
+                executor: { ...current.executor, runtime_id: runtimeId }
+              }))
+              if (running.end === "cancelled") yield* platform.cancel(running)
+              return running
+            })
+          )
+        }).pipe(failInSystemWords)
+
+        const recordFailedLaunch = Effect.fn("Engine.recordFailedLaunch")(function*(failure: unknown) {
+          const detail = redactText(redactedSentence(failure), [apiKey]).text
+          const platformMayHaveAcceptedRun = handOver.reachedExecutor && !(failure instanceof LaunchNotStarted)
+          const at = yield* nowIso
+          yield* registry.update(id, (current) => ({
+            ...(platformMayHaveAcceptedRun ? current : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
+            error: detail
+          }))
+          return yield* new LaunchFailed({ id, detail, platformMayHaveAcceptedRun })
+        })
+
+        return yield* stageAndSubmit.pipe(Effect.catch(recordFailedLaunch), Effect.catchDefect(recordFailedLaunch))
+      })
+
+      return Engine.of({ list: registry.list, status: reconciler.status, collect: reconciler.collect, cancel, recover, launch })
+    })
+  )
+
+  static readonly layer = Layer.provide(Engine.layerOverReconciler, RunReconciler.layer)
 }
 
 export async function createEngine(home: string, executors?: ExecutorSource, publisher?: Publisher) {
   home = resolve(home); // Recorded package and report paths are absolute.
-  const config = await loadConfig(home);
+  const { engineRuntime, readRun } = await import("./legacy");
+  const inRuntime = engineRuntime(home, executors, publisher);
+  const service = await inRuntime(Effect.map(Engine, loaded => loaded));
   const directory = (id: string) => {
     if (!idPattern.test(id)) throw new Error("Invalid run id");
     return join(home, "runs", id);
   };
-  const inRuntime = engineRuntime(home, executors, publisher);
-  const reconciler = await inRuntime(Effect.map(RunReconciler, service => service));
-  /** Each run keeps the executor it was launched on, whatever the current default is. */
-  const executor = (name: ExecutorName): Promise<Executor> => inRuntime(promiseExecutorOf(name));
   const engine = {
-    list: () => listRuns(home),
-    status: (id: string) => inRuntime(reconciler.status(id)),
-    collect: (id: string, force = false) => inRuntime(reconciler.collect({ id, downloadAgain: force })),
+    list: () => inRuntime(service.list),
+    status: (id: string) => inRuntime(service.status(id)),
+    collect: (id: string, force = false) => inRuntime(service.collect({ id, downloadAgain: force })),
     /**
      * Poll until the run ended and was collected. One failed poll does not end a wait of many hours: the network can
      * fail for a short time, and another command can hold the run's operation lock. `interval`, `patience` and `busy`
@@ -230,142 +587,9 @@ export async function createEngine(home: string, executors?: ExecutorSource, pub
       }
       return [...rows.values()].map(({ id, run, gave_up }) => ({ id, run, gave_up }));
     },
-    async cancel(id: string): Promise<RunRecord> {
-      const record = await readRun(home, id);
-      if (record.state === "finished") return record;
-      const found = await (await executor(record.executor.name)).cancel(record);
-      // Before the hand-over no runtime exists, and that is normal. A running run that the executor does not know
-      // was not stopped: other credentials, or another environment, give this answer. The record stays as it is.
-      if (found === false && record.state === "running") throw new Error(`Run ${id}: the ${record.executor.name} executor does not know this run, so nothing was stopped. Check the credentials and the environment of this command.`);
-      return updateRun(home, id, current => current.state === "finished" ? current : { ...current, end: "cancelled" });
-    },
-    /** Rebuild missing local records from the retained stores of one executor. */
-    async recover(id?: string, name: ExecutorName = config.defaults.executor): Promise<RunRecord[]> {
-      if (id && !idPattern.test(id)) throw new Error("Invalid run id");
-      if (!EXECUTORS.includes(name)) throw new Error(`--executor must be one of ${EXECUTORS.join(", ")}.`);
-      if (!config[name]) throw new Error(`Executor ${name} is not configured. Add a [${name}] table to ultrafuzz.toml.`);
-      const recovered = await (await executor(name)).recover(config, id);
-      const records: RunRecord[] = [];
-      for (const found of recovered) {
-        // The package is a local file set, so a rebuilt record always starts uncollected.
-        const record: RunRecord = { ...found, collection: { state: "pending", path: null, report: null } };
-        await withRunOperationOnNewRun(home, record.id, async () => {
-          const existing = await readRun(home, record.id).catch(absent);
-          // Existing local collection and publication state is more current than the worker's record.
-          if (!existing) await writeRun(home, record);
-          records.push(existing ?? record);
-        });
-      }
-      return records;
-    },
-    async launch(options: LaunchOptions): Promise<RunRecord> {
-      const repository = config.repositories[options.repository];
-      if (!repository) throw new Error(`Unknown repository ${options.repository}; add it to ultrafuzz.toml.`);
-      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(options.label ?? "") || options.label === "." || options.label === "..") throw new Error("--label is required; use letters, digits, dots, underscores or hyphens.");
-      const harness = options.harness ?? config.defaults.harness;
-      if (!HARNESSES.includes(harness)) throw new Error("Unsupported harness");
-      const profile = await loadProfile(home, options.audit_profile ?? config.defaults.audit_profile, harness);
-      if (profile.requires_properties && !options.properties && !options.inputs?.some(input => input.name === "properties")) throw new Error(`${profile.name} requires --properties <file | run-id>.`);
-      const executorName = options.executor ?? config.defaults.executor;
-      if (!EXECUTORS.includes(executorName)) throw new Error(`--executor must be one of ${EXECUTORS.join(", ")}.`);
-      const configured = configuredExecutor(config, executorName);
-      if (!configured) throw new Error(`Executor ${executorName} is not configured. Add a [${executorName}] table to ultrafuzz.toml.`);
-      const settings = configured.settings;
-      if (options.publish !== undefined && typeof options.publish !== "boolean") throw new Error("publish must be true or false.");
-      if (options.publish && !repository.results_repository) throw new Error(`--publish needs a results repository. Set results_repository under [repositories.${options.repository}] in ultrafuzz.toml, or launch without --publish to keep the report on this machine.`);
-      const seconds = options.timeout_seconds ?? settings.timeout_seconds;
-      if (!Number.isInteger(seconds) || seconds < 3600 || seconds > 24 * 3600) throw new Error("Timeout must be between 3600 and 86400 seconds, including continuation and export time.");
-      const keyName = options.key_env ?? config.openrouter.key_env;
-      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyName)) throw new Error("Invalid key environment variable name");
-      const key = process.env[keyName];
-      if (!key) throw new Error(`Set ${keyName} to an OpenRouter API key.`);
-      const model = options.model ?? config.defaults.model;
-      if (!model.trim()) throw new Error("A model is required");
-      const id = newRunId();
-      let record: RunRecord = {
-        schema: "ultrafuzz.run.v2", id, label: options.label, ultrafuzz_version: VERSION,
-        source: { repository: repository.url, commit: "", scope: repository.scope },
-        profile: { name: profile.name, sha256: "" }, harness: { name: harness, model, effort: options.effort ?? config.defaults.effort },
-        state: "prepared", status: "pending", end: null, exit_code: null,
-        created_at: now(), started_at: null, finished_at: null, last_observed_at: null,
-        session_id: null, continuation: null, inputs: [], omitted: [],
-        usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
-        executor: executorRecord({ executor: configured, id, requestedTimeoutSeconds: seconds }),
-        collection: { state: "pending", path: null, report: null },
-        // The destination is recorded even when publication is off, so the record shows what was configured.
-        publication: { state: options.publish ? "pending" : "disabled", repository: repository.results_repository ?? null, branch: `ultrafuzz/${id}`, path: `attempts/${options.label}/runs/${id}`, pr_url: null },
-      };
-      await writeRun(home, record);
-      // The executor can give less time than was asked for. Everything after this line uses the time of the record.
-      const effective = record.executor.timeout_seconds;
-      const stage = join(directory(id), "staging");
-      let submitted = false;
-      try {
-        await mkdir(stage, { recursive: true });
-        const platform = await executor(executorName);
-        // Host and image problems show before the source is cloned. Nothing exists on the platform yet, so the run just fails.
-        await platform.prepare?.(record);
-        const source = await prepareSource(repository.url, repository.scope, join(directory(id), "source"), options.revision ?? repository.revision);
-        record.source.commit = source.commit;
-        if (source.excluded.length) {
-          // The snapshot is not the whole tree of the commit. A build that needs one of these files can fail, so the record and one line say what is absent.
-          const reason = "tracked path left out of the source snapshot: it has the name of a credential store or a cache";
-          record.omitted.push(...source.excluded.slice(0, 50).map(path => ({ path: `source/${path}`, reason })));
-          if (source.excluded.length > 50) record.omitted.push({ path: "source", reason: source.excluded.length === 51 ? "1 more tracked path was left out of the source snapshot and is not listed" : `${source.excluded.length - 50} more tracked paths were left out of the source snapshot and are not listed` });
-          process.stderr.write(`Run ${id}: the source snapshot leaves out ${source.excluded.length} tracked ${source.excluded.length === 1 ? "path" : "paths"} with the name of a credential store or a cache (${source.excluded.slice(0, 5).join(", ")}${source.excluded.length > 5 ? ", ..." : ""}). The run record lists them in omitted.\n`);
-        }
-        await cp(source.archive, join(stage, "source.tar.gz"));
-        record.profile.sha256 = await stageProfile(home, profile, join(stage, "profile"));
-        const inputs: Array<{ name: string; path: string; source_run?: string }> = [];
-        if (options.properties) {
-          if (idPattern.test(options.properties)) {
-            const previous = await engine.status(options.properties);
-            if (previous.state !== "finished") throw new Error("Properties run is still active");
-            const sourceReport = previous.collection.report;
-            if (!sourceReport || !await nonempty(sourceReport)) throw new Error("Properties run has no collected report.md; collect it first.");
-            inputs.push({ name: "properties", path: sourceReport, source_run: previous.id });
-          } else inputs.push({ name: "properties", path: resolve(options.properties) });
-        }
-        for (const input of options.inputs ?? []) {
-          if (!!input.path === !!input.repository) throw new Error(`Input ${input.name} needs exactly one path or repository`);
-          if (input.path) inputs.push({ name: input.name, path: resolve(input.path) });
-          else {
-            const dependency = await prepareDependency(input.repository!, input.revision, join(directory(id), `dependency-${inputs.length}`));
-            inputs.push({ name: input.name, path: dependency.checkout });
-          }
-        }
-        const properties = inputs.find(input => input.name === "properties");
-        if (properties && (!(await stat(properties.path)).isFile() || !(await readFile(properties.path, "utf8")).trim())) {
-          throw new Error("Properties must be a nonempty report file.");
-        }
-        record.inputs = await stageInputs(inputs, join(stage, "reference"));
-        const job: WorkerJob = { record, deadline_at: new Date(Date.now() + effective * 1000).toISOString(), workspace: `${RUN_ROOT}/workspace`, output_dir: `${RUN_ROOT}/outputs`, profile_dir: `${RUN_ROOT}/profile`, reference_dir: `${RUN_ROOT}/reference`, prompt_path: `${RUN_ROOT}/prompt.txt` };
-        const prompt = await renderPrompt(home, profile, { repository: repository.url, commit: source.commit, scope: repository.scope,
-          workspace: job.workspace, output_dir: `${job.output_dir}/raw`, reference_dir: job.reference_dir, skill_dir: `${job.profile_dir}/skills`, timeout_seconds: effective - 1800, inputs: record.inputs });
-        await writeFile(join(stage, "prompt.txt"), prompt);
-        await writeFile(join(stage, "job.json"), JSON.stringify(job));
-        record = await updateRun(home, id, current => current.end === "cancelled"
-          ? unlaunched(record, "cancelled")
-          : { ...record, state: "launching", started_at: now() });
-        if (record.state === "finished") return record;
-        submitted = true;
-        const runtimeId = await platform.launch(record, stage, key);
-        // A poll during a slow submission can have ended the run as lost. The platform accepted the run, so that verdict is dropped.
-        record = await updateRun(home, id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
-          ...current, state: "running", status: "pending", end: current.end === "cancelled" ? "cancelled" : null, exit_code: null,
-          started_at: now(), finished_at: null, collection: { state: "pending", path: null, report: null },
-          executor: { ...current.executor, runtime_id: runtimeId },
-        }));
-        if (record.end === "cancelled") await platform.cancel(record);
-        return record;
-      } catch (error) {
-        const detail = redactText(message(error), [key]).text;
-        // The run stays open only when the platform can have accepted it. The executor says when nothing of it is left.
-        const open = submitted && !(error instanceof LaunchNotStarted);
-        await updateRun(home, id, current => ({ ...(open ? current : unlaunched(current, current.end === "cancelled" ? "cancelled" : "error")), error: detail }));
-        throw new Error(`Run ${id}: ${detail}${open ? " Use status to reconcile a possibly accepted launch." : ""}`);
-      }
-    },
+    cancel: (id: string) => inRuntime(service.cancel(id)),
+    recover: (id?: string, name?: ExecutorName) => inRuntime(service.recover({ id, executor: name })),
+    launch: (options: LaunchOptions) => inRuntime(service.launch(options)),
   };
   return engine;
 }

@@ -2,9 +2,8 @@ import { join } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
 import { environmentSecrets, redactText } from "./artifacts"
 import { type ExecutorFailure, ExecutorRegistry, type Observation, type OmittedOutput, type UnknownExecutor } from "./executor"
-import { failInSystemWords, type FileSystemFailure } from "./files"
+import { failInSystemWords, type FileSystemFailure, isFile as isFileOnDisk, isNonemptyFile as isNonemptyFileOnDisk } from "./files"
 import { WorkspaceHome } from "./home"
-import { packageOutputs } from "./legacy"
 import type { LockFailed } from "./lock"
 import { type InvalidRunId, type RunBusy, type RunNotFound, type RunRecordDamaged, RunRegistry, type RunRegistryDamaged } from "./store"
 import type { Collection, RunRecord } from "./types"
@@ -43,6 +42,21 @@ export class Publisher extends Context.Service<Publisher, {
     readonly packageDirectory: string
   }) => Effect.Effect<{ readonly pr_url: string }, ResultsMerged | PublicationFailed>
 }>()("ultrafuzz/Publisher") {}
+
+export class PackagingFailed extends Schema.TaggedError<PackagingFailed>()("PackagingFailed", { cause: Schema.Defect() }) {
+  override get message() {
+    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+  }
+}
+
+export class OutputPackage extends Context.Service<OutputPackage, {
+  readonly prepare: (request: {
+    readonly collected: string
+    readonly artifacts: string
+    readonly record: RunRecord
+    readonly secrets: ReadonlyArray<string>
+  }) => Effect.Effect<{ readonly omitted: Array<OmittedOutput> }, PackagingFailed>
+}>()("ultrafuzz/OutputPackage") {}
 
 export class MandatoryArtifactMissing extends Schema.TaggedError<MandatoryArtifactMissing>()("MandatoryArtifactMissing", {}) {
   override get message() {
@@ -233,15 +247,16 @@ export class RunReconciler extends Context.Service<RunReconciler, {
       const registry = yield* RunRegistry
       const executors = yield* ExecutorRegistry
       const publisher = yield* Publisher
+      const outputPackage = yield* OutputPackage
       const runsWarnedAsUnknown = new Set<string>()
 
       const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 
-      const isFile = (path: string) => Effect.match(fs.stat(path), { onFailure: () => false, onSuccess: (info) => info.type === "File" })
+      const files = Effect.provideService(FileSystem.FileSystem, fs)
 
-      const isNonemptyFile = Effect.fn("RunReconciler.isNonemptyFile")(function*(path: string) {
-        return (yield* isFile(path)) && (yield* fs.readFileString(path)).trim().length > 0
-      })
+      const isFile = (path: string) => files(isFileOnDisk(path))
+
+      const isNonemptyFile = (path: string) => files(isNonemptyFileOnDisk(path))
 
       const downloadIntoFreshDirectory = Effect.fn("RunReconciler.downloadIntoFreshDirectory")(function*(record: RunRecord, destination: string) {
         yield* fs.remove(destination, { recursive: true, force: true })
@@ -261,7 +276,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         draft.status = (yield* isNonemptyFile(join(place.collected, "raw/report.md"))) ? "succeeded" : "failed"
         draft.omitted = [...draft.omitted.filter((item) => !omitted.some((next) => next.path === item.path)), ...omitted]
         if (transcriptWasOmitted(omitted)) return yield* new MandatoryArtifactMissing()
-        const packaged = yield* packageOutputs({ collected: place.collected, artifacts: place.artifacts, record: draft, secrets: environmentSecrets() })
+        const packaged = yield* outputPackage.prepare({ collected: place.collected, artifacts: place.artifacts, record: draft, secrets: environmentSecrets() })
         draft.omitted = packaged.omitted
         const report = join(place.artifacts, "raw/report.md")
         draft.collection = { state: "collected", path: place.artifacts, report: (yield* isNonemptyFile(report)) ? report : null }
