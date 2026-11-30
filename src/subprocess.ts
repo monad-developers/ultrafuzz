@@ -1,5 +1,5 @@
 import { type ChildProcess, spawn as spawnChild, type StdioOptions } from "node:child_process"
-import { closeSync, openSync } from "node:fs"
+import { closeSync, openSync, writeSync } from "node:fs"
 import type { Readable } from "node:stream"
 import { Cause, Context, Deferred, type Duration, Effect, Layer, Option, Predicate, Queue, Schema, type Scope, Stream } from "effect"
 
@@ -37,13 +37,25 @@ export class PipeError extends Schema.TaggedError<PipeError>()("PipeError", {
   }
 }
 
-export type SubprocessError = SpawnError | RedirectError | PipeError
+export class WriteError extends Schema.TaggedError<WriteError>()("WriteError", {
+  file: Schema.String,
+  reason: Schema.String,
+  cause: Schema.Defect()
+}) {
+  override get message() {
+    return `Could not write the output of the command to ${this.file}: ${this.reason}`
+  }
+}
+
+export type SubprocessError = SpawnError | RedirectError | PipeError | WriteError
 
 export type Ending =
   | { readonly _tag: "Exited"; readonly code: number }
   | { readonly _tag: "Signaled"; readonly signal: NodeJS.Signals }
 
-export type RunEnding = Ending | { readonly _tag: "TimedOut" }
+export type Cutoff = { readonly _tag: "TimedOut" } | { readonly _tag: "OutputLimitReached" }
+
+export type RunEnding = Ending | Cutoff
 
 export const exitCode = (ending: RunEnding): number | null => ending._tag === "Exited" ? ending.code : null
 
@@ -57,7 +69,13 @@ export interface SpawnOptions {
   readonly group?: "own" | "inherited" | undefined
 }
 
-export interface RunOptions extends SpawnOptions {
+export interface BoundedFile {
+  readonly file: string
+  readonly limit: number
+}
+
+export interface RunOptions extends Omit<SpawnOptions, "output"> {
+  readonly output?: SpawnOptions["output"] | BoundedFile
   readonly timeout?: Duration.Input | undefined
   readonly tail?: { readonly stdout: number; readonly stderr: number } | undefined
 }
@@ -79,6 +97,10 @@ export interface Handle {
 
 export const KillGrace = Context.Reference<Duration.Input>("ultrafuzz/Subprocess/KillGrace", {
   defaultValue: () => "5 seconds"
+})
+
+export const OutputWrite = Context.Reference<(descriptor: number, bytes: Uint8Array) => number>("ultrafuzz/Subprocess/OutputWrite", {
+  defaultValue: () => writeSync
 })
 
 const PARENT_STDERR = 2
@@ -123,15 +145,21 @@ const signalProcess = (running: Pick<Running, "child" | "pid" | "ownGroup">, sig
   }
 }
 
-const collect = (pipe: { readonly readable: Readable | null; readonly chunks: Chunks; readonly program: string }): Stream.Stream<Uint8Array, PipeError> => {
-  const { readable, chunks, program } = pipe
+interface Pipe {
+  readonly readable: Readable | null
+  readonly chunks: Chunks
+  readonly program: string
+  readonly leadRuns: () => boolean
+}
+
+const collect = ({ readable, chunks, program, leadRuns }: Pipe): Stream.Stream<Uint8Array, PipeError> => {
   if (readable === null) {
     Queue.endUnsafe(chunks)
     return Stream.empty
   }
   readable.on("data", (chunk: Uint8Array) => {
     Queue.offerUnsafe(chunks, chunk)
-    if (Queue.sizeUnsafe(chunks) >= PAUSE_ABOVE_CHUNKS) readable.pause()
+    if (leadRuns() && Queue.sizeUnsafe(chunks) >= PAUSE_ABOVE_CHUNKS) readable.pause()
   })
   readable.once("end", () => {
     Queue.endUnsafe(chunks)
@@ -215,11 +243,14 @@ const started = ({ command, options, pipes }: Attachment) =>
     }
     const exited = Deferred.makeUnsafe<Ending>()
     const closed = Deferred.makeUnsafe<Ending>()
-    const stdout = collect({ readable: child.stdout, chunks: pipes.stdout, program: command[0] })
-    const stderr = collect({ readable: child.stderr, chunks: pipes.stderr, program: command[0] })
+    const leadRuns = (): boolean => !Deferred.isDoneUnsafe(exited)
+    const stdout = collect({ readable: child.stdout, chunks: pipes.stdout, program: command[0], leadRuns })
+    const stderr = collect({ readable: child.stderr, chunks: pipes.stderr, program: command[0], leadRuns })
     child.on("error", (cause) => resume(Effect.fail(spawnError(command, cause))))
     child.once("exit", (code, signal) => {
       Deferred.doneUnsafe(exited, ending(code, signal))
+      child.stdout?.resume()
+      child.stderr?.resume()
     })
     child.once("close", (code, signal) => {
       Queue.endUnsafe(pipes.stdout)
@@ -289,24 +320,99 @@ const spawn = Effect.fn("Subprocess.spawn")(function*(command: Command, options:
   return handle
 })
 
+const boundedFile = (output: RunOptions["output"]): BoundedFile | undefined =>
+  typeof output === "object" && "limit" in output ? output : undefined
+
+const childOutput = (output: RunOptions["output"]): SpawnOptions["output"] =>
+  typeof output === "object" && "limit" in output ? "pipe" : output
+
+const opened = (file: string) =>
+  Effect.acquireRelease(
+    Effect.try({ try: () => openSync(file, "w", 0o600), catch: (cause) => redirectError(file, cause) }),
+    (descriptor) => Effect.sync(() => closeSync(descriptor))
+  )
+
+type Filling =
+  | { readonly _tag: "Writing"; readonly written: number }
+  | { readonly _tag: "Full" }
+  | { readonly _tag: "Unwritten"; readonly error: WriteError }
+
+const FULL: Filling = { _tag: "Full" }
+
+const unwritten = (error: WriteError): Filling => ({ _tag: "Unwritten", error })
+
+interface Cuttable {
+  readonly running: Running
+  readonly cutoff: Deferred.Deferred<Cutoff>
+}
+
+interface Fill extends Cuttable {
+  readonly file: string
+  readonly limit: number
+  readonly descriptor: number
+}
+
+const killUnlessClosed = (running: Running): void => {
+  if (!Deferred.isDoneUnsafe(running.closed)) signalProcess(running, "SIGKILL")
+}
+
+const cutOff = ({ running, cutoff }: Cuttable, reason: Cutoff): void => {
+  Deferred.doneUnsafe(cutoff, Effect.succeed(reason))
+  killUnlessClosed(running)
+}
+
+const fill = Effect.fn("Subprocess.fill")(function*({ running, cutoff, file, limit, descriptor }: Fill) {
+  const write = yield* OutputWrite
+  const writeWhole = (chunk: Uint8Array): void => {
+    for (let rest = chunk; rest.length > 0;) rest = rest.subarray(write(descriptor, rest))
+  }
+  const filled = yield* Stream.runFoldEffect(running.stdout, (): Filling => ({ _tag: "Writing", written: 0 }), (filling, chunk) => {
+    if (filling._tag !== "Writing") return Effect.succeed(filling)
+    const written = filling.written + chunk.length
+    if (written > limit) {
+      return Effect.sync(() => {
+        cutOff({ running, cutoff }, { _tag: "OutputLimitReached" })
+        return FULL
+      })
+    }
+    return Effect.try({
+      try: (): Filling => {
+        writeWhole(chunk)
+        return { _tag: "Writing", written }
+      },
+      catch: (cause) => new WriteError({ file, reason: systemText(cause), cause })
+    }).pipe(
+      Effect.catch((error) =>
+        Effect.sync(() => {
+          killUnlessClosed(running)
+          return unwritten(error)
+        })
+      )
+    )
+  })
+  if (filled._tag === "Unwritten") return yield* filled.error
+  return ""
+})
+
 const run = Effect.fn("Subprocess.run")(function*(command: Command, options: RunOptions = {}) {
-  const running = yield* attached(command, options)
-  const expired = yield* Deferred.make<void>()
+  const bounded = boundedFile(options.output)
+  const sink = bounded === undefined ? undefined : { ...bounded, descriptor: yield* opened(bounded.file) }
+  const running = yield* attached(command, { ...options, output: childOutput(options.output) })
+  const cutoff = yield* Deferred.make<Cutoff>()
   if (options.timeout !== undefined) {
     yield* Effect.sleep(options.timeout).pipe(
       Effect.andThen(Effect.sync(() => {
-        if (Deferred.isDoneUnsafe(running.closed)) return
-        Deferred.doneUnsafe(expired, Effect.void)
-        signalProcess(running, "SIGKILL")
+        if (!Deferred.isDoneUnsafe(running.closed)) cutOff({ running, cutoff }, { _tag: "TimedOut" })
       })),
       Effect.forkScoped
     )
   }
+  const kept = sink === undefined ? text(running.stdout, options.tail?.stdout) : fill({ ...sink, running, cutoff })
   const [stdout, stderr, ended] = yield* Effect.all(
-    [text(running.stdout, options.tail?.stdout), text(running.stderr, options.tail?.stderr), Deferred.await(running.closed)],
+    [kept, text(running.stderr, options.tail?.stderr), Deferred.await(running.closed)],
     { concurrency: "unbounded" }
   )
-  const result: RunResult = { stdout, stderr, ending: (yield* Deferred.isDone(expired)) ? { _tag: "TimedOut" } : ended }
+  const result: RunResult = { stdout, stderr, ending: (yield* Deferred.isDone(cutoff)) ? yield* Deferred.await(cutoff) : ended }
   return result
 }, Effect.scoped)
 

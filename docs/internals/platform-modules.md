@@ -7,13 +7,16 @@ Five modules in `src/` are the only places that touch a foreign API for child pr
 The `Subprocess` service starts every child process, through `node:child_process`.
 
 - The output listeners are attached in the same turn of the event loop as the spawn. Under Bun, a listener that is attached later, even directly after the `spawn` event, gets nothing from a child that has already ended. The output is kept in a queue until a reader takes it.
-- A reader that falls behind pauses the pipe. The child then waits in its write call, and the queue stays small.
+- While the lead process runs, a reader that falls behind pauses the pipe. The child then waits in its write call, and the queue stays small.
+- When the lead process has ended, both pipes are read to their end without a pause, so `closed` does not wait for a reader. The rest of the output stays in the queue for a later reader. What a descendant still writes is kept in memory until a reader takes it or the scope closes.
 - A child leads its own process group unless the caller asks for the inherited group. A signal goes to the whole group, so descendants of the child get it too.
-- The end of a child is a value: `Exited` with the code, or `Signaled` with the signal. `run` adds `TimedOut` for a child that it killed at its time limit. The output up to the kill is returned.
+- The end of a child is a value: `Exited` with the code, or `Signaled` with the signal. `run` adds `TimedOut` for a child that it killed at its time limit, and `OutputLimitReached` for output that passed a byte limit. The output up to the kill is returned.
 - `exited` is the end of the lead process. `closed` comes when its output pipes are closed too. A descendant that holds a pipe keeps `closed` open.
 - When the scope of a spawned child closes before the child has closed, the group gets SIGTERM. After the `KillGrace` period (5 seconds) it gets SIGKILL. After a second period the module stops waiting. Nothing is signalled after the child has closed.
 - A program that cannot start is a `SpawnError`. A redirect file that cannot be opened is a `RedirectError`. Both can carry the code `ENOENT`, and the tag tells them apart.
 - With the output on the parent's stderr, both streams of the child go to file descriptor 2 of this process. With the output in a file, the child writes to the descriptor itself, and the file is readable by its owner only.
+- With the output in a file that has a byte limit, `run` reads the pipe and writes the file itself. A chunk that would pass the limit is not written, so the file is never larger than the limit. The group gets SIGKILL, the rest of the output is dropped, and the ending is `OutputLimitReached`. A chunk that one write call takes only in part is written to its end.
+- A write to that file that fails is a `WriteError`. It has no code, so it cannot be taken for a program that was not found. The child is killed, and the error comes after the child has closed.
 
 ## Lock files: `src/lock.ts`
 

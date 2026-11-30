@@ -1,8 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
+import { writeSync } from "node:fs"
 import { resolve } from "node:path"
 import { type Duration, Effect, Fiber, FileSystem, Layer, Option, Schedule, Stream } from "effect"
-import { exitCode, KillGrace, SpawnError, Subprocess } from "../src/subprocess"
+import { exitCode, KillGrace, OutputWrite, SpawnError, Subprocess, WriteError } from "../src/subprocess"
 import * as it from "./support/effect"
 
 const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
@@ -203,6 +204,93 @@ live("input and output can be files: the child reads and writes the descriptors 
     expect((yield* fs.stat(`${directory}/out`)).mode & 0o777).toBe(0o600)
   }))
 
+live("an output file with a byte limit gets the whole output of a command that stays within the limit", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const result = yield* subprocess.run(["sh", "-c", "head -c 300000 /dev/zero | tr '\\0' x; echo note >&2"], {
+      output: { file: `${directory}/out`, limit: 300_000 }
+    })
+    expect(result).toEqual({ stdout: "", stderr: "note\n", ending: { _tag: "Exited", code: 0 } })
+    expect(yield* fs.readFileString(`${directory}/out`)).toBe("x".repeat(300_000))
+    expect((yield* fs.stat(`${directory}/out`)).mode & 0o777).toBe(0o600)
+  }))
+
+live("a command that prints without end is killed at the byte limit: the file never passes the limit, and the result comes at once", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const started = performance.now()
+    const large = yield* subprocess.run(["sh", "-c", "echo $$ >&2; exec cat /dev/zero"], { output: { file: `${directory}/large`, limit: 17 * 1024 * 1024 } })
+    const small = yield* subprocess.run(["sh", "-c", "exec yes"], { output: { file: `${directory}/small`, limit: 100_000 } })
+    expect(performance.now() - started).toBeLessThan(5000)
+    expect([large.ending, small.ending]).toEqual([{ _tag: "OutputLimitReached" }, { _tag: "OutputLimitReached" }])
+    expect([exitCode(large.ending), large.stdout]).toEqual([null, ""])
+    expect(isAlive(Number(large.stderr))).toBe(false)
+    expect(Number((yield* fs.stat(`${directory}/large`)).size)).toBeGreaterThan(64 * 65_536)
+    expect(Number((yield* fs.stat(`${directory}/large`)).size)).toBeLessThanOrEqual(17 * 1024 * 1024)
+    expect(Number((yield* fs.stat(`${directory}/small`)).size)).toBeLessThanOrEqual(100_000)
+  }))
+
+live("output that passed the limit is reported also when the command has ended before the limit was noticed", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const result = yield* subprocess.run(["sh", "-c", "head -c 5000 /dev/zero"], { output: { file: `${directory}/out`, limit: 4999 } })
+    expect(result.ending).toEqual({ _tag: "OutputLimitReached" })
+    expect(Number((yield* fs.stat(`${directory}/out`)).size)).toBeLessThanOrEqual(4999)
+  }))
+
+live("a chunk that one write call takes only in part is written to its end", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const bytes = Uint8Array.from({ length: 200_000 }, (_, index) => index % 251)
+    yield* fs.writeFile(`${directory}/in`, bytes)
+    const calls = { count: 0 }
+    const short = (descriptor: number, rest: Uint8Array): number => {
+      calls.count++
+      return writeSync(descriptor, rest, 0, Math.min(1000, rest.length))
+    }
+    const result = yield* subprocess.run(["cat"], { input: { file: `${directory}/in` }, output: { file: `${directory}/out`, limit: 300_000 } }).pipe(
+      Effect.provideService(OutputWrite, short)
+    )
+    expect(result.ending).toEqual({ _tag: "Exited", code: 0 })
+    expect(Buffer.from(yield* fs.readFile(`${directory}/out`)).equals(Buffer.from(bytes))).toBe(true)
+    expect(calls.count).toBeGreaterThanOrEqual(200)
+  }))
+
+live("a write error of the output file is a WriteError of this machine without a code, and the command is stopped", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const error = yield* Effect.flip(subprocess.run(["sh", "-c", "head -c 65536 /dev/zero"], { output: { file: "/dev/full", limit: 17 * 1024 * 1024 } }))
+    expect(error).toBeInstanceOf(WriteError)
+    expect(error.message).toStartWith("Could not write the output of the command to /dev/full: ")
+    expect(error.message).toContain("ENOSPC")
+    expect(error).not.toHaveProperty("code")
+    const started = performance.now()
+    const endless = yield* Effect.flip(subprocess.run(["sh", "-c", "exec yes"], { output: { file: "/dev/full", limit: 1024 * 1024 } }))
+    expect(endless).toMatchObject({ _tag: "WriteError", file: "/dev/full" })
+    expect(performance.now() - started).toBeLessThan(5000)
+  }))
+
+live("an output file with a limit that cannot be opened is a RedirectError, and the command does not start", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const error = yield* Effect.flip(subprocess.run(["sh", "-c", `echo started > ${directory}/trace`], {
+      output: { file: `${directory}/no-directory/out`, limit: 1000 }
+    }))
+    expect(error).toMatchObject({ _tag: "RedirectError", file: `${directory}/no-directory/out`, code: "ENOENT" })
+    yield* Effect.sleep("100 millis")
+    expect(yield* fs.exists(`${directory}/trace`)).toBe(false)
+  }))
+
 live("with the output on the parent's stderr, both streams of the child go to descriptor 2 of this process", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
@@ -278,6 +366,22 @@ live("closing the scope ends a child that is blocked on a pipe that nobody reads
     expect(yield* aliveAfter(pid, "50 millis")).toBe(false)
   }))
 
+live("after the lead has ended, closed does not wait for a reader: the rest of the output is kept for a later reader", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const left = yield* subprocess.spawn(["sh", "-c", "exec cat /dev/zero"])
+    yield* left.stdout.pipe(Stream.take(1), Stream.runDrain)
+    const unread = yield* subprocess.spawn(["sh", "-c", "exec cat /dev/zero"])
+    yield* Effect.sleep("300 millis")
+    expect([isAlive(left.pid), isAlive(unread.pid)]).toEqual([true, true])
+    yield* left.signal("SIGKILL")
+    yield* unread.signal("SIGKILL")
+    const closed = yield* Effect.all([left.closed, unread.closed], { concurrency: "unbounded" }).pipe(Effect.timeoutOption("3 seconds"))
+    expect(closed).toEqual(Option.some([{ _tag: "Signaled", signal: "SIGKILL" }, { _tag: "Signaled", signal: "SIGKILL" }]))
+    const rest = yield* unread.stdout.pipe(Stream.runFold(() => 0, (total, chunk) => total + chunk.length))
+    expect(rest).toBeGreaterThanOrEqual(64 * 4096)
+  }))
+
 live("a child leads its own process group unless it inherits the group of this process", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
@@ -302,6 +406,27 @@ live("a detached command is not awaited: the call returns its process ID and the
     yield* Effect.addFinalizer(() => Effect.sync(() => killGroup(pid)))
     expect(performance.now() - started).toBeLessThan(300)
     expect(yield* fs.exists(`${directory}/finished`)).toBe(false)
+    yield* appears(fs.exists(`${directory}/finished`))
+    expect(isAlive(pid)).toBe(true)
+  }))
+
+live("this process can end while a detached command still runs", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    yield* fs.writeFileString(`${directory}/parent.ts`, [
+      "import { Effect } from \"effect\"",
+      `import { Subprocess } from ${JSON.stringify(SUBPROCESS_MODULE)}`,
+      `const left = Subprocess.use((subprocess) => subprocess.detached(["sh", "-c", "sleep 2; echo done > finished; sleep 300"], { cwd: ${JSON.stringify(directory)} }))`,
+      "const pid = await Effect.runPromise(left.pipe(Effect.provide(Subprocess.layer)))",
+      "process.stdout.write(String(pid))"
+    ].join("\n"))
+    const parent = yield* subprocess.run([process.execPath, `${directory}/parent.ts`])
+    const pid = Number(parent.stdout)
+    yield* Effect.addFinalizer(() => Effect.sync(() => killGroup(pid)))
+    expect(parent.ending).toEqual({ _tag: "Exited", code: 0 })
+    expect([isAlive(pid), yield* fs.exists(`${directory}/finished`)]).toEqual([true, false])
     yield* appears(fs.exists(`${directory}/finished`))
     expect(isAlive(pid)).toBe(true)
   }))
