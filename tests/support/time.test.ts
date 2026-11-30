@@ -40,7 +40,13 @@ const jumpBy = (ms: number): void => {
   setSystemTime(new Date(Date.now() + ms))
 }
 
-const watch = Effect.fn("watch")(function*(path: string, interval: number, lines: Array<string>) {
+interface Watched {
+  readonly path: string
+  readonly interval: number
+  readonly lines: Array<string>
+}
+
+const watch = Effect.fn("watch")(function*({ path, interval, lines }: Watched) {
   const stamps: Array<string> = []
   while (true) {
     const slow = yield* slowLine(lines)
@@ -60,7 +66,7 @@ it.effect("pace ends three 60 second pauses around real file reads at once, and 
     const path = yield* temporaryFile
     const lines: Array<string> = []
     const started = performance.now()
-    const stamps = yield* time.pace(watch(path, 60_000, lines), 60_000)
+    const stamps = yield* time.pace(watch({ path, interval: 60_000, lines }), 60_000)
     expect(stamps).toEqual([
       "2026-11-03T12:00:00.000Z 2026-11-03T12:00:00.000Z running",
       "2026-11-03T12:01:00.000Z 2026-11-03T12:01:00.000Z running",
@@ -91,12 +97,15 @@ it.effect("intercept gives the pause no length, and setSystemTime in the hook is
     const time = yield* TestTime.TestTime
     const path = yield* temporaryFile
     const pauses: Array<number> = []
-    const stamps = yield* time.intercept(watch(path, 60_000, []), 60_000, (cycle, ms) =>
-      Effect.promise(async () => {
-        pauses.push(ms)
-        if (cycle === 1) jumpBy(3 * 3_600_000)
-        if (cycle === 2) await writeFile(path, "finished\n")
-      }))
+    const stamps = yield* time.intercept(watch({ path, interval: 60_000, lines: [] }), {
+      every: 60_000,
+      between: (cycle, ms) =>
+        Effect.promise(async () => {
+          pauses.push(ms)
+          if (cycle === 1) jumpBy(3 * 3_600_000)
+          if (cycle === 2) await writeFile(path, "finished\n")
+        })
+    })
     expect(pauses.splice(0)).toEqual(Array(2).fill(60_000))
     expect(stamps.map((stamp) => stamp.slice(11, 16) + stamp.slice(49))).toEqual(["12:00 running", "15:00 running", "15:00 finished"])
   }))
@@ -106,7 +115,7 @@ it.effect("intercept and pace count each pause once, also when nothing between t
     const time = yield* TestTime.TestTime
     const naps = Effect.sleep(250).pipe(Effect.repeat({ times: 119 }))
     const cycles: Array<number> = []
-    yield* time.intercept(naps, 250, (cycle) => Effect.sync(() => cycles.push(cycle)))
+    yield* time.intercept(naps, { every: 250, between: (cycle) => Effect.sync(() => cycles.push(cycle)) })
     expect(cycles).toEqual(Array.from({ length: 120 }, (_, index) => index + 1))
     const started = yield* Clock.currentTimeMillis
     yield* time.pace(naps, 250)
@@ -136,7 +145,7 @@ it.effect("Effect.timeout around a paced loop ends it on virtual time", () =>
     jumpTo(START)
     const time = yield* TestTime.TestTime
     const path = yield* temporaryFile
-    const forever = watch(path, 60_000, []).pipe(Effect.forever, Effect.timeout("5 minutes"), Effect.flip)
+    const forever = watch({ path, interval: 60_000, lines: [] }).pipe(Effect.forever, Effect.timeout("5 minutes"), Effect.flip)
     const error = yield* time.pace(forever, 60_000)
     expect(error._tag).toBe("TimeoutError")
     expect(DateTime.formatIso(yield* DateTime.now)).toBe("2026-11-03T12:05:00.000Z")
@@ -153,7 +162,7 @@ test("Promise style: one runtime per fixture, and the test paces a call that it 
   const path = join(directory, "state")
   await writeFile(path, "running\n")
   const time = await runtime.runPromise(Effect.map(TestTime.TestTime, (service) => service))
-  const pending = runtime.runPromise(watch(path, 60_000, []))
+  const pending = runtime.runPromise(watch({ path, interval: 60_000, lines: [] }))
   const stamps = await runtime.runPromise(time.pace(Effect.promise(() => pending), 60_000))
   expect(stamps.map((stamp) => stamp.slice(0, 24))).toEqual(["2026-11-03T12:00:00.000Z", "2026-11-03T12:01:00.000Z", "2026-11-03T12:02:00.000Z"])
   await runtime.dispose()

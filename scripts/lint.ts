@@ -13,6 +13,11 @@ interface Violation {
   readonly text: string
 }
 
+interface Span {
+  readonly start: number
+  readonly end: number
+}
+
 const allowedComments: ReadonlyArray<{ readonly pattern: RegExp; readonly roots: ReadonlyArray<string> }> = [
   { pattern: /^\/\/ @ts-expect-error: \S/, roots: ["tests"] }
 ]
@@ -69,7 +74,7 @@ const check = (file: string): ReadonlyArray<Violation> => {
   const found: Array<Violation> = []
   const seenComments = new Set<number>()
 
-  const report = (rule: Rule, start: number, end: number): void => {
+  const report = (rule: Rule, { start, end }: Span): void => {
     const position = source.getLineAndCharacterOfPosition(start)
     found.push({
       rule,
@@ -80,13 +85,15 @@ const check = (file: string): ReadonlyArray<Violation> => {
     })
   }
 
+  const span = (node: ts.Node): Span => ({ start: node.getStart(source), end: node.end })
+
   const comments = (ranges: ReadonlyArray<ts.CommentRange> | undefined): void => {
     for (const range of ranges ?? []) {
       if (seenComments.has(range.pos)) continue
       seenComments.add(range.pos)
       const comment = text.slice(range.pos, range.end)
       if (allowedComments.some((entry) => entry.pattern.test(comment) && entry.roots.some(inRoot))) continue
-      report("no-comment", range.pos, range.end)
+      report("no-comment", { start: range.pos, end: range.end })
     }
   }
 
@@ -97,18 +104,18 @@ const check = (file: string): ReadonlyArray<Violation> => {
         comments(ts.getLeadingCommentRanges(text, node.pos))
         comments(ts.getTrailingCommentRanges(text, node.end))
       }
-      if (node.kind === ts.SyntaxKind.AnyKeyword) report("no-any", node.getStart(source), node.end)
+      if (node.kind === ts.SyntaxKind.AnyKeyword) report("no-any", span(node))
       if (consoleFree && ts.isIdentifier(node) && node.text === "console" && !namesAMember(node)) {
-        report("no-console", node.parent.getStart(source), node.parent.end)
+        report("no-console", span(node.parent))
       }
       return
     }
     if ((ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) && !isConstAssertion(node.type)) {
-      report("no-type-assertion", node.getStart(source), node.end)
+      report("no-type-assertion", span(node))
     }
-    if (ts.isNonNullExpression(node)) report("no-non-null", node.getStart(source), node.end)
+    if (ts.isNonNullExpression(node)) report("no-non-null", span(node))
     if ((ts.isPropertyDeclaration(node) || ts.isVariableDeclaration(node)) && node.exclamationToken !== undefined) {
-      report("no-non-null", node.getStart(source), node.end)
+      report("no-non-null", span(node))
     }
     for (const child of node.getChildren(source)) visit(child)
   }

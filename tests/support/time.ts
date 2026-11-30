@@ -4,16 +4,26 @@ import { TestClock } from "effect/testing"
 
 type Between = (cycle: number, ms: number) => Effect.Effect<unknown>
 
+interface Intercepted {
+  readonly every: number
+  readonly between: Between
+}
+
 interface Sleeper {
   readonly ms: number
   readonly latch: Latch.Latch
+}
+
+interface Driven {
+  readonly every: number
+  readonly end: (cycle: number, reached: ReadonlyArray<Sleeper>) => Effect.Effect<unknown>
 }
 
 export class TestTime extends Context.Service<TestTime, {
   readonly asleep: (ms: number) => Effect.Effect<void>
   readonly advance: (duration: Duration.Input) => Effect.Effect<void>
   readonly pace: <A, E, R>(program: Effect.Effect<A, E, R>, ms: number) => Effect.Effect<A, E, R>
-  readonly intercept: <A, E, R>(program: Effect.Effect<A, E, R>, ms: number, between: Between) => Effect.Effect<A, E, R>
+  readonly intercept: <A, E, R>(program: Effect.Effect<A, E, R>, pauses: Intercepted) => Effect.Effect<A, E, R>
 }>()("ultrafuzz/tests/TestTime") {}
 
 const systemMillis = (): number => Date.now()
@@ -92,27 +102,24 @@ const make = Effect.gen(function*() {
     Effect.sync(() => {
       for (const sleeper of reached) sleeper.latch.openUnsafe()
     })
-  const drive = Effect.fn("TestTime.drive")(function*<A, E, R>(
-    program: Effect.Effect<A, E, R>,
-    ms: number,
-    end: (cycle: number, reached: ReadonlyArray<Sleeper>) => Effect.Effect<unknown>
-  ) {
+  const drive = Effect.fn("TestTime.drive")(function*<A, E, R>(program: Effect.Effect<A, E, R>, { every, end }: Driven) {
     const fiber = yield* Effect.forkChild(program)
     for (let cycle = 1;; cycle++) {
       const state = yield* Effect.raceFirst(
         Effect.as(Fiber.await(fiber), "done" as const),
-        Effect.as(asleep(ms), "asleep" as const)
+        Effect.as(asleep(every), "asleep" as const)
       )
       if (state === "done") return yield* Fiber.join(fiber)
-      yield* end(cycle, take(ms))
+      yield* end(cycle, take(every))
     }
   })
   return Context.make(Clock.Clock, clock).pipe(
     Context.add(TestTime, TestTime.of({
       asleep,
       advance: clock.adjust,
-      pace: (program, ms) => drive(program, ms, () => clock.adjust(ms)),
-      intercept: (program, ms, between) => drive(program, ms, (cycle, reached) => Effect.andThen(between(cycle, ms), wake(reached)))
+      pace: (program, ms) => drive(program, { every: ms, end: () => clock.adjust(ms) }),
+      intercept: (program, { every, between }) =>
+        drive(program, { every, end: (cycle, reached) => Effect.andThen(between(cycle, every), wake(reached)) })
     }))
   )
 })

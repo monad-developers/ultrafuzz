@@ -27,7 +27,14 @@ const found = Effect.fn("found")(function*(files: Readonly<Record<string, Readon
   return violations
 })
 
-const at = (rule: string, file: string, line: number, text: string) => expect.objectContaining({ rule, file, line, text })
+interface Place {
+  readonly rule: string
+  readonly file: string
+  readonly line: number
+  readonly text: string
+}
+
+const at = (place: Place) => expect.objectContaining(place)
 
 const TRICKY = [
   "#!/usr/bin/env bun",
@@ -62,22 +69,22 @@ live("every form of comment is reported, and text that only looks like a comment
   Effect.gen(function*() {
     const violations = yield* found({ "src/tricky.ts": TRICKY, "src/only.ts": ["// 15 only a comment"] }, ["src"])
     expect(violations).toEqual([
-      at("no-comment", "src/only.ts", 1, "// 15 only a comment"),
-      at("no-comment", "src/tricky.ts", 2, "/// <reference types=\"bun\" />"),
-      at("no-comment", "src/tricky.ts", 3, "// 1 leading file comment"),
-      at("no-comment", "src/tricky.ts", 5, "/* 2 inside template expression */"),
-      at("no-comment", "src/tricky.ts", 8, "/** 3 jsdoc"),
-      at("no-comment", "src/tricky.ts", 11, "/* 4 inline */"),
-      at("no-comment", "src/tricky.ts", 11, "// 5 trailing"),
-      at("no-comment", "src/tricky.ts", 13, "// 6 only thing in a block"),
-      at("no-comment", "src/tricky.ts", 15, "/* 7 in empty array */"),
-      at("no-comment", "src/tricky.ts", 16, "/* 8 before argument */"),
-      at("no-comment", "src/tricky.ts", 18, "// 9 inside interface"),
-      at("no-comment", "src/tricky.ts", 19, "/* 10 after member */"),
-      at("no-comment", "src/tricky.ts", 21, "/* 11 between operands */"),
-      at("no-comment", "src/tricky.ts", 22, "/* 12 */"),
-      at("no-comment", "src/tricky.ts", 22, "// 13"),
-      at("no-comment", "src/tricky.ts", 26, "// 14 comment at end of file")
+      at({ rule: "no-comment", file: "src/only.ts", line: 1, text: "// 15 only a comment" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 2, text: "/// <reference types=\"bun\" />" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 3, text: "// 1 leading file comment" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 5, text: "/* 2 inside template expression */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 8, text: "/** 3 jsdoc" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 11, text: "/* 4 inline */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 11, text: "// 5 trailing" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 13, text: "// 6 only thing in a block" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 15, text: "/* 7 in empty array */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 16, text: "/* 8 before argument */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 18, text: "// 9 inside interface" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 19, text: "/* 10 after member */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 21, text: "/* 11 between operands */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 22, text: "/* 12 */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 22, text: "// 13" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 26, text: "// 14 comment at end of file" })
     ])
   }))
 
@@ -94,12 +101,12 @@ live("no comment in a file can switch a rule off", () =>
       ]
     }, ["src"])
     expect(violations).toEqual([
-      at("no-comment", "src/off.ts", 1, "/* eslint-disable */"),
-      at("no-comment", "src/off.ts", 2, "/* oxlint-disable */"),
-      at("no-comment", "src/off.ts", 3, "// biome-ignore lint: reason"),
-      at("no-comment", "src/off.ts", 4, "// @ts-nocheck"),
-      at("no-comment", "src/off.ts", 5, "// @effect-diagnostics floatingEffect:off"),
-      at("no-type-assertion", "src/off.ts", 6, "1 as unknown")
+      at({ rule: "no-comment", file: "src/off.ts", line: 1, text: "/* eslint-disable */" }),
+      at({ rule: "no-comment", file: "src/off.ts", line: 2, text: "/* oxlint-disable */" }),
+      at({ rule: "no-comment", file: "src/off.ts", line: 3, text: "// biome-ignore lint: reason" }),
+      at({ rule: "no-comment", file: "src/off.ts", line: 4, text: "// @ts-nocheck" }),
+      at({ rule: "no-comment", file: "src/off.ts", line: 5, text: "// @effect-diagnostics floatingEffect:off" }),
+      at({ rule: "no-type-assertion", file: "src/off.ts", line: 6, text: "1 as unknown" })
     ])
   }))
 
@@ -113,9 +120,9 @@ live("the one allowed comment is an explained @ts-expect-error in tests", () =>
     ]
     const violations = yield* found({ "tests/negative.ts": lines, "src/negative.ts": lines }, ["src", "tests"])
     expect(violations).toEqual([
-      at("no-comment", "src/negative.ts", 1, "// @ts-expect-error: the brand rejects a plain string"),
-      at("no-comment", "src/negative.ts", 3, "// @ts-expect-error"),
-      at("no-comment", "tests/negative.ts", 3, "// @ts-expect-error")
+      at({ rule: "no-comment", file: "src/negative.ts", line: 1, text: "// @ts-expect-error: the brand rejects a plain string" }),
+      at({ rule: "no-comment", file: "src/negative.ts", line: 3, text: "// @ts-expect-error" }),
+      at({ rule: "no-comment", file: "tests/negative.ts", line: 3, text: "// @ts-expect-error" })
     ])
   }))
 
@@ -133,10 +140,10 @@ live("every type assertion is reported except as const", () =>
       ]
     }, ["src"])
     expect(violations).toEqual([
-      at("no-type-assertion", "src/casts.ts", 1, "1 as unknown as string"),
-      at("no-type-assertion", "src/casts.ts", 1, "1 as unknown"),
-      at("no-type-assertion", "src/casts.ts", 2, "<string><unknown>1"),
-      at("no-type-assertion", "src/casts.ts", 2, "<unknown>1")
+      at({ rule: "no-type-assertion", file: "src/casts.ts", line: 1, text: "1 as unknown as string" }),
+      at({ rule: "no-type-assertion", file: "src/casts.ts", line: 1, text: "1 as unknown" }),
+      at({ rule: "no-type-assertion", file: "src/casts.ts", line: 2, text: "<string><unknown>1" }),
+      at({ rule: "no-type-assertion", file: "src/casts.ts", line: 2, text: "<unknown>1" })
     ])
   }))
 
@@ -154,9 +161,9 @@ live("a non-null assertion is reported on an expression, on a variable and on a 
       ]
     }, ["tests"])
     expect(violations).toEqual([
-      at("no-non-null", "tests/bang.ts", 2, "list[0]!"),
-      at("no-non-null", "tests/bang.ts", 3, "later!: number"),
-      at("no-non-null", "tests/bang.ts", 4, "value!: string")
+      at({ rule: "no-non-null", file: "tests/bang.ts", line: 2, text: "list[0]!" }),
+      at({ rule: "no-non-null", file: "tests/bang.ts", line: 3, text: "later!: number" }),
+      at({ rule: "no-non-null", file: "tests/bang.ts", line: 4, text: "value!: string" })
     ])
   }))
 
@@ -172,9 +179,9 @@ live("any is reported in every position of a type", () =>
       ]
     }, ["scripts"])
     expect(violations).toEqual([
-      at("no-any", "scripts/loose.ts", 1, "any"),
-      at("no-any", "scripts/loose.ts", 2, "any"),
-      at("no-any", "scripts/loose.ts", 3, "any")
+      at({ rule: "no-any", file: "scripts/loose.ts", line: 1, text: "any" }),
+      at({ rule: "no-any", file: "scripts/loose.ts", line: 2, text: "any" }),
+      at({ rule: "no-any", file: "scripts/loose.ts", line: 3, text: "any" })
     ])
   }))
 
@@ -193,10 +200,10 @@ live("the global console is reported in src in every form, and nowhere else", ()
     ]
     const violations = yield* found({ "src/output.ts": lines, "tests/output.ts": lines, "scripts/output.ts": lines }, ["src", "tests", "scripts"])
     expect(violations).toEqual([
-      at("no-console", "src/output.ts", 2, "console.log"),
-      at("no-console", "src/output.ts", 3, "globalThis.console"),
-      at("no-console", "src/output.ts", 4, "{ warn } = console"),
-      at("no-console", "src/output.ts", 5, "[console]")
+      at({ rule: "no-console", file: "src/output.ts", line: 2, text: "console.log" }),
+      at({ rule: "no-console", file: "src/output.ts", line: 3, text: "globalThis.console" }),
+      at({ rule: "no-console", file: "src/output.ts", line: 4, text: "{ warn } = console" }),
+      at({ rule: "no-console", file: "src/output.ts", line: 5, text: "[console]" })
     ])
   }))
 

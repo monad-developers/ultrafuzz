@@ -119,10 +119,13 @@ const pausesBeforeGivingUp = Effect.fn("pausesBeforeGivingUp")(function*(policy:
   const file = yield* lockTarget
   yield* lock(file, policy)
   const pauses = { count: 0 }
-  const error = yield* time.intercept(Effect.flip(during(lock(file, policy), Effect.void)), every, () =>
-    Effect.sync(() => {
-      pauses.count++
-    }))
+  const error = yield* time.intercept(Effect.flip(during(lock(file, policy), Effect.void)), {
+    every,
+    between: () =>
+      Effect.sync(() => {
+        pauses.count++
+      })
+  })
   return { tag: error._tag, pauses: pauses.count }
 })
 
