@@ -1,10 +1,10 @@
 # Platform modules
 
-Five modules in `src/` are the only places that touch a foreign API for child processes, lock files, process output, the process entry and Promise code. The rest of the source uses them and stays free of those APIs. This page states the facts that each module rests on. The tests of each module pin the behaviour of the module. The facts about Bun and about the lock library are the reasons for that behaviour, and no test here pins the library itself.
+Five modules in `src/` wrap the foreign APIs for child processes, lock files, process output, the process entry and Promise code. The code that is moved to Effect builds on them. The source files that are not moved yet still call those APIs directly. This page states the facts that each module rests on. The tests of each module pin the behaviour of the module. The facts about Bun and about the lock library are the reasons for that behaviour, and no test here pins the library itself.
 
 ## Child processes: `src/subprocess.ts`
 
-The `Subprocess` service starts every child process, through `node:child_process`.
+The `Subprocess` service starts a child process through `node:child_process`.
 
 - The output listeners are attached in the same turn of the event loop as the spawn. Under Bun, a listener that is attached later, even directly after the `spawn` event, gets nothing from a child that has already ended. The output is kept in a queue until a reader takes it.
 - While the lead process runs, a reader that falls behind pauses the pipe. The child then waits in its write call, and the queue stays small.
