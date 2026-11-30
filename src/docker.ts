@@ -457,7 +457,8 @@ export const dockerExecutor = Effect.gen(function*() {
     const created = stdoutOrFail({
       args: ["create", "--name", name, "--label", `${READER_RUN_ID_LABEL}=${store.run}`, "--network", "none", "--mount", mount, image]
     })
-    return yield* Effect.acquireRelease(Effect.as(created, name), removedReaderWithinTheTimeLimit)
+    const createdUnlessInterrupted = Effect.onInterrupt(Effect.as(created, name), () => removedReaderWithinTheTimeLimit(name))
+    return yield* Effect.acquireRelease(createdUnlessInterrupted, removedReaderWithinTheTimeLimit, { interruptible: true })
   })
 
   const uploaded = Effect.fn("Docker.uploaded")(function*(upload: { readonly container: string; readonly directory: string; readonly archive: string }) {

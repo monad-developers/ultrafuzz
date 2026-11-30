@@ -326,6 +326,27 @@ live("an interruption of a read removes the reader container and the private dir
     expect(yield* fs.exists(scratch)).toBe(false)
   }))
 
+live("an interruption while the reader container is created ends the read at once and removes a reader that the daemon may have", () =>
+  Effect.gen(function*() {
+    const creation = yield* latch
+    const docker = dockerThatAnswers({ ...withoutContainer, create: creation.holds(exited()) })
+    const executor = yield* executorOn(docker)
+    const fiber = yield* Effect.forkChild(executor.observe(launching))
+    const reader = (yield* creation.reached).args[2]
+    const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)))
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(docker.verbs).toEqual(["container inspect", "volume inspect", "image inspect", "create", "rm"])
+    expect(docker.commands.at(-1)?.args).toEqual(["rm", "--force", String(reader)])
+  }))
+
+live("a reader container that docker did not create is not removed", () =>
+  Effect.gen(function*() {
+    const docker = dockerThatAnswers({ ...withoutContainer, create: () => Effect.succeed(exited({ code: 125, stderr: "Error response from daemon: no such image" })) })
+    const failure = yield* Effect.flip((yield* executorOn(docker)).observe(launching))
+    expect(failure.message).toBe("docker create failed (exit 125): Error response from daemon: no such image")
+    expect(docker.verbs).toEqual(["container inspect", "volume inspect", "image inspect", "create"])
+  }))
+
 live("an archive of a completion record that the tar library refuses fails the status check at each read", () =>
   Effect.gen(function*() {
     const docker = dockerThatAnswers({
