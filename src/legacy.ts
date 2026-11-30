@@ -1,5 +1,6 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Effect, Layer, Logger, ManagedRuntime, Result, Schema, type Scope } from "effect"
+import { prepareArtifacts } from "./artifacts"
 import { type Config, Workspace } from "./config"
 import { ProcessConsole } from "./console"
 import {
@@ -20,6 +21,8 @@ import { FileSystemFailure } from "./files"
 import { WorkspaceHome } from "./home"
 import { LockFailed } from "./lock"
 import { type Profile, ProfileCatalog, type PromptContext } from "./profiles"
+import { publishRun, ResultsMerged as ResultsMergedOfPublish } from "./publish"
+import { PublicationFailed, Publisher as PublisherService, ResultsMerged, RunReconciler } from "./reconciler"
 import { InvalidRunId, isRunId, RunBusy, RunNotFound, RunRegistry, type SynchronousRecordUpdate } from "./store"
 import type { ExecutorName, Harness, RunRecord, WorkerJob } from "./types"
 
@@ -179,11 +182,8 @@ export const promiseExecutor = (executor: EffectExecutor): Executor => ({
   recover: (config, id) => rejectAsBefore(toPromise(executor.recoverRecords({ config, id })))
 })
 
-export const executorsThroughRegistry = (source: ExecutorSource): ExecutorSource => {
-  const runtime = ManagedRuntime.make(executorRegistryOf(source))
-  return (name) =>
-    rejectAsBefore(runtime.runPromise(Effect.map(Effect.flatMap(ExecutorRegistry, (registry) => registry.get(name)), promiseExecutor)))
-}
+export const promiseExecutorOf = (name: ExecutorName) =>
+  Effect.map(Effect.flatMap(ExecutorRegistry, (registry) => registry.get(name)), promiseExecutor)
 
 export const stageRuntime = (staging: string, root: string): Promise<void> =>
   rejectAsBefore(toPromise(Effect.provide(stageRuntimeInEffect({ stagingDirectory: staging, packageRoot: root }), BunFileSystem.layer)))
@@ -197,4 +197,36 @@ export function storedRecord(text: string): RunRecord {
   const parsed = storedRunRecord(text)
   if (Result.isSuccess(parsed)) return parsed.success
   throw parsed.failure instanceof StoredRecordNotJson ? parsed.failure.cause : parsed.failure
+}
+
+export const packageOutputs = (request: {
+  readonly collected: string
+  readonly artifacts: string
+  readonly record: RunRecord
+  readonly secrets: ReadonlyArray<string>
+}) => fromPromise(() => prepareArtifacts(request.collected, request.artifacts, request.record, [...request.secrets]))
+
+export type Publisher = typeof publishRun
+
+export const publisherOf = (publish: Publisher = publishRun): Layer.Layer<PublisherService> =>
+  Layer.succeed(
+    PublisherService,
+    PublisherService.of({
+      publish: ({ record, packageDirectory }) =>
+        Effect.tryPromise({
+          try: () => publish(record, packageDirectory),
+          catch: (cause) =>
+            cause instanceof ResultsMergedOfPublish
+              ? new ResultsMerged({ message: cause.message, pr_url: cause.pr_url })
+              : new PublicationFailed({ cause })
+        })
+    })
+  )
+
+type EngineServices = RunReconciler | ExecutorRegistry
+
+export const engineRuntime = (home: string, executors: ExecutorSource = loadExecutor, publisher: Publisher = publishRun) => {
+  const services = Layer.provideMerge(RunReconciler.layer, Layer.mergeAll(RunRegistry.layer, executorRegistryOf(executors), publisherOf(publisher)))
+  const runtime = ManagedRuntime.make(Layer.provideMerge(services, Layer.mergeAll(workspace(home), processOutput)))
+  return <A, E>(effect: Effect.Effect<A, E, EngineServices>): Promise<A> => rejectAsBefore(runtime.runPromise(effect))
 }

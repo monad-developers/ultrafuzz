@@ -1,22 +1,20 @@
 import { randomBytes } from "node:crypto";
-import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { cp, mkdir, readFile, readdir, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { executorsThroughRegistry, listRuns, loadConfig, loadExecutor, loadProfile, readRun, renderPrompt, stageProfile, updateRun, withRunOperation, withRunOperationOnNewRun, writeRun, type Executor, type ExecutorSource, type Observation } from "./legacy";
+import { Effect } from "effect";
+import { engineRuntime, listRuns, loadConfig, loadProfile, promiseExecutorOf, readRun, renderPrompt, stageProfile, updateRun, withRunOperationOnNewRun, writeRun, type Executor, type ExecutorSource, type Publisher } from "./legacy";
 import { prepareSource, prepareDependency, stageInputs } from "./source";
-import { environmentSecrets as knownSecrets, prepareArtifacts, redactText } from "./artifacts";
-import { ResultsMerged, publishRun } from "./publish";
+import { environmentSecrets as knownSecrets, redactText } from "./artifacts";
+import { LOST_AFTER_UNKNOWN_MS, RunReconciler, settled } from "./reconciler";
 import { LaunchNotStarted, RUN_STORE_MOUNT as RUN_ROOT, configuredExecutor, executorRecord } from "./executor";
 import { EXECUTORS, HARNESSES, VERSION, type ExecutorName, type LaunchOptions, type RunRecord, type WorkerJob } from "./types";
 
 const now = () => new Date().toISOString();
 const idPattern = /^\d{8}-\d{6}-[a-f0-9]{8}$/;
 const message = (error: unknown) => redactText(error instanceof Error ? error.message : String(error), knownSecrets()).text;
-const exists = async (path: string) => (await stat(path).catch(() => null))?.isFile() ?? false;
-const nonempty = async (path: string) => await exists(path) && (await readFile(path, "utf8")).trim().length > 0;
-/** Nothing is left to do for a settled run: it is collected, and published if that was asked for. */
-export const settled = (record: RunRecord) => record.state === "finished" && record.collection.state === "collected"
-  && (record.publication.state === "disabled" || record.publication.state === "published");
-export type Publisher = typeof publishRun;
+const nonempty = async (path: string) => !!(await stat(path).catch(() => null))?.isFile() && (await readFile(path, "utf8")).trim().length > 0;
+export { settled };
+export type { Publisher };
 const absent = (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; };
 /** Why a status call for a run failed. A busy operation lock is normal during a long collection. */
 export const failure = (id: string, error: unknown) => `Run ${id}: ${(error as NodeJS.ErrnoException).code === "ELOCKED" ? "another command is working on this run" : `the status check failed (${message(error)})`}.`;
@@ -27,9 +25,7 @@ const pause = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve =>
   signal?.addEventListener("abort", end);
 });
 
-/** A watch stops retrying a run after this many failed collections or publications in a row. */
-/** A running run is recorded as lost when its executor has not known it for this long, in milliseconds. */
-export const LOST_AFTER = 30 * 60_000;
+export const LOST_AFTER = LOST_AFTER_UNKNOWN_MS;
 export const WATCH_ATTEMPTS = 5;
 export interface WatchEvent {
   type: "started" | "ended" | "collected" | "collection_failed" | "published" | "publication_failed" | "gave_up";
@@ -73,193 +69,21 @@ export function newRunId(): string {
   return `${stamp.slice(0, 8)}-${stamp.slice(9, 15)}-${randomBytes(4).toString("hex")}`;
 }
 
-export async function createEngine(home: string, executors: ExecutorSource = loadExecutor, publisher: Publisher = publishRun) {
+export async function createEngine(home: string, executors?: ExecutorSource, publisher?: Publisher) {
   home = resolve(home); // Recorded package and report paths are absolute.
   const config = await loadConfig(home);
   const directory = (id: string) => {
     if (!idPattern.test(id)) throw new Error("Invalid run id");
     return join(home, "runs", id);
   };
+  const inRuntime = engineRuntime(home, executors, publisher);
+  const reconciler = await inRuntime(Effect.map(RunReconciler, service => service));
   /** Each run keeps the executor it was launched on, whatever the current default is. */
-  const executor: (name: ExecutorName) => Promise<Executor> = executorsThroughRegistry(executors);
-  /** The runs for which this process wrote the warning of an executor that does not know them. One line for each row of such answers. */
-  const warned = new Set<string>();
-
-  async function collectUnlocked(id: string, force = false): Promise<RunRecord> {
-    const record = await readRun(home, id);
-    if (record.state !== "finished") return record;
-    // A run that never reached the executor has no store. There is nothing to download, even when forced.
-    if (record.collection.state === "collected" && !record.collection.path) return record;
-    const source = join(directory(id), "collected"), artifacts = join(directory(id), "artifacts");
-    const publish = record.publication.state !== "disabled";
-    let collected = record.collection.state === "collected" && await exists(join(artifacts, "run.yml"));
-    // An intact earlier package. A forced collection that fails must not take it from the record.
-    const packaged = collected;
-    if (!force && collected && (!publish || record.publication.state === "published")) return record;
-    if (force || !collected) {
-      collected = false;
-      try {
-        // Downloads get a fresh directory: a retry cannot accidentally package stale files.
-        await rm(source, { recursive: true, force: true });
-        const omitted = await (await executor(record.executor.name)).download(record, source);
-        await mkdir(source, { recursive: true });
-        if (!await exists(join(source, "prompt.txt")) && await exists(join(directory(id), "staging/prompt.txt"))) {
-          await cp(join(directory(id), "staging/prompt.txt"), join(source, "prompt.txt"));
-        }
-        record.status = await nonempty(join(source, "raw/report.md")) ? "succeeded" : "failed";
-        record.omitted = [...record.omitted.filter(item => !omitted.some(next => next.path === item.path)), ...omitted];
-        // The worker writes the transcript as a regular file. A report that is not a regular file is a missing report: the entry stays in `omitted`.
-        if (omitted.some(item => /^raw\/transcript\.jsonl(\.gz)?$/.test(item.path))) throw new Error("A mandatory artifact could not be collected. Original outputs remain in the run store.");
-        const prepared = await prepareArtifacts(source, artifacts, record, knownSecrets());
-        record.omitted = prepared.omitted;
-        const report = join(artifacts, "raw/report.md");
-        record.collection = { state: "collected", path: artifacts, report: await nonempty(report) ? report : null };
-        collected = true;
-      } catch (error) {
-        // An earlier package stays intact when a new collection fails. The record is not written, so the run stays as
-        // it was: a store that was deleted after the collection would otherwise make the run fail for good.
-        if (force && packaged) throw new Error(`Run ${id}: the forced collection failed (${message(error)}). The earlier package is kept, and the record is not changed.`);
-        record.collection = { ...record.collection, state: "failed", error: message(error) };
-      }
-    }
-    // Publication is optional and reads the local package only; a retry needs no new download.
-    if (collected && publish) {
-      try {
-        const published = await publisher(record, artifacts);
-        record.publication = { ...record.publication, state: "published", pr_url: published.pr_url };
-        delete record.publication.error;
-      } catch (error) {
-        // A record can be without the URL: a recovered run, or a first publication that failed after the pull request was made. The publisher then gives it.
-        const url = record.publication.pr_url ?? (error instanceof ResultsMerged ? error.pr_url ?? null : null);
-        if (error instanceof ResultsMerged && url) {
-          // The run has its pull request, and that request was merged. This package is a new one, from a completion
-          // record that showed late or from a forced collection, and it differs from the merged files. Merged results
-          // are never changed, so no new attempt can work. The publication stays closed, and the run can settle.
-          record.publication = { ...record.publication, state: "published", pr_url: url, error: message(error) };
-          process.stderr.write(`Run ${id}: the pull request of this run was merged (${url}), and the new package differs from the merged files. The merged files stay as they are. The new package is on this machine only: ${artifacts}\n`);
-        } else record.publication = { ...record.publication, state: "failed", error: message(error) };
-      }
-    }
-    // Observation/collection operations share their own lock; registry locks are brief.
-    // A launch can write its last update during a collection. The run is then active again and this result is void.
-    return updateRun(home, id, current => current.state !== "finished" ? current
-      : { ...current, status: record.status, omitted: record.omitted, collection: record.collection, publication: record.publication });
-  }
-
-  async function observeUnlocked(id: string): Promise<RunRecord> {
-    let record = await readRun(home, id);
-    // A run that ended with its completion record is final. A run that the host ended without one is asked about again.
-    const ended = record.state === "finished";
-    if (ended && !record.unrecorded) return collectUnlocked(id);
-    if (record.state === "prepared") {
-      // Nothing is on the platform yet, and the launcher can still be building the image, so age proves nothing.
-      // Only a cancellation ends the run here. A launcher that is still alive reaches the same result itself.
-      if (record.end !== "cancelled") return record;
-      return updateRun(home, id, current => current.state === "prepared" ? unlaunched(current, "cancelled") : current);
-    }
-    // What this call read. A launch writes its updates without the operation lock, so the record can change during the observation.
-    const read = { state: record.state, runtime_id: record.executor.runtime_id, error: record.error };
-    let observed: Observation;
-    try { observed = await (await executor(record.executor.name)).observe(record); }
-    catch (error) {
-      if (!ended) throw error;
-      // The verdict stands. The executor can be gone for good, and the collected package does not need it.
-      process.stderr.write(`Run ${id}: the ${record.executor.name} executor could not be asked again for the completion record (${message(error)}). The run stays as it is.\n`);
-      return collectUnlocked(id);
-    }
-    if (ended && !observed.complete && observed.code !== null) {
-      // The run was ended as lost, and the executor now knows its runtime, which has ended. That verdict was wrong:
-      // the run ended with this code and without a record. Its outputs are in the store, so the collection is tried again.
-      const code = observed.code;
-      if (record.end === "lost" && code !== undefined) {
-        process.stderr.write(`Run ${id}: the ${record.executor.name} executor knows this run again. It ended with code ${code} and without a completion record. The record of its end (lost) is corrected.\n`);
-        await updateRun(home, id, current => {
-          if (current.state !== "finished" || current.end !== "lost") return current;
-          const { unknown_since: _unknown, ...known } = current;
-          return { ...known, end: "error", exit_code: code, last_observed_at: now(), executor: { ...known.executor, runtime_id: observed.runtime_id ?? known.executor.runtime_id } };
-        });
-      }
-      // In every other case this is the same answer as before: no record, and no runtime that is alive. Nothing changes.
-      return collectUnlocked(id);
-    }
-    const cancelled = record.end === "cancelled", previouslyUnknown = !!record.unknown_since;
-    if (observed.code !== undefined || observed.complete) { delete record.unknown_since; warned.delete(id); }
-    if (observed.complete) {
-      // The worker owns execution data. What the host decided at launch stays host-owned: the run's identity,
-      // its profile, its handles and its publication. A record from the store cannot change them.
-      const { unrecorded: _unrecorded, unknown_since: _unknown, ...complete } = observed.complete;
-      record = {
-        ...complete, label: record.label, source: record.source,
-        profile: record.profile, harness: { ...record.harness, version: observed.complete.harness.version },
-        executor: { ...record.executor, runtime_id: observed.runtime_id ?? record.executor.runtime_id }, publication: record.publication,
-      };
-      // The worker sets the end "cancelled" itself when a stop request reached it. A request that came after the worker ended changes nothing.
-      record.state = "finished";
-      if (ended) process.stderr.write(`Run ${id}: the completion record is there now. The run is collected again.\n`);
-    } else if (observed.code === null) {
-      if (ended) {
-        // The run was ended as lost, and the executor has it alive. That verdict was wrong, so it is dropped.
-        process.stderr.write(`Run ${id}: the ${record.executor.name} executor knows this run again, and it runs. The record of its end (${record.end}) is dropped.\n`);
-        const { error: _error, unrecorded: _unrecorded, ...alive } = record;
-        record = { ...alive, status: "pending", end: cancelled ? "cancelled" : null, exit_code: null, finished_at: null, collection: { state: "pending", path: null, report: null } };
-      }
-      record.state = "running";
-      record.executor.runtime_id = observed.runtime_id ?? record.executor.runtime_id;
-    } else if (observed.code === undefined && record.state === "running"
-      && Date.now() - Date.parse(record.unknown_since ??= now()) < LOST_AFTER) {
-      // The platform does not know a run that this machine holds as running. Other credentials, or another
-      // environment, give the same answer for every run, and "lost" ends the work on the run. So the run stays as it is until
-      // the answer has been the same for 30 minutes. This holds for a cancelled run too.
-      if (!previouslyUnknown || !warned.has(id)) {
-        warned.add(id);
-        const left = Math.max(1, Math.ceil((Date.parse(record.unknown_since) + LOST_AFTER - Date.now()) / 60_000));
-        process.stderr.write(`Run ${id}: the ${record.executor.name} executor does not know this run. Check the credentials and the environment of this command. The run is recorded as lost if the answer stays the same for ${LOST_AFTER / 60_000} minutes. The first such answer was at ${record.unknown_since}; ${left} ${left === 1 ? "minute is" : "minutes are"} left.\n`);
-      }
-    } else if (observed.code !== undefined || record.state === "running"
-      // The 30 minutes count from the hand-over to the platform. Preparation before it can take longer.
-      || Date.now() - Date.parse(record.started_at ?? record.created_at) > 30 * 60_000) {
-      if (observed.code === undefined) {
-        process.stderr.write(`Run ${id}: the ${record.executor.name} executor has not known this run since ${record.unknown_since ?? record.started_at ?? record.created_at}. The run is recorded as ${cancelled ? "cancelled" : "lost"}.\n`);
-        warned.delete(id);
-      }
-      record.state = "finished";
-      record.status = "failed";
-      record.end = cancelled ? "cancelled" : observed.code === undefined ? "lost" : "error";
-      record.exit_code = observed.code ?? null;
-      record.finished_at = now();
-      record.error ??= "Worker exited without a completion record; retained outputs will be collected.";
-      // A later status asks the executor again: the record can show later, and "lost" can be wrong.
-      record.unrecorded = true;
-    }
-    // Whatever was collected before the run ended is stale. The worker's own collection block is never used.
-    if (record.state === "finished") record.collection = { state: "pending", path: null, report: null };
-    record.last_observed_at = now();
-    let stale = false;
-    const stored = await updateRun(home, id, current => {
-      // A launch wrote its result during the observation. That result is newer than the observation, so only the time is recorded.
-      stale = current.state !== read.state || current.executor.runtime_id !== read.runtime_id || current.error !== read.error;
-      if (stale) return { ...current, last_observed_at: record.last_observed_at };
-      // A cancellation can arrive during network observation; do not overwrite it. With a completion record, the worker has the last word.
-      if (current.end === "cancelled" && !observed.complete) record.end = "cancelled";
-      return record;
-    });
-    if (stale) return stored;
-    return record.state === "finished" ? collectUnlocked(id) : record;
-  }
-
+  const executor = (name: ExecutorName): Promise<Executor> => inRuntime(promiseExecutorOf(name));
   const engine = {
     list: () => listRuns(home),
-    status: (id: string) => withRunOperation(home, id, () => observeUnlocked(id)),
-    /** Finish whatever is left: local collection, then enabled publication. `force` downloads and packages again. */
-    collect: (id: string, force = false) => withRunOperation(home, id, async () => {
-      const record = await readRun(home, id);
-      if (record.state !== "finished") {
-        const observed = await observeUnlocked(id);
-        if (observed.state !== "finished") throw new Error("Run is still active; use status or wait.");
-        return observed;
-      }
-      return collectUnlocked(id, force);
-    }),
+    status: (id: string) => inRuntime(reconciler.status(id)),
+    collect: (id: string, force = false) => inRuntime(reconciler.collect({ id, downloadAgain: force })),
     /**
      * Poll until the run ended and was collected. One failed poll does not end a wait of many hours: the network can
      * fail for a short time, and another command can hold the run's operation lock. `interval`, `patience` and `busy`
