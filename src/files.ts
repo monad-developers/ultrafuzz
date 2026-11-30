@@ -1,4 +1,4 @@
-import { Effect, type Option, PlatformError, Predicate, Schema } from "effect"
+import { Effect, PlatformError, Predicate, Schema } from "effect"
 
 export class FileSystemFailure extends Schema.TaggedError<FileSystemFailure>()("FileSystemFailure", {
   reason: Schema.String,
@@ -26,13 +26,15 @@ export const textWithByteOrderMarkKept = (bytes: Uint8Array): string => utf8With
 
 export const isMissing = (error: PlatformError.PlatformError): boolean => error.reason._tag === "NotFound"
 
-export const ifPresent = <A, R>(found: Effect.Effect<A, PlatformError.PlatformError, R>): Effect.Effect<Option.Option<A>, PlatformError.PlatformError, R> =>
+export const ifPresent = Effect.fn("Files.ifPresent")(<A, R>(found: Effect.Effect<A, PlatformError.PlatformError, R>) =>
   Effect.catchIf(Effect.asSome(found), isMissing, () => Effect.succeedNone)
+)
 
 function inWordsIfFromSystem<E>(failure: E): Exclude<E, PlatformError.PlatformError> | FileSystemFailure
 function inWordsIfFromSystem(failure: unknown): unknown {
   return PlatformError.isPlatformError(failure) ? inSystemWords(failure) : failure
 }
 
-export const failInSystemWords = <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, Exclude<E, PlatformError.PlatformError> | FileSystemFailure, R> =>
+export const failInSystemWords = Effect.fn("Files.failInSystemWords")(<A, E, R>(self: Effect.Effect<A, E, R>) =>
   Effect.mapError(self, (failure) => inWordsIfFromSystem(failure))
+)
