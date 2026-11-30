@@ -5,7 +5,8 @@ import { chmod, copyFile, cp, lstat, mkdir, mkdtemp, readFile, readdir, readlink
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { c as createTar, x as extractTar, type ReadEntry } from "tar";
-import { LaunchNotStarted, RUN_ROOT, WORKER_COMMAND, stageRuntime, startingJob, storedRecord, type Executor, type Observation } from "./executor";
+import { LaunchNotStarted, RUN_STORE_MOUNT as RUN_ROOT, WORKER_COMMAND } from "./executor";
+import { stageRuntime, startingJob, storedRecord, type Executor, type Observation } from "./legacy";
 import type { Config } from "./config";
 import type { ExecutorRecord, ExecutorResources, RunRecord } from "./types";
 
@@ -392,7 +393,7 @@ export class DockerExecutor implements Executor {
       image = await this.image(docker.image);
       await stageRuntime(staging, this.root);
       await checkStaging(staging);
-    } catch (error) { throw new LaunchNotStarted(error); } // Nothing was created for the run.
+    } catch (error) { throw new LaunchNotStarted({ cause: error }); } // Nothing was created for the run.
     // A private directory: the two start files, and their archive beside them. No file of a launch has a name that another user of this machine can make first.
     const start = await mkdtemp(join(tmpdir(), "ultrafuzz-start-")), files = join(start, "files");
     try {
@@ -410,7 +411,7 @@ export class DockerExecutor implements Executor {
       return /^[a-f0-9]{12,64}$/.test(created) ? created : docker.container_name;
     } catch (error) {
       // Without that confirmation the container can have run, so the core keeps the run for `status` to reconcile.
-      if (await this.discard(docker, record.id)) throw new LaunchNotStarted(error);
+      if (await this.discard(docker, record.id)) throw new LaunchNotStarted({ cause: error });
       throw error;
     } finally { await rm(start, { recursive: true, force: true }); }
   }

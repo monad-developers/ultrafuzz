@@ -2,9 +2,17 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { MODAL_MAX_RUN_SECONDS, RUN_ROOT, WORKER_COMMAND, executorRecord, loadExecutor, startingJob, storedRecord } from "../src/executor";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { Effect, Result } from "effect";
+import { ExecutorRegistry, MODAL_MAX_RUN_SECONDS, RUN_STORE_MOUNT as RUN_ROOT, WORKER_COMMAND, configuredExecutor, executorRecord as plannedExecutorRecord, jobWithDeadlineFromNow, storedRunRecord } from "../src/executor";
+import { executorRegistryOf } from "../src/legacy";
 import type { Config } from "../src/config";
 import type { ExecutorName } from "../src/types";
+
+const loadExecutor = (name: ExecutorName) => Effect.runPromise(Effect.provide(Effect.flatMap(ExecutorRegistry, registry => registry.get(name)), executorRegistryOf()));
+const executorRecord = (settings: Config, name: ExecutorName, id: string, timeout_seconds: number) => plannedExecutorRecord({ executor: configuredExecutor(settings, name)!, id, requestedTimeoutSeconds: timeout_seconds });
+const startingJob = (staging: string, timeout_seconds: number) => Effect.runPromise(Effect.provide(jobWithDeadlineFromNow({ stagingDirectory: staging, timeoutSeconds: timeout_seconds }), BunFileSystem.layer));
+const storedRecord = (text: string) => Result.getOrThrow(storedRunRecord(text));
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });
@@ -20,7 +28,7 @@ const config: Config = {
 test("the factory returns an adapter with the five executor operations", async () => {
   for (const name of ["docker", "modal"] as const) {
     const executor = await loadExecutor(name);
-    for (const operation of ["launch", "observe", "download", "cancel", "recover"] as const) expect(typeof executor[operation]).toBe("function");
+    for (const operation of ["launch", "observe", "downloadOutputs", "cancel", "recoverRecords"] as const) expect(typeof executor[operation]).toBe("function");
   }
   await expect(loadExecutor("kubernetes" as ExecutorName)).rejects.toThrow("Unknown executor kubernetes. Use one of: docker, modal.");
 });
@@ -28,9 +36,9 @@ test("the factory returns an adapter with the five executor operations", async (
 test("each executor block holds resolved settings and the handles its platform needs", () => {
   expect(executorRecord(config, "docker", id, 3600)).toEqual({ name: "docker", cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "example/worker:1", container_name: `ultrafuzz-${id}`, volume_name: `ultrafuzz-${id}`, runtime_id: null });
   expect(executorRecord(config, "modal", id, 7200)).toEqual({ name: "modal", app: "ultrafuzz", environment: "main", cpu: 4, memory_mib: 8192, timeout_seconds: 7200, volume_name: id, runtime_id: null });
-  expect(() => executorRecord({ ...config, modal: undefined }, "modal", id, 3600)).toThrow("Executor modal is not configured. Add a [modal] table to ultrafuzz.toml.");
-  expect(() => executorRecord({ ...config, docker: undefined }, "docker", id, 3600)).toThrow("Executor docker is not configured.");
-  expect(() => executorRecord(config, "kubernetes" as ExecutorName, id, 3600)).toThrow("must be one of: docker, modal");
+  // An executor without a table has no block: the engine refuses it before it plans a run.
+  expect(configuredExecutor({ ...config, modal: undefined }, "modal")).toBeUndefined();
+  expect(configuredExecutor({ ...config, docker: undefined }, "docker")).toBeUndefined();
 });
 
 test("a Modal record carries the time that a run can get there", () => {

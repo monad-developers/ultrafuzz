@@ -1,13 +1,27 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { Effect, Layer, Logger, Schema, type Scope } from "effect"
+import { Effect, Layer, Logger, ManagedRuntime, Result, Schema, type Scope } from "effect"
 import { type Config, Workspace } from "./config"
 import { ProcessConsole } from "./console"
+import {
+  type Executor as EffectExecutor,
+  ExecutorFailure,
+  ExecutorRegistry,
+  jobWithDeadlineFromNow,
+  LaunchNotStarted,
+  LaunchUnconfirmed,
+  type Observation as ObservationCase,
+  StagedJobInvalid,
+  stageRuntime as stageRuntimeInEffect,
+  StoredRecordNotJson,
+  storedRunRecord,
+  UnknownExecutor
+} from "./executor"
 import { FileSystemFailure } from "./files"
 import { WorkspaceHome } from "./home"
 import { LockFailed } from "./lock"
 import { type Profile, ProfileCatalog, type PromptContext } from "./profiles"
 import { InvalidRunId, isRunId, RunBusy, RunNotFound, RunRegistry, type SynchronousRecordUpdate } from "./store"
-import type { Harness, RunRecord } from "./types"
+import type { ExecutorName, Harness, RunRecord, WorkerJob } from "./types"
 
 export class LegacyFailure extends Schema.TaggedError<LegacyFailure>()("LegacyFailure", { cause: Schema.Defect() }) {
   override get message() {
@@ -26,7 +40,8 @@ export const toPromise = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effe
 const withCode = (message: string, code: string): Error => Object.assign(new Error(message), { code })
 
 const asBefore = (failure: unknown): unknown => {
-  if (failure instanceof LegacyFailure) return failure.cause
+  if (failure instanceof LegacyFailure || failure instanceof ExecutorFailure || failure instanceof LaunchUnconfirmed) return failure.cause
+  if (failure instanceof StagedJobInvalid && failure.cause instanceof Error) return failure.cause
   if (failure instanceof RunNotFound) return withCode(failure.message, "ENOENT")
   if (failure instanceof RunBusy) return withCode(failure.message, "ELOCKED")
   if (failure instanceof FileSystemFailure || failure instanceof LockFailed) {
@@ -84,3 +99,102 @@ export const renderPrompt = (home: string, profile: Profile, context: PromptCont
 export const initWorkspace = (home: string): Promise<void> => inWorkspace(home, (workspace) => workspace.init)
 
 export const loadConfig = (home: string): Promise<Config> => inWorkspace(home, (workspace) => workspace.loadConfig)
+
+export interface Observation {
+  code: number | null | undefined
+  runtime_id?: string | undefined
+  complete: RunRecord | null
+}
+
+export interface Executor {
+  prepare?(record: RunRecord): Promise<void>
+  launch(record: RunRecord, staging: string, key: string): Promise<string>
+  observe(record: RunRecord): Promise<Observation>
+  download(record: RunRecord, destination: string): Promise<RunRecord["omitted"]>
+  cancel(record: RunRecord): Promise<boolean>
+  recover(config: Config, id?: string): Promise<Array<RunRecord>>
+}
+
+export type ExecutorSource = (name: ExecutorName) => Promise<Executor>
+
+export async function loadExecutor(name: ExecutorName): Promise<Executor> {
+  if (name === "docker") return new (await import("./docker")).DockerExecutor()
+  if (name === "modal") return new (await import("./modal")).ModalExecutor()
+  throw new UnknownExecutor({ name: String(name) })
+}
+
+const caseOf = (seen: Observation): ObservationCase => {
+  if (seen.complete) return { _tag: "Completed", record: seen.complete, runtimeId: seen.runtime_id }
+  if (seen.code === null) return { _tag: "Alive", runtimeId: seen.runtime_id }
+  if (seen.code === undefined) return { _tag: "Unknown" }
+  return { _tag: "Exited", code: seen.code, runtimeId: seen.runtime_id }
+}
+
+const asked = <A>(call: () => Promise<A>): Effect.Effect<A, ExecutorFailure> =>
+  Effect.tryPromise({ try: call, catch: (cause) => new ExecutorFailure({ cause }) })
+
+export const effectExecutor = (executor: Executor): EffectExecutor => ({
+  prepare: (record) => asked(async () => executor.prepare?.(record)),
+  launch: ({ record, stagingDirectory, apiKey }) =>
+    Effect.tryPromise({
+      try: () => executor.launch(record, stagingDirectory, apiKey),
+      catch: (cause) => cause instanceof LaunchNotStarted ? cause : new LaunchUnconfirmed({ cause })
+    }),
+  observe: (record) => Effect.map(asked(() => executor.observe(record)), caseOf),
+  downloadOutputs: ({ record, destination }) => asked(() => executor.download(record, destination)),
+  cancel: (record) => Effect.map(asked(() => executor.cancel(record)), (known) => known === false ? "runtime-unknown" : "stop-requested"),
+  recoverRecords: ({ config, id }) => asked(() => executor.recover(config, id))
+})
+
+export const executorRegistryOf = (source: ExecutorSource = loadExecutor): Layer.Layer<ExecutorRegistry> =>
+  ExecutorRegistry.loadedOnceBy((name) =>
+    Effect.map(
+      Effect.tryPromise({
+        try: () => source(name),
+        catch: (cause) => cause instanceof UnknownExecutor ? cause : new ExecutorFailure({ cause })
+      }),
+      effectExecutor
+    )
+  )
+
+const answerOf = (seen: ObservationCase): Observation => {
+  switch (seen._tag) {
+    case "Completed":
+      return { code: null, runtime_id: seen.runtimeId, complete: seen.record }
+    case "Alive":
+      return { code: null, runtime_id: seen.runtimeId, complete: null }
+    case "Exited":
+      return { code: seen.code, runtime_id: seen.runtimeId, complete: null }
+    case "Unknown":
+      return { code: undefined, complete: null }
+  }
+}
+
+export const promiseExecutor = (executor: EffectExecutor): Executor => ({
+  prepare: (record) => rejectAsBefore(toPromise(executor.prepare(record))),
+  launch: (record, staging, key) => rejectAsBefore(toPromise(executor.launch({ record, stagingDirectory: staging, apiKey: key }))),
+  observe: (record) => rejectAsBefore(toPromise(Effect.map(executor.observe(record), answerOf))),
+  download: (record, destination) => rejectAsBefore(toPromise(executor.downloadOutputs({ record, destination }))),
+  cancel: (record) => rejectAsBefore(toPromise(Effect.map(executor.cancel(record), (answer) => answer === "stop-requested"))),
+  recover: (config, id) => rejectAsBefore(toPromise(executor.recoverRecords({ config, id })))
+})
+
+export const executorsThroughRegistry = (source: ExecutorSource): ExecutorSource => {
+  const runtime = ManagedRuntime.make(executorRegistryOf(source))
+  return (name) =>
+    rejectAsBefore(runtime.runPromise(Effect.map(Effect.flatMap(ExecutorRegistry, (registry) => registry.get(name)), promiseExecutor)))
+}
+
+export const stageRuntime = (staging: string, root: string): Promise<void> =>
+  rejectAsBefore(toPromise(Effect.provide(stageRuntimeInEffect({ stagingDirectory: staging, packageRoot: root }), BunFileSystem.layer)))
+
+export const startingJob = (staging: string, timeout_seconds: number): Promise<WorkerJob> =>
+  rejectAsBefore(
+    toPromise(Effect.provide(jobWithDeadlineFromNow({ stagingDirectory: staging, timeoutSeconds: timeout_seconds }), BunFileSystem.layer))
+  )
+
+export function storedRecord(text: string): RunRecord {
+  const parsed = storedRunRecord(text)
+  if (Result.isSuccess(parsed)) return parsed.success
+  throw parsed.failure instanceof StoredRecordNotJson ? parsed.failure.cause : parsed.failure
+}

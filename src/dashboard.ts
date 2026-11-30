@@ -1,7 +1,6 @@
 import { join, resolve } from "node:path";
 import { WATCH_ATTEMPTS, createEngine, failure, settled, type Publisher } from "./engine";
-import type { ExecutorSource } from "./executor";
-import { listProfiles, loadConfig, validateRunId } from "./legacy";
+import { listProfiles, loadConfig, validateRunId, type ExecutorSource } from "./legacy";
 import type { LaunchOptions, RunRecord } from "./types";
 
 const webRoot = resolve(import.meta.dir, "../web");

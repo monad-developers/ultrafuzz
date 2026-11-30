@@ -4,8 +4,8 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { resolveHome } from "./home";
 import type { Publisher, WatchEvent, WatchOptions, WatchRow } from "./engine";
-import { unansweredRequests, type ExecutorSource } from "./executor";
-import { initWorkspace, listProfiles, loadConfig, validateRunId } from "./legacy";
+import { unansweredRequests } from "./executor";
+import { initWorkspace, listProfiles, loadConfig, validateRunId, type ExecutorSource } from "./legacy";
 import { EXECUTORS, HARNESSES, VERSION, type ExecutorName, type Harness, type LaunchOptions, type RunRecord } from "./types";
 
 const help = `ultrafuzz ${VERSION} — prompt-driven audits on Docker or Modal

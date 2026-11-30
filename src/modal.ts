@@ -5,7 +5,8 @@ import { chmod, mkdir, readFile, readdir, readlink, rm, stat } from "node:fs/pro
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError, type App, type AppFromNameParams, type Image, type Sandbox, type SandboxFromNameParams, type Volume, type VolumeDeleteParams, type VolumeFromNameParams } from "modal";
 import { c as createTar, t as listTar, x as extractTar, type ReadEntry } from "tar";
-import { LaunchNotStarted, RUN_ROOT, WORKER_COMMAND, stageRuntime, startingJob, storedRecord, unansweredRequest, type Executor, type Observation } from "./executor";
+import { LaunchNotStarted, RUN_STORE_MOUNT as RUN_ROOT, WORKER_COMMAND, unansweredRequest } from "./executor";
+import { stageRuntime, startingJob, storedRecord, type Executor, type Observation } from "./legacy";
 import type { Config } from "./config";
 import type { ExecutorRecord, RunRecord } from "./types";
 
@@ -312,7 +313,7 @@ export class ModalExecutor implements Executor {
       image = await this.image(config, app);
       await stageRuntime(staging, this.root);
       await checkStaging(staging);
-    } catch (error) { throw new LaunchNotStarted(error); } // Nothing was created for the run.
+    } catch (error) { throw new LaunchNotStarted({ cause: error }); } // Nothing was created for the run.
     let requested = false;
     try {
       const store = await client.volumes.fromName(config.volume_name, { environment: config.environment, createIfMissing: true, version: 2 } as VolumeFromNameParams);
@@ -339,7 +340,7 @@ export class ModalExecutor implements Executor {
     } catch (error) {
       // After a transient error Modal can have accepted the worker sandbox, and a lookup by name can be too early to show it. The store is then kept.
       // In every other case no worker sandbox was accepted. When the store is gone too, nothing of the run is left, and the core can end the run.
-      if (!(requested && transient(error)) && await this.discard(config, record.id)) throw new LaunchNotStarted(error);
+      if (!(requested && transient(error)) && await this.discard(config, record.id)) throw new LaunchNotStarted({ cause: error });
       throw error;
     }
   }

@@ -24,6 +24,7 @@
     "scripts",
     "src/config.ts",
     "src/console.ts",
+    "src/executor.ts",
     "src/files.ts",
     "src/home.ts",
     "src/legacy.ts",
@@ -35,6 +36,7 @@
     "src/types.ts",
     "tests/console.test.ts",
     "tests/effect-diagnostics.test.ts",
+    "tests/executor-contract.test.ts",
     "tests/files.test.ts",
     "tests/fixtures/executor",
     "tests/fixtures/registry",
@@ -52,7 +54,6 @@
     "tests/workspace.test.ts"
   ],
   "effectDiagnosticsBaseline": [
-    { "file": "src/executor.ts", "rule": "extendsNativeError" },
     { "file": "src/publish.ts", "rule": "extendsNativeError" }
   ],
   "dependencies": {

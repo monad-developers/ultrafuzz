@@ -6,7 +6,8 @@ import { Header, c as createTar, t as listTar, x as extractTar, type HeaderData 
 import { initWorkspace } from "./support/workspace";
 import { IMAGE_LABEL, READER_LABEL, RUN_LABEL, SCHEMA_LABEL, DockerExecutor, commandRunner, createArguments, unpack, type DockerOptions, type DockerResult, type DockerRunner } from "../src/docker";
 import { createEngine, settled } from "../src/engine";
-import { LaunchNotStarted, WORKER_COMMAND, loadExecutor } from "../src/executor";
+import { LaunchNotStarted, WORKER_COMMAND } from "../src/executor";
+import { loadExecutor } from "../src/legacy";
 import { readRun } from "./support/workspace";
 import type { Config } from "../src/config";
 import type { RunRecord, WorkerJob } from "../src/types";

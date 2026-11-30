@@ -4,7 +4,7 @@ import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { initWorkspace } from "./support/workspace";
 import { serveDashboard } from "../src/dashboard";
-import type { Executor } from "../src/executor";
+import type { Executor } from "../src/legacy";
 import { readRun, writeRun } from "./support/workspace";
 import type { RunRecord } from "../src/types";
 

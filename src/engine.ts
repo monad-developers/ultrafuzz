@@ -1,11 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { listRuns, loadConfig, loadProfile, readRun, renderPrompt, stageProfile, updateRun, withRunOperation, withRunOperationOnNewRun, writeRun } from "./legacy";
+import { executorsThroughRegistry, listRuns, loadConfig, loadExecutor, loadProfile, readRun, renderPrompt, stageProfile, updateRun, withRunOperation, withRunOperationOnNewRun, writeRun, type Executor, type ExecutorSource, type Observation } from "./legacy";
 import { prepareSource, prepareDependency, stageInputs } from "./source";
 import { environmentSecrets as knownSecrets, prepareArtifacts, redactText } from "./artifacts";
 import { ResultsMerged, publishRun } from "./publish";
-import { LaunchNotStarted, RUN_ROOT, executorRecord, loadExecutor, type Executor, type ExecutorSource, type Observation } from "./executor";
+import { LaunchNotStarted, RUN_STORE_MOUNT as RUN_ROOT, configuredExecutor, executorRecord } from "./executor";
 import { EXECUTORS, HARNESSES, VERSION, type ExecutorName, type LaunchOptions, type RunRecord, type WorkerJob } from "./types";
 
 const now = () => new Date().toISOString();
@@ -80,12 +80,8 @@ export async function createEngine(home: string, executors: ExecutorSource = loa
     if (!idPattern.test(id)) throw new Error("Invalid run id");
     return join(home, "runs", id);
   };
-  const loaded = new Map<ExecutorName, Promise<Executor>>();
   /** Each run keeps the executor it was launched on, whatever the current default is. */
-  const executor = (name: ExecutorName): Promise<Executor> => {
-    if (!loaded.has(name)) loaded.set(name, executors(name));
-    return loaded.get(name)!;
-  };
+  const executor: (name: ExecutorName) => Promise<Executor> = executorsThroughRegistry(executors);
   /** The runs for which this process wrote the warning of an executor that does not know them. One line for each row of such answers. */
   const warned = new Set<string>();
 
@@ -448,8 +444,9 @@ export async function createEngine(home: string, executors: ExecutorSource = loa
       if (profile.requires_properties && !options.properties && !options.inputs?.some(input => input.name === "properties")) throw new Error(`${profile.name} requires --properties <file | run-id>.`);
       const executorName = options.executor ?? config.defaults.executor;
       if (!EXECUTORS.includes(executorName)) throw new Error(`--executor must be one of ${EXECUTORS.join(", ")}.`);
-      const settings = config[executorName];
-      if (!settings) throw new Error(`Executor ${executorName} is not configured. Add a [${executorName}] table to ultrafuzz.toml.`);
+      const configured = configuredExecutor(config, executorName);
+      if (!configured) throw new Error(`Executor ${executorName} is not configured. Add a [${executorName}] table to ultrafuzz.toml.`);
+      const settings = configured.settings;
       if (options.publish !== undefined && typeof options.publish !== "boolean") throw new Error("publish must be true or false.");
       if (options.publish && !repository.results_repository) throw new Error(`--publish needs a results repository. Set results_repository under [repositories.${options.repository}] in ultrafuzz.toml, or launch without --publish to keep the report on this machine.`);
       const seconds = options.timeout_seconds ?? settings.timeout_seconds;
@@ -469,7 +466,7 @@ export async function createEngine(home: string, executors: ExecutorSource = loa
         created_at: now(), started_at: null, finished_at: null, last_observed_at: null,
         session_id: null, continuation: null, inputs: [], omitted: [],
         usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
-        executor: executorRecord(config, executorName, id, seconds),
+        executor: executorRecord({ executor: configured, id, requestedTimeoutSeconds: seconds }),
         collection: { state: "pending", path: null, report: null },
         // The destination is recorded even when publication is off, so the record shows what was configured.
         publication: { state: options.publish ? "pending" : "disabled", repository: repository.results_repository ?? null, branch: `ultrafuzz/${id}`, path: `attempts/${options.label}/runs/${id}`, pr_url: null },

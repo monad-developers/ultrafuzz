@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initWorkspace } from "./support/workspace";
 import { LOST_AFTER, WATCH_ATTEMPTS, createEngine, settled, type WatchOptions } from "../src/engine";
-import { LaunchNotStarted, type Executor, type Observation } from "../src/executor";
+import { LaunchNotStarted } from "../src/executor";
+import type { Executor, Observation } from "../src/legacy";
 import { dockerInstructions } from "../src/modal";
 import { ResultsMerged } from "../src/publish";
 import { readRun, writeRun } from "./support/workspace";
@@ -1040,7 +1041,7 @@ async function stderrLines(action: () => Promise<unknown>): Promise<string[]> {
 test("a launch that left nothing on the executor ends at once, and later commands and watches leave it alone", async () => {
   const { home, cloud, engine, attempts } = await fixture();
   // The executor removed what it created, as Docker does after a failed `docker start`. It says so with its error.
-  cloud.onLaunch = async () => { throw new LaunchNotStarted(new Error("docker start failed (exit 125): no such runtime")); };
+  cloud.onLaunch = async () => { throw new LaunchNotStarted({ cause: new Error("docker start failed (exit 125): no such runtime") }); };
   const error = await engine.launch({ repository: "example", label: "refused", publish: true }).then(() => new Error("the launch did not fail"), failure => failure as Error);
   expect(error.message).toContain("docker start failed (exit 125): no such runtime");
   expect(error.message).not.toContain("reconcile");
@@ -1057,7 +1058,7 @@ test("a launch that left nothing on the executor ends at once, and later command
   setSystemTime();
 
   // A cancellation during such a launch still ends the run as cancelled.
-  cloud.onLaunch = async record => { await engine.cancel(record.id); throw new LaunchNotStarted(new Error("upload failed")); };
+  cloud.onLaunch = async record => { await engine.cancel(record.id); throw new LaunchNotStarted({ cause: new Error("upload failed") }); };
   const stopped = await engine.launch({ repository: "example", label: "stopped" }).then(() => new Error("the launch did not fail"), failure => failure as Error);
   expect(await engine.status(stopped.message.match(/Run (\S+):/)![1]!)).toMatchObject({ state: "finished", end: "cancelled", error: "upload failed", collection: { state: "collected", path: null } });
 
@@ -1089,7 +1090,7 @@ test("the result of a launch drops each mark of a lost verdict that a poll made 
   expect(await readRun(home, accepted.id)).toEqual(accepted);
 
   // The launch failed, and the executor is sure that nothing of the run is left.
-  cloud.onLaunch = async record => { await poll(record); throw new LaunchNotStarted(new Error("upload failed")); };
+  cloud.onLaunch = async record => { await poll(record); throw new LaunchNotStarted({ cause: new Error("upload failed") }); };
   const failure = await engine.launch({ repository: "example", label: "refused" }).then(() => new Error("the launch did not fail"), error => error as Error);
   const id = failure.message.match(/Run (\S+):/)![1]!;
   const failed = await readRun(home, id);
@@ -1122,7 +1123,7 @@ test("a status call that is in flight when a launch writes its result does not w
   // The launch failed for certain during the poll. The poll does not put the run back to "launching", and the cause stays.
   const again = Promise.withResolvers<void>();
   cloud.observe = async () => { again.resolve(); await new Promise<void>(resolve => { release = resolve; }); cloud.observe = observe; return { code: undefined, complete: null }; };
-  cloud.onLaunch = async record => { poll = engine.status(record.id); await again.promise; throw new LaunchNotStarted(new Error("upload failed: quota")); };
+  cloud.onLaunch = async record => { poll = engine.status(record.id); await again.promise; throw new LaunchNotStarted({ cause: new Error("upload failed: quota") }); };
   const failure = await engine.launch({ repository: "example", label: "failed" }).then(() => new Error("the launch did not fail"), error => error as Error);
   release();
   const failed = failure.message.match(/Run (\S+):/)![1]!;

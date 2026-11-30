@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { endHeldProcess, main } from "../src/cli";
 import { initWorkspace } from "./support/workspace";
 import type { Publisher } from "../src/engine";
-import { unansweredRequest, unansweredRequests, type ExecutorSource } from "../src/executor";
+import { unansweredRequest, unansweredRequests } from "../src/executor";
+import type { ExecutorSource } from "../src/legacy";
 import { writeRun } from "./support/workspace";
 import type { RunRecord } from "../src/types";
 
