@@ -10,7 +10,7 @@ import { RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import * as it from "./support/effect"
-import { engineWith, type FakeExecutor } from "./support/engine"
+import { engineWith, type FakeExecutor, registryOf } from "./support/engine"
 import { temporaryDirectory, workspaceAt } from "./support/workspace"
 
 const KEY = "ULTRAFUZZ_ENGINE_SERVICE_TEST_KEY"
@@ -112,7 +112,7 @@ live("an interruption does not cut a collection in flight: the package and its r
       const stored = yield* registry.read(run.id)
       expect(stored).toMatchObject({ state: "finished", status: "succeeded", collection: { state: "collected", path: join(home, "runs", run.id, "artifacts") } })
       expect(yield* (yield* FileSystem.FileSystem).readFileString(join(home, "runs", run.id, "artifacts/raw/report.md"))).toBe("# Report\n")
-    }).pipe(Effect.provide(engineWith(home, async () => executor)), Effect.provideService(HostEnvironment, environment))
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
   }))
 
 live("an interruption while the executor is asked to launch leaves the run for status, and one after it accepted waits for the last writes", () =>
@@ -162,7 +162,7 @@ live("an interruption while the executor is asked to launch leaves the run for s
       expect(yield* registry.read(id)).toMatchObject({ state: "running", end: "cancelled", executor: { runtime_id: "runtime-2" } })
       forwarded.release()
       yield* Fiber.join(interruption)
-    }).pipe(Effect.provide(engineWith(home, async () => executor)), Effect.provideService(HostEnvironment, environment))
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
   }))
 
 live("an engine reads the configuration when it is built, and the API key from the environment at each launch", () =>
@@ -182,7 +182,7 @@ live("an engine reads the configuration when it is built, and the API key from t
           throw new Error("no platform in this test")
         }
       })
-    const engines = engineWith(home, executors)
+    const engines = engineWith({ home, executors: registryOf(executors) })
     const builtBeforeTheEdit = yield* Layer.build(engines)
     yield* fs.writeFileString(join(home, "ultrafuzz.toml"), config(source, DOCKER + MODAL))
     const refused = yield* Effect.flip(Effect.provide(Effect.flatMap(Engine, (engine) => engine.recover({ executor: "modal" })), builtBeforeTheEdit))
@@ -209,17 +209,17 @@ const NONE = { firstFailedPollAt: null, firstNonLockFailureAt: null, rowOfFailur
 const NOON = Date.parse("2026-11-03T12:00:00Z")
 
 test("a wait reports a row of failed polls once, a busy lock every ten minutes, and gives up by the limit of each kind", () => {
-  const first = afterFailedPoll(NONE, { lockBusy: false, at: NOON }, limits)
+  const first = afterFailedPoll({ before: NONE, poll: { lockBusy: false, at: NOON }, limits })
   expect(first).toEqual({ verdict: "report-row-of-failures", failures: { firstFailedPollAt: NOON, firstNonLockFailureAt: NOON, rowOfFailuresReported: true, busyLineAt: 0 } })
-  expect(afterFailedPoll(first.failures, { lockBusy: false, at: NOON + 10 * MINUTE - 1 }, limits).verdict).toBe("stay-silent")
-  expect(afterFailedPoll(first.failures, { lockBusy: false, at: NOON + 10 * MINUTE }, limits).verdict).toBe("give-up")
-  const busy = afterFailedPoll(first.failures, { lockBusy: true, at: NOON + 9 * MINUTE }, limits)
+  expect(afterFailedPoll({ before: first.failures, poll: { lockBusy: false, at: NOON + 10 * MINUTE - 1 }, limits }).verdict).toBe("stay-silent")
+  expect(afterFailedPoll({ before: first.failures, poll: { lockBusy: false, at: NOON + 10 * MINUTE }, limits }).verdict).toBe("give-up")
+  const busy = afterFailedPoll({ before: first.failures, poll: { lockBusy: true, at: NOON + 9 * MINUTE }, limits })
   expect(busy).toEqual({ verdict: "report-busy-lock", failures: { firstFailedPollAt: NOON, firstNonLockFailureAt: null, rowOfFailuresReported: false, busyLineAt: NOON + 9 * MINUTE } })
-  expect(afterFailedPoll(busy.failures, { lockBusy: true, at: NOON + 19 * MINUTE - 1 }, limits).verdict).toBe("stay-silent")
-  expect(afterFailedPoll(busy.failures, { lockBusy: true, at: NOON + 19 * MINUTE }, limits).verdict).toBe("report-busy-lock")
-  expect(afterFailedPoll(busy.failures, { lockBusy: false, at: NOON + 19 * MINUTE }, limits).verdict).toBe("report-row-of-failures")
-  expect(afterFailedPoll(busy.failures, { lockBusy: true, at: NOON + 120 * MINUTE - 1 }, limits).verdict).toBe("report-busy-lock")
-  expect(afterFailedPoll(busy.failures, { lockBusy: true, at: NOON + 120 * MINUTE }, limits).verdict).toBe("give-up")
+  expect(afterFailedPoll({ before: busy.failures, poll: { lockBusy: true, at: NOON + 19 * MINUTE - 1 }, limits }).verdict).toBe("stay-silent")
+  expect(afterFailedPoll({ before: busy.failures, poll: { lockBusy: true, at: NOON + 19 * MINUTE }, limits }).verdict).toBe("report-busy-lock")
+  expect(afterFailedPoll({ before: busy.failures, poll: { lockBusy: false, at: NOON + 19 * MINUTE }, limits }).verdict).toBe("report-row-of-failures")
+  expect(afterFailedPoll({ before: busy.failures, poll: { lockBusy: true, at: NOON + 120 * MINUTE - 1 }, limits }).verdict).toBe("report-busy-lock")
+  expect(afterFailedPoll({ before: busy.failures, poll: { lockBusy: true, at: NOON + 120 * MINUTE }, limits }).verdict).toBe("give-up")
 })
 
 const ID = "20261103-120000-aabbccdd"
@@ -313,7 +313,7 @@ live("a stop request ends the hour-long pause of a watch, and the watch returns 
       expect(yield* stillRunningAfterAMoment(watching)).toBe(true)
       yield* Deferred.succeed(stop, "SIGTERM")
       return { run, rows: yield* Fiber.join(watching) }
-    }).pipe(Effect.provide(engineWith(home, async () => executor)), Effect.provideService(HostEnvironment, environment))
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
     const { value, err } = yield* processOutput(watched)
     expect(value.rows).toMatchObject([{ _tag: "Watched", id: value.run.id, gaveUp: false, run: { state: "running" } }])
     expect([observed.times, err]).toEqual([1, "Runs watched: 1. Not settled: 1. A cycle starts every 3600 seconds.\n"])

@@ -148,11 +148,12 @@ const NO_FAILED_POLL: FailedPolls = { firstFailedPollAt: null, firstNonLockFailu
 
 type AfterFailedPoll = "give-up" | "report-busy-lock" | "report-row-of-failures" | "stay-silent"
 
-export const afterFailedPoll = (
-  before: FailedPolls,
-  poll: { readonly lockBusy: boolean; readonly at: number },
-  limits: { readonly failurePatienceMs: number; readonly busyLockPatienceMs: number }
-): { readonly failures: FailedPolls; readonly verdict: AfterFailedPoll } => {
+export const afterFailedPoll = (seen: {
+  readonly before: FailedPolls
+  readonly poll: { readonly lockBusy: boolean; readonly at: number }
+  readonly limits: { readonly failurePatienceMs: number; readonly busyLockPatienceMs: number }
+}): { readonly failures: FailedPolls; readonly verdict: AfterFailedPoll } => {
+  const { before, poll, limits } = seen
   const failures: FailedPolls = {
     firstFailedPollAt: before.firstFailedPollAt ?? poll.at,
     firstNonLockFailureAt: poll.lockBusy ? null : before.firstNonLockFailureAt ?? poll.at,
@@ -519,7 +520,7 @@ export class Engine extends Context.Service<Engine, {
             polls.failed = NO_FAILED_POLL
           } else {
             const lockBusy = poll.failure._tag === "RunBusy"
-            const { failures, verdict } = afterFailedPoll(polls.failed, { lockBusy, at: yield* Clock.currentTimeMillis }, limits)
+            const { failures, verdict } = afterFailedPoll({ before: polls.failed, poll: { lockBusy, at: yield* Clock.currentTimeMillis }, limits })
             polls.failed = failures
             const sentence = statusFailureSentence(id, poll.failure)
             if (verdict === "give-up") return yield* new WaitGaveUp({ message: sentence })
@@ -558,8 +559,9 @@ export class Engine extends Context.Service<Engine, {
         const reportedAsDamaged = new Set<string>()
         const cycle = { first: true, listFailureReported: false, progressLineAt: 0 }
 
-        const watchUnlessWatched = (id: string, run: RunRecord | null, started: boolean): void => {
-          if (!rows.has(id)) rows.set(id, { id, run, failingSince: null, attempts: { ...NO_ATTEMPT, started } })
+        const watchUnlessWatched = (found: { readonly id: string; readonly run: RunRecord | null; readonly startedBeforeTheWatch: boolean }): void => {
+          const { id, run } = found
+          if (!rows.has(id)) rows.set(id, { id, run, failingSince: null, attempts: { ...NO_ATTEMPT, started: found.startedBeforeTheWatch } })
         }
 
         const usableRecord = Effect.fn("Engine.usableRecord")(function*(id: string, sentenceWhenAbsent?: string) {
@@ -604,7 +606,7 @@ export class Engine extends Context.Service<Engine, {
         const pickUpNewRuns = Effect.gen(function*() {
           const listed = yield* Effect.result(selectedRunsOldestFirst)
           if (Result.isSuccess(listed)) {
-            for (const run of listed.success) watchUnlessWatched(run.id, run, cycle.first && run.state === "running")
+            for (const run of listed.success) watchUnlessWatched({ id: run.id, run, startedBeforeTheWatch: cycle.first && run.state === "running" })
             cycle.listFailureReported = false
             return
           }
@@ -642,7 +644,7 @@ export class Engine extends Context.Service<Engine, {
           for (const id of selection.ids) {
             if (!isRunId(id)) return yield* new RunIdRefused()
             const run = yield* usableRecord(id, "this workspace has no such run")
-            watchUnlessWatched(id, run, run?.state === "running")
+            watchUnlessWatched({ id, run, startedBeforeTheWatch: run?.state === "running" })
           }
         }
         while (true) {

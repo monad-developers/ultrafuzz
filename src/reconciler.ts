@@ -146,8 +146,8 @@ const millisSince = (iso: string, now: DateTime.Utc): number => DateTime.toEpoch
 
 const withinUnknownGracePeriod = (unknownSince: string, now: DateTime.Utc): boolean => millisSince(unknownSince, now) < LOST_AFTER_UNKNOWN_MS
 
-const handedOverLongerAgoThan = (limit: number, record: RunRecord, now: DateTime.Utc): boolean =>
-  millisSince(record.started_at ?? record.created_at, now) > limit
+const handedOverLongerAgoThan = (asked: { readonly limitMs: number; readonly record: RunRecord; readonly now: DateTime.Utc }): boolean =>
+  millisSince(asked.record.started_at ?? asked.record.created_at, asked.now) > asked.limitMs
 
 const minutesLeftBeforeLost = (unknownSince: string, now: DateTime.Utc): number =>
   Math.max(1, Math.ceil((LOST_AFTER_UNKNOWN_MS - millisSince(unknownSince, now)) / MILLIS_PER_MINUTE))
@@ -178,7 +178,7 @@ const reconcileUnknown = (state: { readonly record: RunRecord; readonly now: Dat
     }
     return reconcileLost(record, nowIso)
   }
-  if (handedOverLongerAgoThan(LOST_AFTER_UNKNOWN_MS, state.record, now)) return reconcileLost(state.record, nowIso)
+  if (handedOverLongerAgoThan({ limitMs: LOST_AFTER_UNKNOWN_MS, record: state.record, now })) return reconcileLost(state.record, nowIso)
   return { record: state.record, notices: [], unknownWarning: "unchanged" }
 }
 

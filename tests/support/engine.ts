@@ -8,7 +8,7 @@ import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, Lau
 import { WorkspaceHome } from "../../src/home"
 import { collaboratorsOfPromiseCode, promiseEngine, type Publisher, publisherOf, watchAsBefore, type WatchOptions, type WatchRow } from "../../src/legacy"
 import { ProfileCatalog } from "../../src/profiles"
-import { RunReconciler, type StatusFailure } from "../../src/reconciler"
+import { Publisher as PublisherService, RunReconciler, type StatusFailure } from "../../src/reconciler"
 import { RunBusy, RunNotFound, RunRecordDamaged, RunRegistry } from "../../src/store"
 import type { ExecutorName, RunRecord } from "../../src/types"
 import type { Asynchronous } from "./adapters"
@@ -48,15 +48,23 @@ export const registryOf = (executors: FakeExecutors): Layer.Layer<ExecutorRegist
     Effect.map(Effect.tryPromise({ try: () => executors(name), catch: (cause) => new ExecutorFailure({ cause }) }), executorOf)
   )
 
-const collaboratorsOfTests = (registry: Layer.Layer<ExecutorRegistry>, publisher?: Publisher) =>
-  Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer, registry, publisherOf(publisher), collaboratorsOfPromiseCode)
+interface Platforms {
+  readonly executors: Layer.Layer<ExecutorRegistry>
+  readonly publisher: Layer.Layer<PublisherService>
+}
+
+const collaboratorsOfTests = (platforms: Platforms) =>
+  Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer, platforms.executors, platforms.publisher, collaboratorsOfPromiseCode)
 
 const placeOfTests = (home: string) => Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home), ProcessConsole)
 
-export const engineWith = (home: string, executors: FakeExecutors, publisher?: Publisher) =>
+export const engineWith = (fakes: { readonly home: string; readonly executors: Layer.Layer<ExecutorRegistry>; readonly publisher?: Layer.Layer<PublisherService> }) =>
   Layer.provideMerge(
-    Layer.provideMerge(Engine.layerOverReconciler, Layer.provideMerge(RunReconciler.layer, collaboratorsOfTests(registryOf(executors), publisher))),
-    placeOfTests(home)
+    Layer.provideMerge(
+      Engine.layerOverReconciler,
+      Layer.provideMerge(RunReconciler.layer, collaboratorsOfTests({ executors: fakes.executors, publisher: fakes.publisher ?? publisherOf() }))
+    ),
+    placeOfTests(fakes.home)
   )
 
 export async function createEngine(home: string, executors: FakeExecutors, publisher?: Publisher) {
@@ -88,8 +96,7 @@ export async function createEngine(home: string, executors: FakeExecutors, publi
     RunReconciler.layer
   )
 
-  const registryOfFakes = registryOf(executors)
-  const collaborators = collaboratorsOfTests(registryOfFakes, publisher)
+  const collaborators = collaboratorsOfTests({ executors: registryOf(executors), publisher: publisherOf(publisher) })
   const engineOverSeam = Layer.provide(Engine.layerOverReconciler, Layer.provideMerge(reconcilerWithReplaceableStatus, collaborators))
   const runtime = ManagedRuntime.make(Layer.provideMerge(engineOverSeam, placeOfTests(home)))
   onTestFinished(() => runtime.dispose())
