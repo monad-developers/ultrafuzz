@@ -221,6 +221,8 @@ const reconcileKnown = (state: {
         notices: [],
         unknownWarning: "forgotten"
       }
+    default:
+      return observation satisfies never
   }
 }
 

@@ -246,6 +246,8 @@ const eventAsBefore = (event: WatchEventCase): WatchEvent => {
       return { type: "gave_up", run: event.run, attempt: event.attempt, attempts: event.attempts }
     case "GaveUpAfterFailedStatusChecks":
       return { type: "gave_up", run: event.run, error: event.error }
+    default:
+      return event satisfies never
   }
 }
 

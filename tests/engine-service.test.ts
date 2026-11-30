@@ -70,16 +70,14 @@ const outputsOfAWorker = async (destination: string): Promise<Array<{ path: stri
   return []
 }
 
-const untilTrue = (reached: () => boolean) =>
-  Effect.gen(function*() {
-    while (!reached()) yield* Effect.sleep(1)
-  })
+const untilTrue = Effect.fn("untilTrue")(function*(reached: () => boolean) {
+  while (!reached()) yield* Effect.sleep(1)
+})
 
-const stillRunningAfterAMoment = <A, E>(fiber: Fiber.Fiber<A, E>) =>
-  Effect.gen(function*() {
-    yield* Effect.sleep(50)
-    return fiber.pollUnsafe() === undefined
-  })
+const stillRunningAfterAMoment = Effect.fn("stillRunningAfterAMoment")(function*<A, E>(fiber: Fiber.Fiber<A, E>) {
+  yield* Effect.sleep(50)
+  return fiber.pollUnsafe() === undefined
+})
 
 const live = it.liveLayer(BunFileSystem.layer)
 

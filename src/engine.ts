@@ -530,15 +530,14 @@ export class Engine extends Context.Service<Engine, {
         }
       })
 
-      const longStatusCallNotice = (id: string, since: number) =>
-        Effect.forever(Effect.gen(function*() {
-          yield* Effect.sleep(LONG_STATUS_CALL_NOTICE_EVERY_MS)
-          const minutes = Math.round(((yield* Clock.currentTimeMillis) - since) / MILLIS_PER_MINUTE)
-          yield* Console.error(`Run ${id}: the status call has taken ${minutes} minutes.`)
-        }))
+      const longStatusCallNotice = Effect.fn("Engine.longStatusCallNotice")(function*(id: string, since: number) {
+        yield* Effect.sleep(LONG_STATUS_CALL_NOTICE_EVERY_MS)
+        const minutes = Math.round(((yield* Clock.currentTimeMillis) - since) / MILLIS_PER_MINUTE)
+        yield* Console.error(`Run ${id}: the status call has taken ${minutes} minutes.`)
+      })
 
       const statusWithLongCallNotice = Effect.fn("Engine.statusWithLongCallNotice")(function*(id: string) {
-        const notice = yield* Effect.forkChild(longStatusCallNotice(id, yield* Clock.currentTimeMillis))
+        const notice = yield* Effect.forkChild(Effect.forever(longStatusCallNotice(id, yield* Clock.currentTimeMillis)))
         return yield* Effect.ensuring(reconciler.status(id), Fiber.interrupt(notice))
       })
 
