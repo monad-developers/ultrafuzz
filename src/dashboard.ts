@@ -2,8 +2,7 @@ import { join, resolve } from "node:path";
 import { WATCH_ATTEMPTS, createEngine, failure, settled, type Publisher } from "./engine";
 import { loadConfig } from "./config";
 import type { ExecutorSource } from "./executor";
-import { listProfiles } from "./profiles";
-import { validateRunId } from "./legacy";
+import { listProfiles, validateRunId } from "./legacy";
 import type { LaunchOptions, RunRecord } from "./types";
 
 const webRoot = resolve(import.meta.dir, "../web");
@@ -98,7 +97,7 @@ export async function serveDashboard(home: string, port = 3000, executors?: Exec
       try {
         if (url.pathname === "/api/bootstrap" && request.method === "GET") {
           const config = await loadConfig(home);
-          return json({ defaults: config.defaults, repositories: config.repositories, profiles: await listProfiles() });
+          return json({ defaults: config.defaults, repositories: config.repositories, profiles: await listProfiles(home) });
         }
         if (url.pathname === "/api/runs" && request.method === "GET") {
           // A refresh collects and publishes, and that can take minutes. The page must not wait for it: after a short

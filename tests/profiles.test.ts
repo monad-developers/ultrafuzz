@@ -2,14 +2,15 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bundledProfilesDirectory, listProfiles, loadProfile, renderPrompt, stageProfile, type PromptContext } from "../src/profiles";
+import type { PromptContext } from "../src/profiles";
 import { HARNESSES } from "../src/types";
+import { bundledProfiles as bundledProfilesDirectory, catalogPromises } from "./support/workspace";
 
 const directories: string[] = [];
-const previousRoot = process.env.ULTRAFUZZ_PROFILE_DIR;
+let catalogRoot = bundledProfilesDirectory;
+const { listProfiles, loadProfile, renderPrompt, stageProfile } = catalogPromises(() => catalogRoot);
 afterEach(async () => {
-  if (previousRoot === undefined) delete process.env.ULTRAFUZZ_PROFILE_DIR;
-  else process.env.ULTRAFUZZ_PROFILE_DIR = previousRoot;
+  catalogRoot = bundledProfilesDirectory;
   await Promise.all(directories.splice(0).map(directory => rm(directory, { recursive: true, force: true })));
 });
 
@@ -21,7 +22,7 @@ async function fixture(options: { available?: boolean; requires_properties?: boo
   await mkdir(join(directory, "config"), { recursive: true });
   await writeFile(join(directory, "profile.json"), JSON.stringify({ name: "test/profile", description: "Test profile", harnesses: ["opencode"], available: true, ...options }));
   await writeFile(join(directory, "prompt.mdx"), "Review the source. {globalThis.__profileExecuted = true}");
-  process.env.ULTRAFUZZ_PROFILE_DIR = catalog;
+  catalogRoot = catalog;
   return { root, directory };
 }
 
@@ -29,7 +30,7 @@ const context: PromptContext = { repository: "https://github.com/example/project
 
 describe("profiles", () => {
   test("bundled catalog exposes available profiles, with Pareto v2 for OpenCode only", async () => {
-    process.env.ULTRAFUZZ_PROFILE_DIR = bundledProfilesDirectory;
+    catalogRoot = bundledProfilesDirectory;
     const profiles = await listProfiles();
     expect(profiles.map(profile => profile.name).sort()).toEqual(["v2/pareto", "v2/property-specification-collaborative", "v2/stateful-fuzzing"]);
     expect((await loadProfile("v2/pareto", "opencode")).harnesses).toEqual(["opencode"]);
@@ -41,7 +42,7 @@ describe("profiles", () => {
   });
 
   test("collaborative property specification stages every lens, the fan-in and a plain shared log for each listed harness", async () => {
-    process.env.ULTRAFUZZ_PROFILE_DIR = bundledProfilesDirectory;
+    catalogRoot = bundledProfilesDirectory;
     const name = "v2/property-specification-collaborative", skill = "property-specification-collaborative";
     // Lens prompt file -> catalog prefix; the lens ID is property-specification-<prefix>.
     const lenses: Record<string, string> = { "0kn0t-lens.md": "0kn0t", "aviggiano-lens.md": "aviggiano", "certora-thinking-lens.md": "certora", "josselin-feist-lens.md": "josselin-feist",

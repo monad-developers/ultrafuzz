@@ -4,8 +4,9 @@ import { ProcessConsole } from "./console"
 import { FileSystemFailure } from "./files"
 import { WorkspaceHome } from "./home"
 import { LockFailed } from "./lock"
+import { type Profile, ProfileCatalog, type PromptContext } from "./profiles"
 import { InvalidRunId, isRunId, RunBusy, RunNotFound, RunRegistry, type SynchronousRecordUpdate } from "./store"
-import type { RunRecord } from "./types"
+import type { Harness, RunRecord } from "./types"
 
 export class LegacyFailure extends Schema.TaggedError<LegacyFailure>()("LegacyFailure", { cause: Schema.Defect() }) {
   override get message() {
@@ -39,10 +40,13 @@ const rejectAsBefore = <A>(promise: Promise<A>): Promise<A> =>
     throw asBefore(failure)
   })
 
-const inRegistry = <A, E>(home: string, use: (registry: RunRegistry["Service"]) => Effect.Effect<A, E, Scope.Scope>): Promise<A> => {
-  const registry = Layer.provide(RunRegistry.layer, Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home)))
-  return rejectAsBefore(toPromise(Effect.provide(Effect.scoped(RunRegistry.use(use)), registry)))
-}
+const workspace = (home: string) => Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home))
+
+const inRegistry = <A, E>(home: string, use: (registry: RunRegistry["Service"]) => Effect.Effect<A, E, Scope.Scope>): Promise<A> =>
+  rejectAsBefore(toPromise(Effect.provide(Effect.scoped(RunRegistry.use(use)), Layer.provide(RunRegistry.layer, workspace(home)))))
+
+const inCatalog = <A, E>(home: string, use: (catalog: ProfileCatalog["Service"]) => Effect.Effect<A, E>): Promise<A> =>
+  rejectAsBefore(toPromise(Effect.provide(ProfileCatalog.use(use), Layer.provide(ProfileCatalog.layer, workspace(home)))))
 
 export function validateRunId(id: string): void {
   if (!isRunId(id)) throw new InvalidRunId({ id })
@@ -62,3 +66,13 @@ export const withRunOperation = <T>(home: string, id: string, operation: () => P
 
 export const withRunOperationOnNewRun = <T>(home: string, id: string, operation: () => Promise<T>): Promise<T> =>
   inRegistry(home, (registry) => Effect.andThen(registry.operationOnNewRun(id), fromPromise(operation)))
+
+export const listProfiles = (home: string): Promise<Array<Profile>> => inCatalog(home, (catalog) => catalog.list)
+
+export const loadProfile = (home: string, name: string, harness?: Harness): Promise<Profile> => inCatalog(home, (catalog) => catalog.load(name, harness))
+
+export const stageProfile = (home: string, profile: Profile, destination: string): Promise<string> =>
+  inCatalog(home, (catalog) => catalog.stage(profile, destination))
+
+export const renderPrompt = (home: string, profile: Profile, context: PromptContext): Promise<string> =>
+  inCatalog(home, (catalog) => catalog.renderPrompt(profile, context))

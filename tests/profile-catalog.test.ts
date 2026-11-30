@@ -2,7 +2,9 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { createHash } from "node:crypto"
 import { join } from "node:path"
-import { Effect, FileSystem } from "effect"
+import { Effect, FileSystem, Layer } from "effect"
+import { WorkspaceHome } from "../src/home"
+import { ProfileCatalog, ProfileError } from "../src/profiles"
 import * as it from "./support/effect"
 import { bundledProfiles, catalogAt, temporaryDirectory } from "./support/workspace"
 
@@ -183,4 +185,42 @@ live("a staged file is readable and not executable, whatever the mode of the pro
     yield* catalog.stage(yield* catalog.load("test/profile"), staged)
     const modes = yield* Effect.forEach(["scripts/run.sh", "prompt.mdx", "scripts"], (path) => Effect.map(fs.stat(join(staged, path)), (info) => (info.mode & 0o777).toString(8)), { concurrency: 1 })
     expect(modes).toEqual(["644", "644", "755"])
+  }))
+
+live("a manifest that is not a JSON object is refused with the path of the manifest", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { directory, catalog } = yield* catalogWith({})
+    for (const text of ["null", "[]", '"test/profile"', "5"]) {
+      yield* fs.writeFileString(join(directory, "profile.json"), text)
+      const refusal = yield* Effect.flip(catalog.load("test/profile"))
+      expect(refusal).toBeInstanceOf(ProfileError)
+      expect([text, refusal.message]).toEqual([text, `Invalid profile metadata: ${join(directory, "profile.json")}`])
+    }
+  }))
+
+live("of two manifests with a fault, the list reports the first one in the order of the walk", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, catalog } = yield* catalogWith({})
+    for (const name of ["alpha", "beta"]) {
+      yield* fs.makeDirectory(join(root, name))
+      yield* fs.writeFileString(join(root, name, "profile.json"), "{}")
+    }
+    for (const _attempt of [1, 2, 3]) {
+      expect((yield* Effect.flip(catalog.list)).message).toBe(`Invalid profile metadata: ${join(root, "alpha", "profile.json")}`)
+    }
+  }))
+
+live("the catalog of a workspace is its prompts directory", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const directory = join(home, "prompts", "test", "profile")
+    yield* fs.makeDirectory(directory, { recursive: true })
+    yield* fs.writeFileString(join(directory, "profile.json"), JSON.stringify(manifest))
+    yield* fs.writeFileString(join(directory, "prompt.mdx"), "Review the source.")
+    const ofWorkspace = Layer.provide(ProfileCatalog.layer, WorkspaceHome.at(home))
+    const profiles = yield* Effect.provide(ProfileCatalog.use((catalog) => catalog.list), ofWorkspace)
+    expect(profiles.map((profile) => profile.directory)).toEqual([directory])
   }))

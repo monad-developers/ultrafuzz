@@ -5,7 +5,7 @@ import { initWorkspace, loadConfig } from "../../src/config"
 import { createEngine } from "../../src/engine"
 import { WorkspaceHome } from "../../src/home"
 import { fromPromise } from "../../src/legacy"
-import { listProfiles, loadProfile, type Profile, renderPrompt, stageProfile, type PromptContext } from "../../src/profiles"
+import { type Profile, ProfileCatalog, type PromptContext } from "../../src/profiles"
 import { RunRegistry, type SynchronousRecordUpdate } from "../../src/store"
 import type { Harness, LaunchOptions, RunRecord } from "../../src/types"
 
@@ -36,19 +36,19 @@ export const updateRun = (home: string, id: string, update: SynchronousRecordUpd
 export const withRunOperation = <T>(home: string, id: string, operation: () => Promise<T>): Promise<T> =>
   inRegistry(home, (registry) => Effect.andThen(registry.operation(id), Effect.promise(operation)))
 
-const inCatalog = <A>(root: string, call: () => Promise<A>) =>
-  fromPromise(() => {
-    process.env["ULTRAFUZZ_PROFILE_DIR"] = root
-    return call()
-  })
-
 export const catalogAt = (root: string) =>
-  Effect.succeed({
-    list: inCatalog(root, () => listProfiles()),
-    load: (name: string, harness?: Harness) => inCatalog(root, () => loadProfile(name, harness)),
-    stage: (profile: Profile, destination: string) => fromPromise(() => stageProfile(profile, destination)),
-    renderPrompt: (profile: Profile, context: PromptContext) => fromPromise(() => renderPrompt(profile, context))
-  })
+  Effect.provide(ProfileCatalog.use((catalog) => Effect.succeed(catalog)), Layer.provide(ProfileCatalog.at(root), files))
+
+export const catalogPromises = (root: () => string) => {
+  const inCatalog = <A, E>(use: (catalog: ProfileCatalog["Service"]) => Effect.Effect<A, E>): Promise<A> =>
+    Effect.runPromise(Effect.flatMap(catalogAt(root()), use))
+  return {
+    listProfiles: () => inCatalog((catalog) => catalog.list),
+    loadProfile: (name: string, harness?: Harness) => inCatalog((catalog) => catalog.load(name, harness)),
+    stageProfile: (profile: Profile, destination: string) => inCatalog((catalog) => catalog.stage(profile, destination)),
+    renderPrompt: (profile: Profile, context: PromptContext) => inCatalog((catalog) => catalog.renderPrompt(profile, context))
+  }
+}
 
 export const workspaceAt = (home: string) =>
   Effect.succeed({

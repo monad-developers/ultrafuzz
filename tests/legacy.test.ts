@@ -4,7 +4,22 @@ import { readdirSync } from "node:fs"
 import { join } from "node:path"
 import { Console, Effect, Fiber, FileSystem, Schema } from "effect"
 import lockfile from "proper-lockfile"
-import { fromPromise, LegacyFailure, listRuns, readRun, toPromise, updateRun, validateRunId, withRunOperation, withRunOperationOnNewRun, writeRun } from "../src/legacy"
+import {
+  fromPromise,
+  LegacyFailure,
+  listProfiles,
+  listRuns,
+  loadProfile,
+  readRun,
+  renderPrompt,
+  stageProfile,
+  toPromise,
+  updateRun,
+  validateRunId,
+  withRunOperation,
+  withRunOperationOnNewRun,
+  writeRun
+} from "../src/legacy"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import * as it from "./support/effect"
@@ -161,4 +176,26 @@ live("an operation of Promise code runs under the operation lock and rejects wit
     const inside = yield* Effect.promise(() => withRunOperationOnNewRun(home, other, async () => "made"))
     expect(inside).toBe("made")
     expect(yield* fs.readDirectory(join(home, "runs", other))).toEqual([])
+  }))
+
+live("Promise code reads the profiles of a workspace from its prompts directory, and sees a refusal as an error with the sentence", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const directory = join(home, "prompts", "test", "profile")
+    yield* fs.makeDirectory(directory, { recursive: true })
+    yield* fs.writeFileString(join(directory, "profile.json"), JSON.stringify({ name: "test/profile", description: "Test profile", harnesses: ["opencode"], available: true }))
+    yield* fs.writeFileString(join(directory, "prompt.mdx"), "Review.")
+    const profile = yield* Effect.promise(() => loadProfile(home, "test/profile", "opencode"))
+    expect(yield* Effect.promise(() => listProfiles(home))).toEqual([profile])
+    expect(profile).toEqual({ name: "test/profile", description: "Test profile", harnesses: ["opencode"], available: true, requires_properties: false, directory })
+    expect(yield* Effect.promise(() => stageProfile(home, profile, join(home, "staged")))).toMatch(/^[a-f0-9]{64}$/)
+    const context = { repository: "r", commit: "c", workspace: "/w", output_dir: "/o", reference_dir: "/r", skill_dir: "/s", timeout_seconds: 3600, inputs: [] }
+    expect(yield* Effect.promise(() => renderPrompt(home, profile, context))).toEndWith("\n---\n\nReview.\n")
+    expect(shape(yield* rejection(() => loadProfile(home, "test/profile", "codex")))).toMatchObject({ message: "Profile test/profile does not support codex. Supported: opencode", code: undefined })
+    expect(shape(yield* rejection(() => loadProfile(home, "test")))).toEqual({
+      plain: true,
+      message: `ENOENT: no such file or directory, open '${join(home, "prompts", "test", "profile.json")}'`,
+      code: "ENOENT"
+    })
   }))

@@ -5,8 +5,7 @@ import { parseArgs } from "node:util";
 import { initWorkspace, loadConfig, resolveHome } from "./config";
 import type { Publisher, WatchEvent, WatchOptions, WatchRow } from "./engine";
 import { unansweredRequests, type ExecutorSource } from "./executor";
-import { listProfiles } from "./profiles";
-import { validateRunId } from "./legacy";
+import { listProfiles, validateRunId } from "./legacy";
 import { EXECUTORS, HARNESSES, VERSION, type ExecutorName, type Harness, type LaunchOptions, type RunRecord } from "./types";
 
 const help = `ultrafuzz ${VERSION} — prompt-driven audits on Docker or Modal
@@ -200,7 +199,7 @@ export async function main(args = process.argv.slice(2), executors?: ExecutorSou
       await initWorkspace(home); emit("init", { home, config: `${home}/ultrafuzz.toml` }, `Initialized ${home}\nEdit ${home}/ultrafuzz.toml to configure repositories and a model.`); return;
     }
     if (command === "profiles") {
-      await loadConfig(home); const profiles = await listProfiles();
+      await loadConfig(home); const profiles = await listProfiles(home);
       emit("profiles", { profiles }, profiles.map(profile => `${profile.name}  ${profile.available ? profile.harnesses.join(", ") : "unavailable (TBD)"}\n  ${profile.description}`).join("\n")); return;
     }
     if (command === "viewer") {

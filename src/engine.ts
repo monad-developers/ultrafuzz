@@ -2,8 +2,7 @@ import { randomBytes } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { loadConfig } from "./config";
-import { listRuns, readRun, updateRun, withRunOperation, withRunOperationOnNewRun, writeRun } from "./legacy";
-import { loadProfile, renderPrompt, stageProfile } from "./profiles";
+import { listRuns, loadProfile, readRun, renderPrompt, stageProfile, updateRun, withRunOperation, withRunOperationOnNewRun, writeRun } from "./legacy";
 import { prepareSource, prepareDependency, stageInputs } from "./source";
 import { environmentSecrets as knownSecrets, prepareArtifacts, redactText } from "./artifacts";
 import { ResultsMerged, publishRun } from "./publish";
@@ -446,7 +445,7 @@ export async function createEngine(home: string, executors: ExecutorSource = loa
       if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(options.label ?? "") || options.label === "." || options.label === "..") throw new Error("--label is required; use letters, digits, dots, underscores or hyphens.");
       const harness = options.harness ?? config.defaults.harness;
       if (!HARNESSES.includes(harness)) throw new Error("Unsupported harness");
-      const profile = await loadProfile(options.audit_profile ?? config.defaults.audit_profile, harness);
+      const profile = await loadProfile(home, options.audit_profile ?? config.defaults.audit_profile, harness);
       if (profile.requires_properties && !options.properties && !options.inputs?.some(input => input.name === "properties")) throw new Error(`${profile.name} requires --properties <file | run-id>.`);
       const executorName = options.executor ?? config.defaults.executor;
       if (!EXECUTORS.includes(executorName)) throw new Error(`--executor must be one of ${EXECUTORS.join(", ")}.`);
@@ -496,7 +495,7 @@ export async function createEngine(home: string, executors: ExecutorSource = loa
           process.stderr.write(`Run ${id}: the source snapshot leaves out ${source.excluded.length} tracked ${source.excluded.length === 1 ? "path" : "paths"} with the name of a credential store or a cache (${source.excluded.slice(0, 5).join(", ")}${source.excluded.length > 5 ? ", ..." : ""}). The run record lists them in omitted.\n`);
         }
         await cp(source.archive, join(stage, "source.tar.gz"));
-        record.profile.sha256 = await stageProfile(profile, join(stage, "profile"));
+        record.profile.sha256 = await stageProfile(home, profile, join(stage, "profile"));
         const inputs: Array<{ name: string; path: string; source_run?: string }> = [];
         if (options.properties) {
           if (idPattern.test(options.properties)) {
@@ -521,7 +520,7 @@ export async function createEngine(home: string, executors: ExecutorSource = loa
         }
         record.inputs = await stageInputs(inputs, join(stage, "reference"));
         const job: WorkerJob = { record, deadline_at: new Date(Date.now() + effective * 1000).toISOString(), workspace: `${RUN_ROOT}/workspace`, output_dir: `${RUN_ROOT}/outputs`, profile_dir: `${RUN_ROOT}/profile`, reference_dir: `${RUN_ROOT}/reference`, prompt_path: `${RUN_ROOT}/prompt.txt` };
-        const prompt = await renderPrompt(profile, { repository: repository.url, commit: source.commit, scope: repository.scope,
+        const prompt = await renderPrompt(home, profile, { repository: repository.url, commit: source.commit, scope: repository.scope,
           workspace: job.workspace, output_dir: `${job.output_dir}/raw`, reference_dir: job.reference_dir, skill_dir: `${job.profile_dir}/skills`, timeout_seconds: effective - 1800, inputs: record.inputs });
         await writeFile(join(stage, "prompt.txt"), prompt);
         await writeFile(join(stage, "job.json"), JSON.stringify(job));

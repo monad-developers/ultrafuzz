@@ -27,6 +27,7 @@
     "src/home.ts",
     "src/legacy.ts",
     "src/lock.ts",
+    "src/profiles.ts",
     "src/runtime.ts",
     "src/store.ts",
     "src/subprocess.ts",
