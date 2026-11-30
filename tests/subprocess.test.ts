@@ -42,6 +42,12 @@ const appears = <E, R>(exists: Effect.Effect<boolean, E, R>) =>
 
 const lines = (text: string): ReadonlyArray<string> => text.split("\n").filter((line) => line !== "")
 
+const written = Effect.fn("written")(function*(file: string) {
+  const fs = yield* FileSystem.FileSystem
+  yield* appears(fs.exists(file))
+  return yield* fs.readFileString(file)
+})
+
 live("run gives the input, the working directory and the environment to the child, and returns both streams and the exit code", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
@@ -59,6 +65,28 @@ live("run gives the input, the working directory and the environment to the chil
       cutoff: "none"
     })
     expect(exitCode(result.ending)).toBe(3)
+  }))
+
+live("without an environment in the options, the child of run and the detached command get the environment of this process", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const parent = yield* subprocess.run([process.execPath, PARENT, "inherited", directory], {
+      env: { PATH: "/usr/bin:/bin", UF_INHERITED: "from the parent" }
+    })
+    expect(parent.stderr).toBe("")
+    expect(JSON.parse(parent.stdout)).toBe("from the parent\n")
+    expect(yield* written(`${directory}/inherited`)).toBe("from the parent\n")
+  }))
+
+live("without input the child has no stdin to wait for: a command that reads stdin sees its end at once", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const ran = yield* subprocess.run(["cat"]).pipe(Effect.timeoutOption("3 seconds"))
+    expect(ran).toEqual(Option.some({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 0 }, cutoff: "none" }))
+    const handle = yield* subprocess.spawn(["cat"])
+    expect(yield* handle.closed.pipe(Effect.timeoutOption("3 seconds"))).toEqual(Option.some({ _tag: "Exited", code: 0 }))
   }))
 
 live("run passes arguments without a shell", () =>
@@ -326,6 +354,21 @@ live("an output file with a limit that cannot be opened is a RedirectError, and 
     expect(yield* fs.exists(`${directory}/trace`)).toBe(false)
   }))
 
+live("this process keeps no copy of a redirect descriptor: after 100 runs, also runs that fail, none of its descriptors is a redirect file", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.realPath(yield* fs.makeTempDirectoryScoped())
+    yield* fs.writeFileString(`${directory}/in`, "twelve bytes")
+    const parent = yield* subprocess.run([process.execPath, PARENT, "descriptors", directory])
+    expect(parent.stderr).toBe("")
+    expect(JSON.parse(parent.stdout)).toEqual({
+      seenWhileOpen: [`${directory}/in`],
+      outcomes: ["none", "none", "output-limit-reached", "RedirectError", "SpawnError"],
+      heldAfterTheRuns: []
+    })
+  }), 30_000)
+
 live("with the output on the parent's stderr, both streams of the child go to descriptor 2 of this process", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
@@ -478,6 +521,29 @@ live("this process can end while a detached command still runs", () =>
     expect([isAlive(pid), yield* fs.exists(`${directory}/finished`)]).toEqual([true, false])
     yield* appears(fs.exists(`${directory}/finished`))
     expect(isAlive(pid)).toBe(true)
+  }))
+
+live("a detached command leads its own process group", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const pid = yield* subprocess.detached(["sh", "-c", "ps -o pgid= -p $$ > partial; mv partial group"], { cwd: directory })
+    yield* Effect.addFinalizer(() => Effect.sync(() => killGroup(pid)))
+    expect(Number(yield* written(`${directory}/group`))).toBe(pid)
+  }))
+
+live("the three standard descriptors of a detached command are /dev/null, so it holds no pipe of this process", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const pid = yield* subprocess.detached(
+      ["sh", "-c", "links=$(readlink /proc/$$/fd/0 /proc/$$/fd/1 /proc/$$/fd/2); echo \"$links\" > partial; mv partial descriptors"],
+      { cwd: directory }
+    )
+    yield* Effect.addFinalizer(() => Effect.sync(() => killGroup(pid)))
+    expect(lines(yield* written(`${directory}/descriptors`))).toEqual(["/dev/null", "/dev/null", "/dev/null"])
   }))
 
 it.effect("a test replaces the service with a layer of fakes", () =>

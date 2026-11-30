@@ -9,6 +9,8 @@ The `Subprocess` service starts every child process, through `node:child_process
 - The output listeners are attached in the same turn of the event loop as the spawn. Under Bun, a listener that is attached later, even directly after the `spawn` event, gets nothing from a child that has already ended. The output is kept in a queue until a reader takes it.
 - While the lead process runs, a reader that falls behind pauses the pipe. The child then waits in its write call, and the queue stays small.
 - When the lead process has ended, both pipes are read to their end without a pause, so `closed` does not wait for a reader. The rest of the output stays in the queue for a later reader. What a descendant still writes is kept in memory until a reader takes it or the scope closes.
+- Without an environment in the options, a child gets the environment of this process. With one, it gets only those variables.
+- Without input, the stdin of a child is `/dev/null`, so a command that reads stdin sees its end at once.
 - A child leads its own process group unless the caller asks for the inherited group. A signal goes to the whole group, so descendants of the child get it too.
 - The end of a child is a value: `Exited` with the code, or `Signaled` with the signal.
 - `run` returns two separate facts: `ending` is the end of the child at `closed`, and `cutoff` says whether `run` stopped the command. `cutoff` is `timed-out` when `run` killed the group at the time limit, `output-limit-reached` when the output passed a byte limit, and `none` otherwise. The output up to the kill is returned.
@@ -19,8 +21,10 @@ The `Subprocess` service starts every child process, through `node:child_process
 - A program that cannot start is a `SpawnError`. A redirect file that cannot be opened is a `RedirectError`. Both can carry the code `ENOENT`, and the tag tells them apart.
 - The output setting of `run` is one tagged value: `Captured`, `ParentStderr`, `File` or `BoundedFile`. Each variant has only the settings that `run` reads for it. The tail limit of stdout exists only for captured output. The tail limit of stderr exists for every variant except `ParentStderr`, where `run` reads no stream. `spawn` takes `Piped`, `ParentStderr` or `File`, and has no tail limits because its output is a stream.
 - With the output on the parent's stderr, both streams of the child go to file descriptor 2 of this process. With the output in a file, the child writes to the descriptor itself, and the file is readable by its owner only.
+- This process closes its copies of the input and output descriptors directly after the start of the child, also when the start fails. The child holds its own copies.
 - With the output in a file that has a byte limit, `run` reads the pipe and writes the file itself. A chunk that would pass the limit is not written, so the file is never larger than the limit. The group gets SIGKILL, the rest of the output is dropped, and `cutoff` is `output-limit-reached`. A chunk that one write call takes only in part is written to its end.
 - A write to that file that fails is a `WriteError`. It has no code, so it cannot be taken for a program that was not found. The child is killed, and the error comes after the child has closed.
+- A detached command is not awaited. The call returns its process ID when the system has started it, and this process can end while the command runs. The command leads its own process group, and its three standard descriptors are `/dev/null`, so it holds no pipe of this process.
 
 ## Lock files: `src/lock.ts`
 
