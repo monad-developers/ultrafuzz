@@ -20,8 +20,22 @@ A workspace is one directory with the configuration file, the profile catalog an
 
 - The file is parsed as TOML. A syntax fault is reported in the words of the TOML parser.
 - The parsed document is decoded with a Schema. A key that the schema does not have is a fault: a typing error in a key must not be ignored, because `modle = "..."` would start a run with another model.
-- A file with a fault is refused with one sentence for the first fault: `Config <table>.<key> must be <rule>.`, `Unknown config <table> field: <keys>` or `Invalid repository alias: <alias>`.
-- Of several faults, the first is chosen in this order: the tables in the order `defaults`, `docker`, `modal`, `openrouter`, `repositories`; in one table the unknown keys before the values. After the whole file comes the check that the selected executor has a table, and then the check of the profile catalog.
+- A file with a fault is refused with one sentence for one fault: `Config <table>.<key> must be <rule>.`, `Unknown config <table> field: <keys>`, `Invalid repository alias: <alias>` or `Config has no [<executor>] table, ...`.
+- Of several faults, the one that release 0.2.0 checked first is reported. Scripts and stored run records hold these sentences, so a file with two faults must keep its sentence. The Schema reports the faults of the whole file in its own order, and `CHECK_ORDER_OF_RELEASE_0_2_0` in `src/config.ts` puts them in the order of the release.
+- The order is:
+  1. The unknown keys of the root.
+  2. `defaults` is a table, then `openrouter` is a table.
+  3. The unknown keys of `defaults`, then the unknown keys of `openrouter`.
+  4. `defaults.harness`, then `defaults.executor`.
+  5. `[docker]`, then `[modal]`. For each: it is a table, its unknown keys, `timeout_seconds` is a positive integer, `timeout_seconds` is in its range, `cpu`, `memory_mib`, `image`.
+  6. The selected executor has a table.
+  7. `repositories` is a table.
+  8. Each repository, in the order of the file. For each: its alias, it is a table, its unknown keys, `results_repository`, `url`, `scope`, `revision`.
+  9. `openrouter.key_env`.
+  10. The profile catalog is a real directory.
+  11. `defaults.model`, `defaults.effort`, `defaults.audit_profile`, `modal.app`, `modal.environment`.
+- The five keys of step 11 are checked after the profile catalog. So a file with a fault in one of them and no other fault gives the sentence of the catalog when `<home>/prompts` is missing or is not a directory.
+- Every rule of the file is a check of the text as it is in the file. The Schema does not report a rule on a changed value when another key of the file has a fault. So the `owner/name` rule of `results_repository` tests the text without the address parts, and the change that removes them comes after it.
 - A table that is present is always checked, also the table of the executor that is not selected. Only the table of the selected executor must be present. A launch can name the other executor when its table is present.
 - Docker is the default executor. A file that has a `[modal]` table, no `[docker]` table and no `executor` key selects Modal.
 - A string value must have a character that is not white space. `defaults.model` is the exception: it can be empty, because a launch can name the model.

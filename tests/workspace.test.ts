@@ -298,38 +298,109 @@ live("init gives a new directory and a new file the mode of the package, keeps t
     expect(yield* fs.readLink(join(home, "prompts", "one", "link"))).toBe(join(bundle, "one", "scripts", "run.sh"))
   }))
 
-live("of several faults in one file, the first is reported: table by table, and in a table the unknown keys before the values", () =>
+const openrouter = `[openrouter]\nkey_env = "EXAMPLE_KEY"\n`
+const defaults = base.replace(openrouter, "")
+const badHarness = base.replace('"opencode"', '"cursor"')
+const badKey = base.replace('"EXAMPLE_KEY"', '"1KEY"')
+const badModel = base.replace('"example/model"', "5")
+const firstRepository = `[repositories.zeta]\nurl = "https://github.com/example/zeta"\n`
+const secondRepository = `[repositories.alpha]\nurl = "https://github.com/example/alpha"\n`
+
+const inCheckOrder: ReadonlyArray<readonly [toml: string, sentence: string]> = [
+  [`extra = 1\ndefaults = 1\n` + docker + openrouter, "Unknown config root field: extra"],
+  [docker, "Config defaults must be a TOML table."],
+  [defaults.replace("[defaults]\n", "[defaults]\nmodle = 1\n") + docker, "Config openrouter must be a TOML table."],
+  [inDefaults("modle = 1") + `timeout = 5\n` + docker, "Unknown config defaults field: modle"],
+  [badHarness + `timeout = 5\n` + docker, "Unknown config openrouter field: timeout"],
+  [inDefaults(`executor = "kubernetes"`).replace('"opencode"', '"cursor"') + docker, "Config defaults.harness must be one of claude-code, opencode, codex."],
+  [inDefaults(`executor = "kubernetes"`).replace("[defaults]", "docker = 5\n[defaults]"), "Config defaults.executor must be one of docker, modal."],
+  [base.replace("[defaults]", "docker = 5\n[defaults]") + modal.replace("86400", "5"), "Config docker must be a TOML table."],
+  [base + docker.replace("3600", "3600.5") + `app = "x"\n`, "Unknown config docker field: app"],
+  [base + docker.replace("3600", "3600.5").replace("cpu = 2", "cpu = 0"), "Config docker.timeout_seconds must be a positive integer."],
+  [base + docker.replace("3600", "60.5"), "Config docker.timeout_seconds must be a positive integer."],
+  [base + docker.replace("3600", "60").replace("cpu = 2", "cpu = 0"), timeoutRange("docker")],
+  [base + docker.replace("cpu = 2", "cpu = 0").replace("4096", "1.5"), "Config docker.cpu must be a positive number."],
+  [base + docker.replace("4096", "1.5") + `image = ""\n`, "Config docker.memory_mib must be a positive integer."],
+  [base + docker + `image = ""\n` + modal.replace("86400", "5"), "Config docker.image must be a non-empty string."],
+  [base + modal.replace("86400", "5") + docker.replace("cpu = 2", "cpu = 0"), "Config docker.cpu must be a positive number."],
+  [base + docker + modal.replace("86400", "5") + `zone = "x"\n`, "Unknown config modal field: zone"],
+  [base + docker + modal.replace("86400", "5").replace("cpu = 2", "cpu = 0"), timeoutRange("modal")],
+  [base + docker + modal.replace("cpu = 2", "cpu = 0").replace("4096", "1.5"), "Config modal.cpu must be a positive number."],
+  [base + docker + modal.replace("4096", "1.5") + `image = ""\n`, "Config modal.memory_mib must be a positive integer."],
+  [inDefaults(`executor = "docker"`) + modal + `image = ""\n`, "Config modal.image must be a non-empty string."],
+  [`repositories = 5\n` + inDefaults(`executor = "modal"`) + docker, noTable("modal")],
+  [inDefaults(`executor = "modal"`) + docker + `[repositories."bad alias"]\nurl = "u"\n`, noTable("modal")],
+  [`repositories = 5\n` + badKey + docker, "Config repositories must be a TOML table."],
+  [base + docker + firstRepository.replace('"https://github.com/example/zeta"', '""') + `[repositories."bad alias"]\nurl = "u"\n`, "Config repositories.zeta.url must be a non-empty string."],
+  [base + docker + `[repositories."bad alias"]\nurl = ""\n` + secondRepository + `scope = ""\n`, "Invalid repository alias: bad alias"],
+  [base + docker + `[repositories]\nzeta = 5\n` + secondRepository + `scope = ""\n`, "Config repositories.zeta must be a TOML table."],
+  [base + docker + firstRepository + `scope = ""\n` + secondRepository + `branch = "x"\n`, "Config repositories.zeta.scope must be a non-empty string."],
+  [base + docker + firstRepository + `results_repository = 5\nbranch = "x"\n`, "Unknown config repositories.zeta field: branch"],
+  [base + docker + `[repositories.zeta]\nurl = ""\nresults_repository = 5\n`, "Config repositories.zeta.results_repository must be a non-empty string."],
+  [base + docker + `[repositories.zeta]\nurl = ""\nresults_repository = "not a repository"\n`, "Config repositories.zeta.results_repository must be a GitHub owner/name."],
+  [base + docker + `[repositories.zeta]\nrevision = ""\nscope = ""\nurl = ""\n`, "Config repositories.zeta.url must be a non-empty string."],
+  [base + docker + `[repositories.zeta]\nrevision = ""\nscope = ""\nurl = "u"\n`, "Config repositories.zeta.scope must be a non-empty string."],
+  [badKey + docker + secondRepository + `revision = ""\n`, "Config repositories.alpha.revision must be a non-empty string."],
+  [badModel.replace('"EXAMPLE_KEY"', '"1KEY"') + docker, "Config openrouter.key_env must name an environment variable."],
+  [inDefaults(`effort = ""`).replace('"example/model"', "5") + docker, "Config defaults.model must be a string."],
+  [inDefaults(`effort = ""`).replace('"v2/pareto"', '""') + docker, "Config defaults.effort must be a non-empty string."],
+  [base.replace('"v2/pareto"', '""') + docker + modal.replace('"ultrafuzz"', '""'), "Config defaults.audit_profile must be a non-empty string."],
+  [base + docker + `[modal]\nenvironment = ""\ncpu = 2\nmemory_mib = 4096\ntimeout_seconds = 86400\n`, "Config modal.app must be a non-empty string."],
+  [badModel + docker.replace("cpu = 2", "cpu = 0"), "Config docker.cpu must be a positive number."],
+  [inDefaults(`executor = "docker"`) + modal.replace('"ultrafuzz"', '""'), noTable("docker")],
+  [badModel + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."]
+]
+
+live("of several faults in one file, the one that release 0.2.0 checked first is reported", () =>
   Effect.gen(function*() {
-    const cursor = base.replace('"opencode"', '"cursor"')
-    const badKey = base.replace('"EXAMPLE_KEY"', '"1KEY"')
-    const several: ReadonlyArray<readonly [toml: string, sentence: string]> = [
-      [`extra = 1\n` + cursor + docker, "Unknown config root field: extra"],
-      [cursor.replace('harness = "cursor"', 'harness = "cursor"\nmodle = "x"') + docker, "Unknown config defaults field: modle"],
-      [cursor + `timeout = 5\n` + docker, "Config defaults.harness must be one of claude-code, opencode, codex."],
-      [`[defaults]\n`, "Config defaults.harness must be one of claude-code, opencode, codex."],
-      [cursor + docker.replace("3600", "60"), "Config defaults.harness must be one of claude-code, opencode, codex."],
-      [base + docker.replace("cpu = 2", "cpu = 0") + modal.replace("86400", "5"), "Config docker.cpu must be a positive number."],
-      [badKey + docker + `[repositories."bad alias"]\nurl = "u"\n`, "Config openrouter.key_env must name an environment variable."],
-      [base + docker + `[repositories.one]\nurl = ""\n[repositories."bad alias"]\nurl = "u"\n`, "Invalid repository alias: bad alias"],
-      [base + docker + `[repositories.sample]\nurl = ""\nbranch = "x"\n`, "Unknown config repositories.sample field: branch"],
-      [badKey, "Config openrouter.key_env must name an environment variable."]
-    ]
-    for (const [toml, sentence] of several) {
+    for (const [toml, sentence] of inCheckOrder) {
       expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])
     }
   }))
 
-live("a fault of the configuration file is reported before a profile catalog that does not exist", () =>
+const lateFaults: ReadonlyArray<readonly [toml: string, sentence: string]> = [
+  [badModel + docker, "Config defaults.model must be a string."],
+  [inDefaults("effort = 5") + docker, "Config defaults.effort must be a non-empty string."],
+  [base.replace('"v2/pareto"', '""') + docker, "Config defaults.audit_profile must be a non-empty string."],
+  [base + docker + modal.replace('"ultrafuzz"', '""'), "Config modal.app must be a non-empty string."],
+  [base + docker + modal + `environment = ""\n`, "Config modal.environment must be a non-empty string."]
+]
+
+const earlyFaults: ReadonlyArray<readonly [toml: string, sentence: string]> = [
+  [badKey + docker, "Config openrouter.key_env must name an environment variable."],
+  [badModel + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."],
+  [badModel, noTable("docker")],
+  [badHarness + docker, "Config defaults.harness must be one of claude-code, opencode, codex."]
+]
+
+const refusalWith = Effect.fn("refusalWith")(function*(toml: string, catalog: "is-missing" | "is-a-file" | "is-a-directory") {
+  const fs = yield* FileSystem.FileSystem
+  const home = yield* temporaryDirectory
+  yield* fs.writeFileString(join(home, "ultrafuzz.toml"), toml)
+  if (catalog === "is-a-file") yield* fs.writeFileString(join(home, "prompts"), "no directory")
+  if (catalog === "is-a-directory") yield* fs.makeDirectory(join(home, "prompts"))
+  const workspace = yield* workspaceAt(home)
+  const refusal = yield* Effect.flip(workspace.loadConfig)
+  expect(refusal).toBeInstanceOf(ConfigError)
+  return refusal.message.replace(home, "<home>")
+})
+
+live("a fault of the model, the effort, the audit profile, the Modal app or the Modal environment is reported only when the profile catalog is a directory", () =>
   Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    const home = yield* temporaryDirectory
-    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), base.replace('"v2/pareto"', '""') + docker)
-    const workspace = yield* workspaceAt(home)
-    const fault = yield* Effect.flip(workspace.loadConfig)
-    expect(fault).toBeInstanceOf(ConfigError)
-    expect(fault.message).toBe("Config defaults.audit_profile must be a non-empty string.")
-    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), base + docker)
-    expect((yield* Effect.flip(workspace.loadConfig)).message).toBe(`No profile catalog at ${join(home, "prompts")}. Run ultrafuzz init to install bundled profiles.`)
+    for (const [toml, sentence] of lateFaults) {
+      expect([toml, yield* refusalWith(toml, "is-missing")]).toEqual([toml, "No profile catalog at <home>/prompts. Run ultrafuzz init to install bundled profiles."])
+      expect([toml, yield* refusalWith(toml, "is-a-file")]).toEqual([toml, "Profile catalog is not a directory: <home>/prompts"])
+      expect([toml, yield* refusalWith(toml, "is-a-directory")]).toEqual([toml, sentence])
+    }
+  }))
+
+live("every other fault of the configuration file is reported before a profile catalog that is missing or no directory", () =>
+  Effect.gen(function*() {
+    for (const [toml, sentence] of earlyFaults) {
+      expect([toml, yield* refusalWith(toml, "is-missing")]).toEqual([toml, sentence])
+      expect([toml, yield* refusalWith(toml, "is-a-file")]).toEqual([toml, sentence])
+    }
+    expect(yield* refusalWith(base + docker, "is-missing")).toBe("No profile catalog at <home>/prompts. Run ultrafuzz init to install bundled profiles.")
   }))
 
 const withHomeVariable = (value: string | undefined): string => {

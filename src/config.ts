@@ -1,5 +1,5 @@
 import { dirname, join, resolve } from "node:path"
-import { Context, Effect, FileSystem, Layer, Option, type PlatformError, Schema, SchemaGetter, SchemaIssue } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Order, type PlatformError, Predicate, Result, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { parse } from "smol-toml"
 import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing } from "./files"
 import { WorkspaceHome } from "./home"
@@ -93,12 +93,12 @@ const resources = {
 const withoutGitHubAddress = (repository: string): string =>
   repository.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "")
 
-const ResultsRepository = text().pipe(
-  Schema.decodeTo(
-    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/, { message: must("a GitHub owner/name") })),
-    { decode: SchemaGetter.transform(withoutGitHubAddress), encode: SchemaGetter.passthrough() }
-  )
-)
+const isGitHubOwnerAndName = (repository: string): boolean =>
+  /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(withoutGitHubAddress(repository))
+
+const ResultsRepository = text()
+  .check(Schema.makeFilter(isGitHubOwnerAndName, { message: must("a GitHub owner/name") }))
+  .pipe(Schema.decodeTo(Schema.String, { decode: SchemaGetter.transform(withoutGitHubAddress), encode: SchemaGetter.passthrough() }))
 
 const Repository = Schema.Struct({
   url: needed(text(), "a non-empty string"),
@@ -154,41 +154,151 @@ const flattened = SchemaIssue.makeFormatterStandardSchemaV1({
   leafHook: (issue) => issue._tag === "UnexpectedKey" ? UNEXPECTED_KEY : SchemaIssue.defaultLeafHook(issue)
 })
 
-const sentenceOfFirstFault = (issue: SchemaIssue.Issue): string => {
-  const faults = flattened(issue).issues.map((fault) => ({ message: fault.message, path: (fault.path ?? []).map(String) }))
-  const first = faults[0]
-  if (first === undefined) return "Config is invalid."
-  if (first.message !== UNEXPECTED_KEY) return `Config ${first.path.join(".") || "root"} ${first.message}`
-  const parent = first.path.slice(0, -1).join(".")
-  if (parent === "repositories") return `Invalid repository alias: ${first.path.at(-1)}`
-  const unknown = faults.filter((fault) => fault.message === UNEXPECTED_KEY && fault.path.slice(0, -1).join(".") === parent).map((fault) => fault.path.at(-1))
+interface SchemaFault {
+  readonly path: ReadonlyArray<string>
+  readonly message: string
+}
+
+const sentenceOf = (fault: SchemaFault, all: ReadonlyArray<SchemaFault>): string => {
+  if (fault.message !== UNEXPECTED_KEY) return `Config ${fault.path.join(".") || "root"} ${fault.message}`
+  const parent = fault.path.slice(0, -1).join(".")
+  if (parent === "repositories") return `Invalid repository alias: ${fault.path.at(-1)}`
+  const unknown = all.filter((other) => other.message === UNEXPECTED_KEY && other.path.slice(0, -1).join(".") === parent).map((other) => other.path.at(-1))
   return `Unknown config ${parent || "root"} field: ${unknown.join(", ")}`
 }
+
+const SELECTED_EXECUTOR_TABLE = "table of the selected executor"
+
+const CHECKED_BEFORE_REPOSITORIES = [
+  "?",
+  "defaults",
+  "openrouter",
+  "defaults.?",
+  "openrouter.?",
+  "defaults.harness",
+  "defaults.executor",
+  "docker",
+  "docker.?",
+  "docker.timeout_seconds",
+  "docker.cpu",
+  "docker.memory_mib",
+  "docker.image",
+  "modal",
+  "modal.?",
+  "modal.timeout_seconds",
+  "modal.cpu",
+  "modal.memory_mib",
+  "modal.image",
+  SELECTED_EXECUTOR_TABLE,
+  "repositories"
+]
+
+const CHECKED_FOR_EACH_REPOSITORY_IN_FILE_ORDER = [
+  "repositories.?",
+  "repositories.*",
+  "repositories.*.?",
+  "repositories.*.results_repository",
+  "repositories.*.url",
+  "repositories.*.scope",
+  "repositories.*.revision"
+]
+
+const CHECKED_AFTER_REPOSITORIES = ["openrouter.key_env"]
+
+const CHECKED_AFTER_PROFILE_CATALOG = ["defaults.model", "defaults.effort", "defaults.audit_profile", "modal.app", "modal.environment"]
+
+const CHECK_ORDER_OF_RELEASE_0_2_0 = [
+  CHECKED_BEFORE_REPOSITORIES,
+  CHECKED_FOR_EACH_REPOSITORY_IN_FILE_ORDER,
+  CHECKED_AFTER_REPOSITORIES,
+  CHECKED_AFTER_PROFILE_CATALOG
+]
+
+type CheckPosition = readonly [phase: number, repository: number, step: number, emitted: number]
+
+interface Fault {
+  readonly checked: CheckPosition
+  readonly sentence: string
+}
+
+const placeOf = (fault: SchemaFault): string =>
+  fault.path
+    .map((key, depth) =>
+      fault.message === UNEXPECTED_KEY && depth === fault.path.length - 1 ? "?" : depth === 1 && fault.path[0] === "repositories" ? "*" : key
+    )
+    .join(".")
+
+const positionOf = (place: string, among: { readonly repository: number; readonly emitted: number }): CheckPosition => {
+  const phase = CHECK_ORDER_OF_RELEASE_0_2_0.findIndex((places) => places.includes(place))
+  const places = CHECK_ORDER_OF_RELEASE_0_2_0[phase]
+  if (places === undefined) return [CHECK_ORDER_OF_RELEASE_0_2_0.length, 0, 0, among.emitted]
+  return [phase, places === CHECKED_FOR_EACH_REPOSITORY_IN_FILE_ORDER ? among.repository : 0, places.indexOf(place), among.emitted]
+}
+
+const isCheckedAfterProfileCatalog = (fault: Fault): boolean => fault.checked[0] >= CHECK_ORDER_OF_RELEASE_0_2_0.indexOf(CHECKED_AFTER_PROFILE_CATALOG)
+
+const inCheckOrder = Order.mapInput(Order.Tuple([Order.Number, Order.Number, Order.Number, Order.Number]), (fault: Fault) => fault.checked)
+
+const aliasesInFileOrder = (document: unknown): ReadonlyArray<string> =>
+  Predicate.hasProperty(document, "repositories") && Predicate.isObject(document.repositories) ? Object.keys(document.repositories) : []
+
+const faultsOfSchema = (issue: SchemaIssue.Issue, document: unknown): ReadonlyArray<Fault> => {
+  const aliases = aliasesInFileOrder(document)
+  const faults = flattened(issue).issues.map((fault) => ({ message: fault.message, path: (fault.path ?? []).map(String) }))
+  return faults.map((fault, emitted) => ({
+    checked: positionOf(placeOf(fault), { repository: aliases.indexOf(fault.path[1] ?? ""), emitted }),
+    sentence: sentenceOf(fault, faults)
+  }))
+}
+
+interface ExecutorTables {
+  readonly defaults: { readonly executor?: ExecutorName }
+  readonly docker?: unknown
+  readonly modal?: unknown
+}
+
+const namesItsExecutorTables = Schema.is(
+  Schema.Struct({
+    defaults: Schema.Struct({ executor: Schema.optionalKey(Schema.Literals(EXECUTORS)) }),
+    docker: Schema.optionalKey(Schema.Unknown),
+    modal: Schema.optionalKey(Schema.Unknown)
+  })
+)
 
 const defaultExecutor = (tables: { readonly docker?: unknown; readonly modal?: unknown }): ExecutorName =>
   tables.modal !== undefined && tables.docker === undefined ? "modal" : "docker"
 
+const selectedExecutor = (tables: ExecutorTables): ExecutorName => tables.defaults.executor ?? defaultExecutor(tables)
+
+const faultOfMissingSelectedTable = (document: unknown): ReadonlyArray<Fault> => {
+  if (!namesItsExecutorTables(document)) return []
+  const executor = selectedExecutor(document)
+  if (document[executor] !== undefined) return []
+  return [{
+    checked: positionOf(SELECTED_EXECUTOR_TABLE, { repository: 0, emitted: 0 }),
+    sentence: `Config has no [${executor}] table, but defaults.executor is "${executor}". Add a [${executor}] table, or set executor under [defaults] to a configured executor.`
+  }]
+}
+
 const withoutInheritedKeys = <V>(entries: Readonly<Record<string, V>>): Readonly<Record<string, V>> => Object.assign(Object.create(null), entries)
 
-const withSelectedExecutor = (file: ConfigFile): Effect.Effect<Config, ConfigError> => {
-  const executor = file.defaults.executor ?? defaultExecutor(file)
-  if (file[executor] === undefined) {
-    return Effect.fail(
-      new ConfigError({
-        message: `Config has no [${executor}] table, but defaults.executor is "${executor}". Add a [${executor}] table, or set executor under [defaults] to a configured executor.`
-      })
-    )
-  }
-  return Effect.succeed({ ...file, defaults: { executor, ...file.defaults }, repositories: withoutInheritedKeys(file.repositories) })
-}
+const withSelectedExecutor = (file: ConfigFile): Config => ({
+  ...file,
+  defaults: { executor: selectedExecutor(file), ...file.defaults },
+  repositories: withoutInheritedKeys(file.repositories)
+})
 
 const inWordsOfParser = (cause: unknown): ConfigError => new ConfigError({ message: cause instanceof Error ? cause.message : String(cause) })
 
-const configOf = Effect.fn("Workspace.configOf")(function*(toml: string) {
+const checkedBeforeProfileCatalog = Effect.fn("Workspace.checkedBeforeProfileCatalog")(function*(toml: string) {
   const document = yield* Effect.try({ try: (): unknown => parse(toml), catch: inWordsOfParser })
-  const file = yield* Effect.catchTag(decodeConfigFile(document), "SchemaError", (error) =>
-    Effect.fail(new ConfigError({ message: sentenceOfFirstFault(error.issue) })))
-  return yield* withSelectedExecutor(file)
+  const decoded = yield* Effect.result(decodeConfigFile(document))
+  const faults = [...(Result.isFailure(decoded) ? faultsOfSchema(decoded.failure.issue, document) : []), ...faultOfMissingSelectedTable(document)]
+  const first = faults.sort(inCheckOrder)[0]
+  if (first === undefined && Result.isSuccess(decoded)) return Result.succeed(withSelectedExecutor(decoded.success))
+  const refusal = new ConfigError({ message: first?.sentence ?? "Config is invalid." })
+  if (first !== undefined && isCheckedAfterProfileCatalog(first)) return Result.fail(refusal)
+  return yield* refusal
 })
 
 export class Workspace extends Context.Service<Workspace, {
@@ -253,9 +363,9 @@ export class Workspace extends Context.Service<Workspace, {
         const path = join(home, CONFIG_FILE)
         const toml = yield* Effect.catchIf(fs.readFileString(path), isMissing, () =>
           Effect.fail(new ConfigError({ message: `No config at ${path}. Run ultrafuzz init first.` })))
-        const config = yield* configOf(toml)
+        const outcomeOfLaterChecks = yield* checkedBeforeProfileCatalog(toml)
         yield* requireCatalog
-        return config
+        return yield* Effect.fromResult(outcomeOfLaterChecks)
       }).pipe(failInSystemWords, Effect.withSpan("Workspace.loadConfig"))
 
       return Workspace.of({ init, loadConfig })
