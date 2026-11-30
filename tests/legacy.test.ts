@@ -6,9 +6,11 @@ import { Console, Effect, Fiber, FileSystem, Schema } from "effect"
 import lockfile from "proper-lockfile"
 import {
   fromPromise,
+  initWorkspace,
   LegacyFailure,
   listProfiles,
   listRuns,
+  loadConfig,
   loadProfile,
   readRun,
   renderPrompt,
@@ -198,4 +200,20 @@ live("Promise code reads the profiles of a workspace from its prompts directory,
       message: `ENOENT: no such file or directory, open '${join(home, "prompts", "test", "profile.json")}'`,
       code: "ENOENT"
     })
+  }))
+
+live("Promise code makes a workspace and loads its configuration, and sees a refused configuration as an error with the sentence", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = join(yield* temporaryDirectory, "home")
+    expect(shape(yield* rejection(() => loadConfig(home)))).toMatchObject({ message: `No config at ${join(home, "ultrafuzz.toml")}. Run ultrafuzz init first.`, code: undefined })
+    yield* Effect.promise(() => initWorkspace(home))
+    const config = yield* Effect.promise(() => loadConfig(home))
+    expect(config.defaults).toEqual({ executor: "docker", harness: "opencode", model: "", audit_profile: "v2/property-specification-collaborative" })
+    expect((yield* Effect.promise(() => listProfiles(home))).map((profile) => profile.name)).toContain("v2/pareto")
+    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), '[defaults]\nharness = "opencode"\nmodel = "example/model"\n')
+    expect(shape(yield* rejection(() => loadConfig(home)))).toMatchObject({ message: "Config openrouter must be a TOML table.", code: undefined })
+    yield* fs.remove(join(home, "ultrafuzz.toml"))
+    yield* fs.makeDirectory(join(home, "ultrafuzz.toml"))
+    expect(shape(yield* rejection(() => loadConfig(home)))).toEqual({ plain: true, message: "EISDIR: illegal operation on a directory, read", code: "EISDIR" })
   }))

@@ -6,7 +6,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError, type App, type AppFromNameParams, type Image, type Sandbox, type SandboxFromNameParams, type Volume, type VolumeDeleteParams, type VolumeFromNameParams } from "modal";
 import { c as createTar, t as listTar, x as extractTar, type ReadEntry } from "tar";
 import { LaunchNotStarted, RUN_ROOT, WORKER_COMMAND, stageRuntime, startingJob, storedRecord, unansweredRequest, type Executor, type Observation } from "./executor";
-import type { Config, ModalConfig } from "./config";
+import type { Config } from "./config";
 import type { ExecutorRecord, RunRecord } from "./types";
 
 const ROOT = resolve(import.meta.dir, "..");
@@ -58,7 +58,7 @@ const ODD_NAME = /[\\\x00-\x1f]/;
 const STOP = `touch ${RUN_ROOT}/cancelled; if [ -f ${RUN_ROOT}/worker.pid ]; then worker_pid=$(cat ${RUN_ROOT}/worker.pid); case "$worker_pid" in ''|*[!0-9]*) exit 1;; esac; (sleep ${GRACE_SECONDS}; kill -KILL "$worker_pid") </dev/null >/dev/null 2>&1 & kill -TERM "$worker_pid"; fi`;
 
 type ModalRecord = Extract<ExecutorRecord, { name: "modal" }>;
-type Place = Pick<ModalConfig, "app" | "environment">;
+type Place = { app: string; environment?: string | undefined };
 function handles(record: RunRecord): ModalRecord {
   if (record.executor.name !== "modal") throw new Error(`Run ${record.id} belongs to the ${record.executor.name} executor, not Modal.`);
   if (!RUN_ID.test(record.id) || !NAME.test(record.executor.volume_name)) throw new Error(`Run ${record.id} has invalid Modal resource names.`);

@@ -3,8 +3,9 @@ import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
-import { Effect, FileSystem, type PlatformError } from "effect"
-import { resolveHome } from "../src/config"
+import { Effect, FileSystem, Layer, type PlatformError } from "effect"
+import { BundledProfiles, ConfigError, Workspace } from "../src/config"
+import { resolveHome, WorkspaceHome } from "../src/home"
 import * as it from "./support/effect"
 import { bundledProfiles, launchAt, temporaryDirectory, workspaceAt } from "./support/workspace"
 
@@ -232,6 +233,103 @@ live("a profile catalog that is a symbolic link is refused", () =>
     yield* fs.symlink(elsewhere, join(home, "prompts"))
     const workspace = yield* workspaceAt(home)
     expect((yield* Effect.flip(workspace.loadConfig)).message).toBe(`Profile catalog is not a directory: ${join(home, "prompts")}`)
+  }))
+
+live("two inits of one workspace at the same time both succeed", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* Effect.all([workspace.init, workspace.init, workspace.init], { concurrency: 3 })
+    expect(yield* tree(join(home, "prompts"))).toEqual(yield* tree(bundledProfiles))
+    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(1505)
+  }))
+
+const initFrom = Effect.fn("initFrom")(function*(bundle: string, home: string) {
+  const fs = yield* FileSystem.FileSystem
+  const layer = Layer.provide(Workspace.layer, Layer.mergeAll(Layer.succeed(FileSystem.FileSystem, fs), WorkspaceHome.at(home), Layer.succeed(BundledProfiles, bundle)))
+  yield* Effect.provide(Workspace.use((workspace) => workspace.init), layer)
+})
+
+live("a later init adds what the package has new, also inside a profile that the user edited, and keeps every file that exists", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = join(yield* temporaryDirectory, "profiles")
+    const home = join(yield* temporaryDirectory, "home")
+    yield* fs.makeDirectory(join(bundle, "one", "skills"), { recursive: true })
+    yield* fs.writeFileString(join(bundle, "one", "prompt.mdx"), "First prompt.")
+    yield* fs.writeFileString(join(bundle, "one", "skills", "guide.md"), "First guide.")
+    yield* initFrom(bundle, home)
+    yield* fs.writeFileString(join(home, "prompts", "one", "prompt.mdx"), "Edited by the user.")
+    yield* fs.writeFileString(join(home, "prompts", "one", "notes.md"), "Added by the user.")
+    yield* fs.writeFileString(join(bundle, "one", "prompt.mdx"), "Second prompt.")
+    yield* fs.writeFileString(join(bundle, "one", "skills", "new.md"), "New in the package.")
+    yield* fs.makeDirectory(join(bundle, "two"))
+    yield* fs.writeFileString(join(bundle, "two", "prompt.mdx"), "Another profile.")
+    yield* initFrom(bundle, home)
+    const read = (path: string) => fs.readFileString(join(home, "prompts", path))
+    expect(yield* read("one/prompt.mdx")).toBe("Edited by the user.")
+    expect(yield* read("one/notes.md")).toBe("Added by the user.")
+    expect(yield* read("one/skills/guide.md")).toBe("First guide.")
+    expect(yield* read("one/skills/new.md")).toBe("New in the package.")
+    expect(yield* read("two/prompt.mdx")).toBe("Another profile.")
+  }))
+
+live("init gives a new directory and a new file the mode of the package, keeps the mode of a directory that exists, and copies a link with its full target", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = join(yield* temporaryDirectory, "profiles")
+    const home = join(yield* temporaryDirectory, "home")
+    yield* fs.makeDirectory(join(bundle, "one", "scripts"), { recursive: true })
+    yield* fs.makeDirectory(join(bundle, "two"))
+    yield* fs.writeFileString(join(bundle, "one", "scripts", "run.sh"), "#!/bin/sh\n")
+    yield* fs.writeFileString(join(bundle, "one", "private.md"), "Private.")
+    yield* fs.symlink("scripts/run.sh", join(bundle, "one", "link"))
+    yield* fs.chmod(join(bundle, "one", "scripts", "run.sh"), 0o775)
+    yield* fs.chmod(join(bundle, "one", "private.md"), 0o600)
+    yield* fs.chmod(join(bundle, "one", "scripts"), 0o750)
+    yield* fs.chmod(join(bundle, "one"), 0o775)
+    yield* fs.chmod(join(bundle, "two"), 0o775)
+    yield* fs.makeDirectory(join(home, "prompts", "two"), { recursive: true })
+    yield* fs.chmod(join(home, "prompts", "two"), 0o711)
+    yield* initFrom(bundle, home)
+    const modes = yield* Effect.forEach(["one", "one/scripts", "one/scripts/run.sh", "one/private.md", "two"], (path) => mode(join(home, "prompts", path)), { concurrency: 1 })
+    expect(modes).toEqual(["775", "750", "775", "600", "711"])
+    expect(yield* fs.readLink(join(home, "prompts", "one", "link"))).toBe(join(bundle, "one", "scripts", "run.sh"))
+  }))
+
+live("of several faults in one file, the first is reported: table by table, and in a table the unknown keys before the values", () =>
+  Effect.gen(function*() {
+    const cursor = base.replace('"opencode"', '"cursor"')
+    const badKey = base.replace('"EXAMPLE_KEY"', '"1KEY"')
+    const several: ReadonlyArray<readonly [toml: string, sentence: string]> = [
+      [`extra = 1\n` + cursor + docker, "Unknown config root field: extra"],
+      [cursor.replace('harness = "cursor"', 'harness = "cursor"\nmodle = "x"') + docker, "Unknown config defaults field: modle"],
+      [cursor + `timeout = 5\n` + docker, "Config defaults.harness must be one of claude-code, opencode, codex."],
+      [`[defaults]\n`, "Config defaults.harness must be one of claude-code, opencode, codex."],
+      [cursor + docker.replace("3600", "60"), "Config defaults.harness must be one of claude-code, opencode, codex."],
+      [base + docker.replace("cpu = 2", "cpu = 0") + modal.replace("86400", "5"), "Config docker.cpu must be a positive number."],
+      [badKey + docker + `[repositories."bad alias"]\nurl = "u"\n`, "Config openrouter.key_env must name an environment variable."],
+      [base + docker + `[repositories.one]\nurl = ""\n[repositories."bad alias"]\nurl = "u"\n`, "Invalid repository alias: bad alias"],
+      [base + docker + `[repositories.sample]\nurl = ""\nbranch = "x"\n`, "Unknown config repositories.sample field: branch"],
+      [badKey, "Config openrouter.key_env must name an environment variable."]
+    ]
+    for (const [toml, sentence] of several) {
+      expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])
+    }
+  }))
+
+live("a fault of the configuration file is reported before a profile catalog that does not exist", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), base.replace('"v2/pareto"', '""') + docker)
+    const workspace = yield* workspaceAt(home)
+    const fault = yield* Effect.flip(workspace.loadConfig)
+    expect(fault).toBeInstanceOf(ConfigError)
+    expect(fault.message).toBe("Config defaults.audit_profile must be a non-empty string.")
+    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), base + docker)
+    expect((yield* Effect.flip(workspace.loadConfig)).message).toBe(`No profile catalog at ${join(home, "prompts")}. Run ultrafuzz init to install bundled profiles.`)
   }))
 
 const withHomeVariable = (value: string | undefined): string => {

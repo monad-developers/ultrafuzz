@@ -1,5 +1,6 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Effect, Layer, Logger, Schema, type Scope } from "effect"
+import { type Config, Workspace } from "./config"
 import { ProcessConsole } from "./console"
 import { FileSystemFailure } from "./files"
 import { WorkspaceHome } from "./home"
@@ -45,6 +46,9 @@ const workspace = (home: string) => Layer.mergeAll(BunFileSystem.layer, Workspac
 const inRegistry = <A, E>(home: string, use: (registry: RunRegistry["Service"]) => Effect.Effect<A, E, Scope.Scope>): Promise<A> =>
   rejectAsBefore(toPromise(Effect.provide(Effect.scoped(RunRegistry.use(use)), Layer.provide(RunRegistry.layer, workspace(home)))))
 
+const inWorkspace = <A, E>(home: string, use: (workspace: Workspace["Service"]) => Effect.Effect<A, E>): Promise<A> =>
+  rejectAsBefore(toPromise(Effect.provide(Workspace.use(use), Layer.provide(Workspace.layer, workspace(home)))))
+
 const inCatalog = <A, E>(home: string, use: (catalog: ProfileCatalog["Service"]) => Effect.Effect<A, E>): Promise<A> =>
   rejectAsBefore(toPromise(Effect.provide(ProfileCatalog.use(use), Layer.provide(ProfileCatalog.layer, workspace(home)))))
 
@@ -76,3 +80,7 @@ export const stageProfile = (home: string, profile: Profile, destination: string
 
 export const renderPrompt = (home: string, profile: Profile, context: PromptContext): Promise<string> =>
   inCatalog(home, (catalog) => catalog.renderPrompt(profile, context))
+
+export const initWorkspace = (home: string): Promise<void> => inWorkspace(home, (workspace) => workspace.init)
+
+export const loadConfig = (home: string): Promise<Config> => inWorkspace(home, (workspace) => workspace.loadConfig)

@@ -2,16 +2,12 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initWorkspace, loadConfig } from "../src/config";
 import { parseInput } from "../src/cli";
-import { listRuns, readRun, updateRun, withRunOperation, writeRun } from "./support/workspace";
+import { initWorkspace, listRuns, loadConfig, profilesOfWorkspace, readRun, updateRun, withRunOperation, writeRun } from "./support/workspace";
 import type { RunRecord } from "../src/types";
 
 const directories: string[] = [];
-const previousRoot = process.env.ULTRAFUZZ_PROFILE_DIR;
 afterEach(async () => {
-  if (previousRoot === undefined) delete process.env.ULTRAFUZZ_PROFILE_DIR;
-  else process.env.ULTRAFUZZ_PROFILE_DIR = previousRoot;
   await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });
 async function temporary(): Promise<string> {
@@ -60,7 +56,7 @@ test("workspace init installs profiles and preserves user config and profile edi
   const loaded = await loadConfig(home);
   expect(loaded.repositories.sample!.results_repository).toBe("example/results");
   expect(loaded.repositories.sample!.revision).toBe("v1.2.3");
-  expect(process.env.ULTRAFUZZ_PROFILE_DIR).toBe(join(home, "prompts"));
+  expect((await profilesOfWorkspace(home)).map(profile => profile.directory)).toContain(join(home, "prompts/v2/stateful-fuzzing"));
   await writeFile(config, text.replace('harness = "opencode"', 'harness = "unsupported"'));
   await expect(loadConfig(home)).rejects.toThrow("defaults.harness");
   await writeFile(config, text.replace("timeout_seconds = 21600", "timeout_seconds = 60"));

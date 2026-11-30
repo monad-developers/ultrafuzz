@@ -71,4 +71,4 @@ The moved code reads and writes files through the `FileSystem` service of Effect
 
 `toPromise` and `fromPromise` connect code that is not moved to Effect yet. A rejection and a failure keep their sentence in both directions. An Effect that Promise code runs through `toPromise` gets `ProcessConsole` and the logger on stderr, as the program of `runMain` does. The module is deleted when no Promise code is left.
 
-The module also has Promise functions with the names that the modules had before their move. Each one runs the service of the moved module with the production layers, and rejects with the error shape that the callers read today. [Run registry](run-registry.md) lists the shapes for the registry.
+The module also has Promise functions with the names that the modules had before their move. Each one runs the service of the moved module with the production layers, and rejects with the error shape that the callers read today. [Run registry](run-registry.md) lists the shapes for the registry. The functions for profiles take the workspace directory as their first argument, because a catalog belongs to a workspace.

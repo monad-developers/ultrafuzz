@@ -3,17 +3,14 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { endHeldProcess, main } from "../src/cli";
-import { initWorkspace } from "../src/config";
+import { initWorkspace } from "./support/workspace";
 import type { Publisher } from "../src/engine";
 import { unansweredRequest, unansweredRequests, type ExecutorSource } from "../src/executor";
 import { writeRun } from "./support/workspace";
 import type { RunRecord } from "../src/types";
 
 const directories: string[] = [];
-const previousRoot = process.env.ULTRAFUZZ_PROFILE_DIR;
 afterEach(async () => {
-  if (previousRoot === undefined) delete process.env.ULTRAFUZZ_PROFILE_DIR;
-  else process.env.ULTRAFUZZ_PROFILE_DIR = previousRoot;
   delete process.env.ULTRAFUZZ_CLI_TEST_KEY;
   executors = noExecutor; publisher = undefined; timing = undefined;
   setSystemTime(); // Back to the real clock.

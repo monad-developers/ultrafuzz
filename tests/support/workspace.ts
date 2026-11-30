@@ -1,7 +1,7 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { resolve } from "node:path"
 import { Effect, FileSystem, Layer, type Scope } from "effect"
-import { initWorkspace, loadConfig } from "../../src/config"
+import { type Config, Workspace } from "../../src/config"
 import { createEngine } from "../../src/engine"
 import { WorkspaceHome } from "../../src/home"
 import { fromPromise } from "../../src/legacy"
@@ -50,11 +50,15 @@ export const catalogPromises = (root: () => string) => {
   }
 }
 
+export const profilesOfWorkspace = (home: string): Promise<Array<Profile>> =>
+  Effect.runPromise(Effect.provide(ProfileCatalog.use((catalog) => catalog.list), Layer.provide(ProfileCatalog.layer, Layer.mergeAll(files, WorkspaceHome.at(home)))))
+
 export const workspaceAt = (home: string) =>
-  Effect.succeed({
-    init: fromPromise(() => initWorkspace(home)),
-    loadConfig: fromPromise(() => loadConfig(home))
-  })
+  Effect.provide(Workspace.use((workspace) => Effect.succeed(workspace)), Layer.provide(Workspace.layer, Layer.mergeAll(files, WorkspaceHome.at(home))))
+
+export const initWorkspace = (home: string): Promise<void> => Effect.runPromise(Effect.flatMap(workspaceAt(home), (workspace) => workspace.init))
+
+export const loadConfig = (home: string): Promise<Config> => Effect.runPromise(Effect.flatMap(workspaceAt(home), (workspace) => workspace.loadConfig))
 
 export const launchAt = (home: string, options: LaunchOptions) =>
   fromPromise(async () => (await createEngine(home)).launch(options))

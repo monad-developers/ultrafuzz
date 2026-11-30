@@ -5,7 +5,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { initWorkspace } from "../src/config";
+import { initWorkspace } from "./support/workspace";
 import { DockerExecutor, commandRunner } from "../src/docker";
 import { createEngine } from "../src/engine";
 import type { RunRecord } from "../src/types";
@@ -18,7 +18,6 @@ const key = "fake-openrouter-key-for-the-docker-integration-test";
 const minutes = 60_000;
 
 const docker = commandRunner();
-const savedProfiles = process.env.ULTRAFUZZ_PROFILE_DIR;
 const root = enabled ? mkdtempSync(join(tmpdir(), "ultrafuzz-docker-integration-")) : "";
 const home = join(root, "home");
 /** Every run this test launched. Only their containers and volumes are removed at the end. */
@@ -113,7 +112,6 @@ afterAll(async () => {
     await docker(["volume", "rm", name]);
   }
   delete process.env.ULTRAFUZZ_DOCKER_TEST_KEY;
-  if (savedProfiles === undefined) delete process.env.ULTRAFUZZ_PROFILE_DIR; else process.env.ULTRAFUZZ_PROFILE_DIR = savedProfiles;
   rmSync(root, { recursive: true, force: true });
 }, 5 * minutes);
 

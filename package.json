@@ -22,6 +22,7 @@
   },
   "lintPaths": [
     "scripts",
+    "src/config.ts",
     "src/console.ts",
     "src/files.ts",
     "src/home.ts",

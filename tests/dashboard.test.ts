@@ -2,19 +2,16 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
-import { initWorkspace } from "../src/config";
+import { initWorkspace } from "./support/workspace";
 import { serveDashboard } from "../src/dashboard";
 import type { Executor } from "../src/executor";
 import { readRun, writeRun } from "./support/workspace";
 import type { RunRecord } from "../src/types";
 
 const directories: string[] = [], servers: Array<() => void> = [];
-const previousRoot = process.env.ULTRAFUZZ_PROFILE_DIR;
 afterEach(async () => {
   for (const stop of servers.splice(0)) stop();
   setSystemTime(); // Back to the real clock.
-  if (previousRoot === undefined) delete process.env.ULTRAFUZZ_PROFILE_DIR;
-  else process.env.ULTRAFUZZ_PROFILE_DIR = previousRoot;
   await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });
 

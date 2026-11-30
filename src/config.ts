@@ -1,32 +1,22 @@
-import { cp, lstat, mkdir, readFile, writeFile } from "node:fs/promises";
-import { homedir } from "node:os";
-import { basename, join, resolve } from "node:path";
-import { parse } from "smol-toml";
-import { isToolLitter } from "./profiles";
-import { EXECUTORS, HARNESSES, VERSION, type ExecutorName, type ExecutorResources, type Harness } from "./types";
+import { dirname, join, resolve } from "node:path"
+import { Context, Effect, FileSystem, Layer, Option, type PlatformError, Schema, SchemaGetter, SchemaIssue } from "effect"
+import { parse } from "smol-toml"
+import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing } from "./files"
+import { WorkspaceHome } from "./home"
+import { catalogOfWorkspace, isToolLitter } from "./profiles"
+import { EXECUTORS, type ExecutorName, HARNESSES, VERSION } from "./types"
 
-export interface RepositoryConfig {
-  url: string;
-  /** Optional: only needed for runs launched with publication enabled. */
-  results_repository?: string | undefined;
-  scope?: string | undefined;
-  /** Optional commit, tag or branch to audit. Without it the default branch is cloned. */
-  revision?: string | undefined;
-}
-export interface ModalConfig extends ExecutorResources {
-  app: string;
-  environment?: string | undefined;
-}
-export interface Config {
-  defaults: { executor: ExecutorName; harness: Harness; model: string; effort?: string | undefined; audit_profile: string };
-  /** Only the table of the selected executor is required. */
-  docker?: ExecutorResources | undefined;
-  modal?: ModalConfig | undefined;
-  openrouter: { key_env: string };
-  repositories: Record<string, RepositoryConfig>;
-}
+export class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", { message: Schema.String }) {}
 
-const bundledProfilesDirectory = resolve(import.meta.dir, "../profiles");
+export const BundledProfiles = Context.Reference<string>("ultrafuzz/BundledProfiles", {
+  defaultValue: () => resolve(import.meta.dir, "../profiles")
+})
+
+const CONFIG_FILE = "ultrafuzz.toml"
+const OWNER_ONLY_DIRECTORY = 0o700
+const OWNER_ONLY_FILE = 0o600
+const PERMISSION_BITS = 0o7777
+const AUDIT_PROFILE_WHEN_OMITTED = "v2/pareto"
 
 const template = `# Ultrafuzz ${VERSION} — global configuration
 # Experimental release: live runs have completed only with OpenCode on Modal.
@@ -68,95 +58,207 @@ key_env = "OPENROUTER_API_KEY"
 # revision = "a commit, tag or branch" # Optional. The default branch is used without it.
 # Optional: a private GitHub repository for runs launched with --publish.
 # results_repository = "your-org/audit-results"
-`;
+`
 
-export function resolveHome(): string {
-  return resolve(process.env.ULTRAFUZZ_HOME || join(homedir(), ".ultrafuzz"));
-}
+const must = (phrase: string): string => `must be ${phrase}.`
 
-export async function initWorkspace(home: string): Promise<void> {
-  home = resolve(home);
-  await mkdir(home, { recursive: true, mode: 0o700 });
-  await mkdir(join(home, "runs"), { recursive: true, mode: 0o700 });
-  await mkdir(join(home, "prompts"), { recursive: true, mode: 0o700 });
-  // New profiles are installed; local edits and existing config are preserved.
-  await cp(bundledProfilesDirectory, join(home, "prompts"), { recursive: true, force: false, errorOnExist: false, dereference: false, filter: source => !isToolLitter(basename(source)) });
-  try { await writeFile(join(home, "ultrafuzz.toml"), template, { flag: "wx", mode: 0o600 }); }
-  catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
-  process.env.ULTRAFUZZ_PROFILE_DIR = join(home, "prompts");
-}
+const table = { message: must("a TOML table") }
 
-function table(value: unknown, name: string): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error(`Config ${name} must be a TOML table.`);
-  return value as Record<string, unknown>;
-}
-function string(value: unknown, name: string, allowEmpty = false): string {
-  if (typeof value !== "string" || (!allowEmpty && !value.trim())) throw new Error(`Config ${name} must be a ${allowEmpty ? "" : "non-empty "}string.`);
-  return value;
-}
-function optionalString(value: unknown, name: string): string | undefined {
-  return value === undefined ? undefined : string(value, name);
-}
-function positive(value: unknown, name: string, integer = true): number {
-  if (typeof value !== "number" || !Number.isFinite(value) || value <= 0 || (integer && !Number.isInteger(value))) throw new Error(`Config ${name} must be a positive ${integer ? "integer" : "number"}.`);
-  return value;
-}
-function keys(value: Record<string, unknown>, allowed: string[], name: string): void {
-  const unknown = Object.keys(value).filter(key => !allowed.includes(key));
-  if (unknown.length) throw new Error(`Unknown config ${name} field: ${unknown.join(", ")}`);
+const text = (phrase = "a non-empty string") =>
+  Schema.String.annotate({ message: must(phrase) }).check(Schema.makeFilter((value: string) => value.trim() !== "", { message: must(phrase) }))
+
+const positive = (phrase: "a positive integer" | "a positive number") =>
+  Schema.Number.annotate({ message: must(phrase) }).check(
+    Schema.makeFilter((value: number) => Number.isFinite(value) && value > 0 && (phrase === "a positive number" || Number.isInteger(value)), {
+      message: must(phrase)
+    })
+  )
+
+const needed = <S extends Schema.Top>(schema: S, phrase: string) => schema.annotateKey({ messageMissingKey: must(phrase) })
+
+const oneOf = <const L extends ReadonlyArray<string>>(values: L) => Schema.Literals(values).annotate({ message: must(`one of ${values.join(", ")}`) })
+
+const resources = {
+  cpu: needed(positive("a positive number"), "a positive number"),
+  memory_mib: needed(positive("a positive integer"), "a positive integer"),
+  timeout_seconds: needed(
+    positive("a positive integer").check(
+      Schema.isBetween({ minimum: 3600, maximum: 86400 }, { message: "must be between 3600 and 86400, including continuation and export time." })
+    ),
+    "a positive integer"
+  ),
+  image: Schema.optionalKey(text())
 }
 
-export async function loadConfig(home: string): Promise<Config> {
-  home = resolve(home);
-  let text: string;
-  try { text = await readFile(join(home, "ultrafuzz.toml"), "utf8"); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error(`No config at ${join(home, "ultrafuzz.toml")}. Run ultrafuzz init first.`);
-    throw error;
+const withoutGitHubAddress = (repository: string): string =>
+  repository.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "")
+
+const ResultsRepository = text().pipe(
+  Schema.decodeTo(
+    Schema.String.check(Schema.isPattern(/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/, { message: must("a GitHub owner/name") })),
+    { decode: SchemaGetter.transform(withoutGitHubAddress), encode: SchemaGetter.passthrough() }
+  )
+)
+
+const Repository = Schema.Struct({
+  url: needed(text(), "a non-empty string"),
+  results_repository: Schema.optionalKey(ResultsRepository),
+  scope: Schema.optionalKey(text()),
+  revision: Schema.optionalKey(text())
+}).annotate(table)
+
+const RepositoryAlias = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/))
+
+const ConfigFile = Schema.Struct({
+  defaults: needed(
+    Schema.Struct({
+      executor: Schema.optionalKey(oneOf(EXECUTORS)),
+      harness: needed(oneOf(HARNESSES), `one of ${HARNESSES.join(", ")}`),
+      model: needed(Schema.String.annotate({ message: must("a string") }), "a string"),
+      effort: Schema.optionalKey(text()),
+      audit_profile: text().pipe(Schema.withDecodingDefaultKey(Effect.succeed(AUDIT_PROFILE_WHEN_OMITTED)))
+    }).annotate(table),
+    "a TOML table"
+  ),
+  docker: Schema.optionalKey(Schema.Struct(resources).annotate(table)),
+  modal: Schema.optionalKey(
+    Schema.Struct({ ...resources, app: needed(text(), "a non-empty string"), environment: Schema.optionalKey(text()) }).annotate(table)
+  ),
+  openrouter: needed(
+    Schema.Struct({
+      key_env: needed(
+        text().check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/, { message: "must name an environment variable." })),
+        "a non-empty string"
+      )
+    }).annotate(table),
+    "a TOML table"
+  ),
+  repositories: Schema.Record(RepositoryAlias, Repository).annotate(table).pipe(Schema.withDecodingDefaultKey(Effect.succeed({})))
+}).annotate(table)
+
+type ConfigFile = typeof ConfigFile.Type
+
+export interface Config {
+  readonly defaults: ConfigFile["defaults"] & { readonly executor: ExecutorName }
+  readonly docker?: ConfigFile["docker"] | undefined
+  readonly modal?: ConfigFile["modal"] | undefined
+  readonly openrouter: ConfigFile["openrouter"]
+  readonly repositories: ConfigFile["repositories"]
+}
+
+const decodeConfigFile = Schema.decodeUnknownEffect(ConfigFile, { onExcessProperty: "error", errors: "all" })
+
+const UNEXPECTED_KEY = "\u0000unexpected"
+
+const flattened = SchemaIssue.makeFormatterStandardSchemaV1({
+  leafHook: (issue) => issue._tag === "UnexpectedKey" ? UNEXPECTED_KEY : SchemaIssue.defaultLeafHook(issue)
+})
+
+const sentenceOfFirstFault = (issue: SchemaIssue.Issue): string => {
+  const faults = flattened(issue).issues.map((fault) => ({ message: fault.message, path: (fault.path ?? []).map(String) }))
+  const first = faults[0]
+  if (first === undefined) return "Config is invalid."
+  if (first.message !== UNEXPECTED_KEY) return `Config ${first.path.join(".") || "root"} ${first.message}`
+  const parent = first.path.slice(0, -1).join(".")
+  if (parent === "repositories") return `Invalid repository alias: ${first.path.at(-1)}`
+  const unknown = faults.filter((fault) => fault.message === UNEXPECTED_KEY && fault.path.slice(0, -1).join(".") === parent).map((fault) => fault.path.at(-1))
+  return `Unknown config ${parent || "root"} field: ${unknown.join(", ")}`
+}
+
+const defaultExecutor = (tables: { readonly docker?: unknown; readonly modal?: unknown }): ExecutorName =>
+  tables.modal !== undefined && tables.docker === undefined ? "modal" : "docker"
+
+const withoutInheritedKeys = <V>(entries: Readonly<Record<string, V>>): Readonly<Record<string, V>> => Object.assign(Object.create(null), entries)
+
+const withSelectedExecutor = (file: ConfigFile): Effect.Effect<Config, ConfigError> => {
+  const executor = file.defaults.executor ?? defaultExecutor(file)
+  if (file[executor] === undefined) {
+    return Effect.fail(
+      new ConfigError({
+        message: `Config has no [${executor}] table, but defaults.executor is "${executor}". Add a [${executor}] table, or set executor under [defaults] to a configured executor.`
+      })
+    )
   }
-  const config = table(parse(text), "root");
-  keys(config, ["defaults", "docker", "modal", "openrouter", "repositories"], "root");
-  const defaults = table(config.defaults, "defaults"), openrouter = table(config.openrouter, "openrouter");
-  keys(defaults, ["executor", "harness", "model", "effort", "audit_profile"], "defaults");
-  keys(openrouter, ["key_env"], "openrouter");
-  if (!HARNESSES.includes(defaults.harness as Harness)) throw new Error(`Config defaults.harness must be one of ${HARNESSES.join(", ")}.`);
-  if (defaults.executor !== undefined && !EXECUTORS.includes(defaults.executor as ExecutorName)) throw new Error(`Config defaults.executor must be one of ${EXECUTORS.join(", ")}.`);
-  // A table that is present is always checked; only the selected executor's table must be present.
-  const resources = (name: ExecutorName, extra: string[]): { raw: Record<string, unknown>; settings: ExecutorResources } | undefined => {
-    if (config[name] === undefined) return undefined;
-    const raw = table(config[name], name);
-    keys(raw, [...extra, "image", "cpu", "memory_mib", "timeout_seconds"], name);
-    const timeout = positive(raw.timeout_seconds, `${name}.timeout_seconds`);
-    if (timeout < 3600 || timeout > 86400) throw new Error(`Config ${name}.timeout_seconds must be between 3600 and 86400, including continuation and export time.`);
-    return { raw, settings: { cpu: positive(raw.cpu, `${name}.cpu`, false), memory_mib: positive(raw.memory_mib, `${name}.memory_mib`), timeout_seconds: timeout, image: optionalString(raw.image, `${name}.image`) } };
-  };
-  const docker = resources("docker", []), modal = resources("modal", ["app", "environment"]);
-  // Docker is the default. A config that has only a [modal] table and no executor key still selects Modal.
-  const executor = (defaults.executor ?? (modal && !docker ? "modal" : "docker")) as ExecutorName;
-  if (!(executor === "docker" ? docker : modal)) throw new Error(`Config has no [${executor}] table, but defaults.executor is "${executor}". Add a [${executor}] table, or set executor under [defaults] to a configured executor.`);
-  const repositories: Record<string, RepositoryConfig> = Object.create(null);
-  for (const [name, raw] of Object.entries(table(config.repositories ?? {}, "repositories"))) {
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(name)) throw new Error(`Invalid repository alias: ${name}`);
-    const repo = table(raw, `repositories.${name}`);
-    keys(repo, ["url", "results_repository", "scope", "revision"], `repositories.${name}`);
-    const results = optionalString(repo.results_repository, `repositories.${name}.results_repository`)?.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "");
-    if (results !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(results)) throw new Error(`Config repositories.${name}.results_repository must be a GitHub owner/name.`);
-    repositories[name] = { url: string(repo.url, `repositories.${name}.url`), results_repository: results, scope: optionalString(repo.scope, `repositories.${name}.scope`), revision: optionalString(repo.revision, `repositories.${name}.revision`) };
-  }
-  const keyEnv = string(openrouter.key_env, "openrouter.key_env");
-  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(keyEnv)) throw new Error("Config openrouter.key_env must name an environment variable.");
-  const profiles = join(home, "prompts");
-  try {
-    if (!(await lstat(profiles)).isDirectory()) throw new Error(`Profile catalog is not a directory: ${profiles}`);
-    process.env.ULTRAFUZZ_PROFILE_DIR = profiles;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    throw new Error(`No profile catalog at ${profiles}. Run ultrafuzz init to install bundled profiles.`);
-  }
-  return {
-    defaults: { executor, harness: defaults.harness as Harness, model: string(defaults.model, "defaults.model", true), effort: optionalString(defaults.effort, "defaults.effort"), audit_profile: optionalString(defaults.audit_profile, "defaults.audit_profile") ?? "v2/pareto" },
-    ...(docker ? { docker: docker.settings } : {}),
-    ...(modal ? { modal: { ...modal.settings, app: string(modal.raw.app, "modal.app"), environment: optionalString(modal.raw.environment, "modal.environment") } } : {}),
-    openrouter: { key_env: keyEnv }, repositories,
-  };
+  return Effect.succeed({ ...file, defaults: { executor, ...file.defaults }, repositories: withoutInheritedKeys(file.repositories) })
+}
+
+const inWordsOfParser = (cause: unknown): ConfigError => new ConfigError({ message: cause instanceof Error ? cause.message : String(cause) })
+
+const configOf = Effect.fn("Workspace.configOf")(function*(toml: string) {
+  const document = yield* Effect.try({ try: (): unknown => parse(toml), catch: inWordsOfParser })
+  const file = yield* Effect.catchTag(decodeConfigFile(document), "SchemaError", (error) =>
+    Effect.fail(new ConfigError({ message: sentenceOfFirstFault(error.issue) })))
+  return yield* withSelectedExecutor(file)
+})
+
+export class Workspace extends Context.Service<Workspace, {
+  readonly init: Effect.Effect<void, FileSystemFailure>
+  readonly loadConfig: Effect.Effect<Config, ConfigError | FileSystemFailure>
+}>()("ultrafuzz/Workspace") {
+  static readonly layer = Layer.effect(
+    Workspace,
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const home = yield* WorkspaceHome
+      const bundled = yield* BundledProfiles
+      const catalog = catalogOfWorkspace(home)
+
+      const installMissing: (from: string, to: string) => Effect.Effect<void, PlatformError.PlatformError> = Effect.fn("Workspace.installMissing")(
+        function*(from: string, to: string) {
+          for (const entry of yield* fs.readDirectoryEntries(from)) {
+            if (isToolLitter(entry.name)) continue
+            const source = join(from, entry.name)
+            const target = join(to, entry.name)
+            const present = yield* fs.exists(target)
+            if (entry.type === "Directory") {
+              if (!present) yield* fs.makeDirectory(target, { recursive: true })
+              yield* installMissing(source, target)
+              if (!present) yield* fs.chmod(target, (yield* fs.stat(source)).mode & PERMISSION_BITS)
+            } else if (present) {
+              continue
+            } else if (entry.type === "File") {
+              yield* fs.copyFile(source, target)
+            } else if (entry.type === "SymbolicLink") {
+              yield* fs.symlink(resolve(dirname(source), yield* fs.readLink(source)), target)
+            }
+          }
+        }
+      )
+
+      const installMissingBundledProfiles = installMissing(bundled, catalog)
+
+      const writeConfigTemplateUnlessPresent = Effect.catchIf(
+        fs.writeFileString(join(home, CONFIG_FILE), template, { flag: "wx", mode: OWNER_ONLY_FILE }),
+        (error) => error.reason._tag === "AlreadyExists",
+        () => Effect.void
+      )
+
+      const init = Effect.gen(function*() {
+        yield* fs.makeDirectory(home, { recursive: true, mode: OWNER_ONLY_DIRECTORY })
+        yield* fs.makeDirectory(join(home, "runs"), { recursive: true, mode: OWNER_ONLY_DIRECTORY })
+        yield* fs.makeDirectory(catalog, { recursive: true, mode: OWNER_ONLY_DIRECTORY })
+        yield* installMissingBundledProfiles
+        yield* writeConfigTemplateUnlessPresent
+      }).pipe(failInSystemWords, Effect.withSpan("Workspace.init"))
+
+      const requireCatalog = Effect.gen(function*() {
+        const info = yield* ifPresent(fs.lstat(catalog))
+        if (Option.isNone(info)) {
+          return yield* new ConfigError({ message: `No profile catalog at ${catalog}. Run ultrafuzz init to install bundled profiles.` })
+        }
+        if (info.value.type !== "Directory") return yield* new ConfigError({ message: `Profile catalog is not a directory: ${catalog}` })
+      })
+
+      const loadConfig = Effect.gen(function*() {
+        const path = join(home, CONFIG_FILE)
+        const toml = yield* Effect.catchIf(fs.readFileString(path), isMissing, () =>
+          Effect.fail(new ConfigError({ message: `No config at ${path}. Run ultrafuzz init first.` })))
+        const config = yield* configOf(toml)
+        yield* requireCatalog
+        return config
+      }).pipe(failInSystemWords, Effect.withSpan("Workspace.loadConfig"))
+
+      return Workspace.of({ init, loadConfig })
+    })
+  )
 }

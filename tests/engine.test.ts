@@ -2,7 +2,7 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { initWorkspace } from "../src/config";
+import { initWorkspace } from "./support/workspace";
 import { LOST_AFTER, WATCH_ATTEMPTS, createEngine, settled, type WatchOptions } from "../src/engine";
 import { LaunchNotStarted, type Executor, type Observation } from "../src/executor";
 import { dockerInstructions } from "../src/modal";
@@ -12,11 +12,8 @@ import type { Config } from "../src/config";
 import type { ExecutorName, RunRecord } from "../src/types";
 
 const temporary: string[] = [];
-const oldProfileRoot = process.env.ULTRAFUZZ_PROFILE_DIR;
 afterEach(async () => {
   await Promise.all(temporary.splice(0).map(path => rm(path, { recursive: true, force: true })));
-  if (oldProfileRoot === undefined) delete process.env.ULTRAFUZZ_PROFILE_DIR;
-  else process.env.ULTRAFUZZ_PROFILE_DIR = oldProfileRoot;
   delete process.env.ULTRAFUZZ_TEST_MODEL_KEY;
   setSystemTime(); // Back to the real clock.
 });

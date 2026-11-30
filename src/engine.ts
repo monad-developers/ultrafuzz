@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto";
 import { cp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { loadConfig } from "./config";
-import { listRuns, loadProfile, readRun, renderPrompt, stageProfile, updateRun, withRunOperation, withRunOperationOnNewRun, writeRun } from "./legacy";
+import { listRuns, loadConfig, loadProfile, readRun, renderPrompt, stageProfile, updateRun, withRunOperation, withRunOperationOnNewRun, writeRun } from "./legacy";
 import { prepareSource, prepareDependency, stageInputs } from "./source";
 import { environmentSecrets as knownSecrets, prepareArtifacts, redactText } from "./artifacts";
 import { ResultsMerged, publishRun } from "./publish";

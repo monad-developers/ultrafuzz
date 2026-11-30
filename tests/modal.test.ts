@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { initWorkspace } from "../src/config";
+import { initWorkspace } from "./support/workspace";
 import { createEngine } from "../src/engine";
 import { LaunchNotStarted, WORKER_COMMAND, unansweredRequests } from "../src/executor";
 import { readRun } from "./support/workspace";
@@ -25,10 +25,8 @@ if (savedProfilePath === undefined) delete process.env.MODAL_CONFIG_PATH; else p
 
 const repository = resolve(import.meta.dir, "..");
 const temporary: string[] = [];
-const savedProfiles = process.env.ULTRAFUZZ_PROFILE_DIR;
 afterEach(() => {
   for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
-  if (savedProfiles === undefined) delete process.env.ULTRAFUZZ_PROFILE_DIR; else process.env.ULTRAFUZZ_PROFILE_DIR = savedProfiles;
   delete process.env.ULTRAFUZZ_MODAL_UNIT_KEY;
 });
 const scratch = (): string => { const path = mkdtempSync(join(tmpdir(), "ultrafuzz-modal-test-")); temporary.push(path); return path; };

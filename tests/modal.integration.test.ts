@@ -12,7 +12,7 @@ import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, re
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ModalClient } from "modal";
-import { initWorkspace } from "../src/config";
+import { initWorkspace } from "./support/workspace";
 import { createEngine } from "../src/engine";
 import { ModalExecutor } from "../src/modal";
 import type { RunRecord } from "../src/types";
@@ -25,7 +25,6 @@ const target = { url: "https://github.com/rheo-xyz/very-liquid-vaults", revision
 const key = "fake-openrouter-key-for-the-modal-integration-test";
 const minutes = 60_000;
 
-const savedProfiles = process.env.ULTRAFUZZ_PROFILE_DIR;
 const root = enabled ? mkdtempSync(join(tmpdir(), "ultrafuzz-modal-integration-")) : "";
 const home = join(root, "home"), listingHome = join(root, "listing-home");
 /** Every run this test launched. Only their sandboxes and Volumes are removed at the end. */
@@ -126,7 +125,6 @@ afterAll(async () => {
     await client().volumes.delete(id, { allowMissing: true }).catch(error => console.error(`Could not delete Modal Volume ${id}: ${error}`));
   }
   delete process.env.ULTRAFUZZ_MODAL_TEST_KEY;
-  if (savedProfiles === undefined) delete process.env.ULTRAFUZZ_PROFILE_DIR; else process.env.ULTRAFUZZ_PROFILE_DIR = savedProfiles;
   rmSync(root, { recursive: true, force: true });
 }, 10 * minutes);
 

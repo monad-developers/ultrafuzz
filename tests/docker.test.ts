@@ -3,7 +3,7 @@ import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync,
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { Header, c as createTar, t as listTar, x as extractTar, type HeaderData } from "tar";
-import { initWorkspace } from "../src/config";
+import { initWorkspace } from "./support/workspace";
 import { IMAGE_LABEL, READER_LABEL, RUN_LABEL, SCHEMA_LABEL, DockerExecutor, commandRunner, createArguments, unpack, type DockerOptions, type DockerResult, type DockerRunner } from "../src/docker";
 import { createEngine, settled } from "../src/engine";
 import { LaunchNotStarted, WORKER_COMMAND, loadExecutor } from "../src/executor";
@@ -13,10 +13,10 @@ import type { RunRecord, WorkerJob } from "../src/types";
 import { runWorker } from "../src/worker";
 
 const temporary: string[] = [];
-const saved = { path: process.env.PATH, key: process.env.OPENROUTER_API_KEY, profiles: process.env.ULTRAFUZZ_PROFILE_DIR };
+const saved = { path: process.env.PATH, key: process.env.OPENROUTER_API_KEY };
 afterEach(() => {
   for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
-  for (const [name, value] of [["PATH", saved.path], ["OPENROUTER_API_KEY", saved.key], ["ULTRAFUZZ_PROFILE_DIR", saved.profiles]] as const) {
+  for (const [name, value] of [["PATH", saved.path], ["OPENROUTER_API_KEY", saved.key]] as const) {
     if (value === undefined) delete process.env[name]; else process.env[name] = value;
   }
   delete process.env.ULTRAFUZZ_DOCKER_UNIT_KEY;
