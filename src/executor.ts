@@ -1,10 +1,14 @@
-import { join } from "node:path"
+import { join, resolve } from "node:path"
 import { Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
 import type { Config } from "./config"
 import { failInSystemWords } from "./files"
 import { checked, ExecutorName, type ExecutorRecord, RunId, RunRecord, WorkerJob } from "./types"
 
 export const RUN_STORE_MOUNT = "/run-data"
+
+export const PackageRoot = Context.Reference<string>("ultrafuzz/PackageRoot", {
+  defaultValue: () => resolve(import.meta.dir, "..")
+})
 
 const MODAL_SANDBOX_MAX_SECONDS = 86_400
 const COMPLETION_RECORD_SLACK_SECONDS = 300
