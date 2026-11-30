@@ -128,6 +128,109 @@ live("a record without the first end of a continued harness call is read", () =>
     expect((yield* runs.read(ID)).continuation).toEqual({ trigger: "missing-report", sent_at: "2026-11-03T13:00:00Z", minutes_left: 30, exit_code: 0, report_after: true })
   }))
 
+const onlyTheCheckedProperties = {
+  id: ID,
+  schema: "ultrafuzz.run.v2",
+  state: "finished",
+  status: "failed",
+  label: "bare",
+  created_at: "2026-11-03T12:00:00Z",
+  source: { repository: "r" },
+  publication: {},
+  usage: {},
+  executor: { name: "docker", volume_name: "v" },
+  collection: { state: "pending" }
+}
+
+const stored = Effect.fn("stored")(function*(home: string, value: unknown) {
+  const fs = yield* FileSystem.FileSystem
+  yield* fs.makeDirectory(runDirectory(home), { recursive: true })
+  yield* fs.writeFileString(join(runDirectory(home), "run.json"), JSON.stringify(value))
+})
+
+live("a record with only the properties that release 0.2.0 checked is read, listed, written and updated, and it gets no other property", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* stored(home, onlyTheCheckedProperties)
+    const read = yield* runs.read(ID)
+    expect<unknown>(read).toEqual(onlyTheCheckedProperties)
+    expect<unknown>(yield* runs.list).toEqual([onlyTheCheckedProperties])
+    yield* runs.write(read)
+    expect(yield* fs.readFileString(join(runDirectory(home), "run.json"))).toBe(`${JSON.stringify(onlyTheCheckedProperties, null, 2)}\n`)
+    const updated = yield* runs.update(ID, (current) => ({ ...current, label: "renamed" }))
+    expect<unknown>(updated).toEqual({ ...onlyTheCheckedProperties, label: "renamed" })
+    expect(yield* fs.readFileString(join(runDirectory(home), "run.json"))).toBe(`${JSON.stringify({ ...onlyTheCheckedProperties, label: "renamed" }, null, 2)}\n`)
+  }))
+
+live("a property that release 0.2.0 did not check can have any value, as the effort of a launch from the dashboard can", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    const unchecked = {
+      ...record(),
+      ultrafuzz_version: null,
+      harness: { name: "another-harness", model: "example/model", effort: 5 },
+      end: "killed",
+      exit_code: "1",
+      inputs: null,
+      usage: true,
+      publication: "none",
+      collection: { state: "pending" },
+      executor: { name: "modal", volume_name: ID }
+    }
+    yield* stored(home, unchecked)
+    const read = yield* runs.read(ID)
+    expect<unknown>(read).toEqual(unchecked)
+    yield* runs.write(read)
+    expect<unknown>(yield* runs.update(ID, (current) => current)).toEqual(unchecked)
+  }))
+
+live("a record with a fault in a property that release 0.2.0 checked is refused", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    const { schema: _schema, ...withoutSchema } = onlyTheCheckedProperties
+    const { label: _label, ...withoutLabel } = onlyTheCheckedProperties
+    const { source: _source, ...withoutSource } = onlyTheCheckedProperties
+    const { publication: _publication, ...withoutPublication } = onlyTheCheckedProperties
+    const { usage: _usage, ...withoutUsage } = onlyTheCheckedProperties
+    const { executor: _executor, ...withoutExecutor } = onlyTheCheckedProperties
+    const { collection: _collection, ...withoutCollection } = onlyTheCheckedProperties
+    const faulty: ReadonlyArray<unknown> = [
+      null,
+      [],
+      "a record",
+      { ...onlyTheCheckedProperties, id: "20261103-120000-eeeeeeee" },
+      { ...onlyTheCheckedProperties, schema: "ultrafuzz.run.v1" },
+      withoutSchema,
+      { ...onlyTheCheckedProperties, state: "paused" },
+      { ...onlyTheCheckedProperties, status: "unknown" },
+      { ...onlyTheCheckedProperties, label: 1 },
+      withoutLabel,
+      { ...onlyTheCheckedProperties, created_at: null },
+      withoutSource,
+      { ...onlyTheCheckedProperties, source: null },
+      { ...onlyTheCheckedProperties, source: { repository: 1 } },
+      withoutPublication,
+      { ...onlyTheCheckedProperties, publication: null },
+      { ...onlyTheCheckedProperties, publication: "" },
+      withoutUsage,
+      { ...onlyTheCheckedProperties, usage: 0 },
+      { ...onlyTheCheckedProperties, usage: false },
+      withoutExecutor,
+      { ...onlyTheCheckedProperties, executor: { name: "kubernetes", volume_name: "v" } },
+      { ...onlyTheCheckedProperties, executor: { name: "docker", volume_name: 1 } },
+      { ...onlyTheCheckedProperties, executor: { name: "docker" } },
+      withoutCollection,
+      { ...onlyTheCheckedProperties, collection: { state: "skipped" } },
+      { ...onlyTheCheckedProperties, collection: {} }
+    ]
+    const refusals = yield* Effect.forEach(faulty, (value) => Effect.andThen(stored(home, value), Effect.flip(runs.read(ID))), { concurrency: 1 })
+    expect(refusals.map((refusal) => refusal.message)).toEqual(faulty.map(() => `Invalid run record: ${ID}`))
+  }))
+
 live("the registry and a run directory are open to the owner only, and a record is readable by the owner only", () =>
   Effect.gen(function*() {
     const home = yield* temporaryDirectory

@@ -13,6 +13,11 @@ The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` h
 - `list` returns the newest run first, by `created_at`. Of two runs with the same time, the one with the larger ID is first.
 - One record that cannot be read as a record fails `list` for the whole workspace.
 
+## The check of a record
+
+- The registry checks a record on every read, write and update. A record passes when all of these are true: `id` is the ID of the run; `schema` is `ultrafuzz.run.v2`; `state` and `status` each have one of their values; `label` and `created_at` are strings; `source.repository` is a string; `publication` and `usage` are there with any value but `null`, `false`, `0` and the empty string; `executor.name` is `docker` or `modal`; `executor.volume_name` is a string; `collection.state` has one of its values.
+- The registry checks no other property. This is the check of release 0.2.0. The whole schema `RunRecord` would refuse records that release 0.2.0 reads and writes: a record of an earlier version that does not have a field which came later, and the record of a launch from the dashboard whose request has a value of another type, for example a number as `effort`.
+
 ## Writes
 
 - A record is written as `JSON.stringify(record, null, 2)` and one newline. The keys keep the order of the object.
@@ -20,7 +25,7 @@ The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` h
 - `write` replaces the record of a run without reading it. The engine calls it for a new run, and for a recovered run under the operation lock after it found no record.
 - `update` reads the record, calls the update function once, checks the result and writes it, all under the registry lock. So no update is lost when two commands change one run.
 - An update function is synchronous. It runs while the registry lock is held, and a waiter for that lock gives up after about one second, so nothing that waits for a network or a disk may run there. A function that returns a promise is refused: its result is no run record.
-- The record that an update function returns must be valid and must have the ID of the run. Otherwise nothing is written.
+- The record that an update function returns must pass the check of a record, which includes the ID of the run. Otherwise nothing is written.
 - `write` and `update` make the run directory. An update of a run that the registry does not have fails with `RunNotFound` and leaves an empty run directory behind, which `list` skips.
 
 ## Locks
@@ -37,7 +42,7 @@ The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` h
 
 - `InvalidRunId`: the ID has another form.
 - `RunNotFound`: the registry, the run directory or the record does not exist. The message names the registry and the `list` command.
-- `RunRecordDamaged`: the record is a symbolic link, is not JSON, is no valid run record or has another ID than its directory. For text that is not JSON the message is the sentence of the JSON parser. A byte order mark at the start of the file stays in the text, so such a file is not JSON. For the other cases it is `Invalid run record: <id>` or `Run record must not be a symlink: <id>`.
+- `RunRecordDamaged`: the record is a symbolic link, is not JSON, or does not pass the check of a record, which includes that its ID is the name of its directory. For text that is not JSON the message is the sentence of the JSON parser. A byte order mark at the start of the file stays in the text, so such a file is not JSON. For the other cases it is `Invalid run record: <id>` or `Run record must not be a symlink: <id>`.
 - `RunRegistryDamaged`: the registry or a run directory is not a real directory.
 - `FileSystemFailure` and `LockFailed`: every other failure of the file system or of the lock library, in the words and with the code of the system.
 - Code that is not moved to Effect yet tells these cases apart by the `code` of the error. `src/legacy.ts` gives it `ENOENT` for `RunNotFound`, `ELOCKED` for `RunBusy`, the error of the system itself for `FileSystemFailure` and `LockFailed`, and an error without a code for the other cases.

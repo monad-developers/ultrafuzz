@@ -4,7 +4,7 @@ import { Context, type Duration, Effect, FileSystem, Layer, Option, Schema, type
 import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
 import { lock, type LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "./lock"
-import { checked, RunId, RunRecord } from "./types"
+import { checked, Collection, ExecutorName, RunId, RunRecord } from "./types"
 
 export class InvalidRunId extends Schema.TaggedError<InvalidRunId>()("InvalidRunId", { id: Schema.String }) {
   override get message() {
@@ -41,10 +41,28 @@ const CLEANUP_LIMIT: Duration.Input = "10 seconds"
 
 export const isRunId = Schema.is(RunId)
 
-const isRunRecord = checked(RunRecord)
+const Truthy = Schema.Unknown.check(Schema.makeFilter((value: unknown) => Boolean(value)))
+
+const PropertiesThatTheRegistryChecks = Schema.Struct({
+  id: RunId,
+  schema: RunRecord.fields.schema,
+  state: RunRecord.fields.state,
+  status: RunRecord.fields.status,
+  label: Schema.String,
+  created_at: Schema.String,
+  source: Schema.Struct({ repository: Schema.String }),
+  publication: Truthy,
+  usage: Truthy,
+  executor: Schema.Struct({ name: ExecutorName, volume_name: Schema.String }),
+  collection: Schema.Struct({ state: Collection.fields.state })
+})
+
+const hasTheCheckedProperties = checked(PropertiesThatTheRegistryChecks)
+
+const isTrustedAsRunRecord = (stored: unknown): stored is RunRecord => hasTheCheckedProperties(stored)
 
 const recordOf = (stored: unknown, id: string): Effect.Effect<RunRecord, RunRecordDamaged> =>
-  isRunRecord(stored) && stored.id === id ? Effect.succeed(stored) : Effect.fail(new RunRecordDamaged({ id, message: `Invalid run record: ${id}` }))
+  isTrustedAsRunRecord(stored) && stored.id === id ? Effect.succeed(stored) : Effect.fail(new RunRecordDamaged({ id, message: `Invalid run record: ${id}` }))
 
 const notARealDirectory = (path: string): RunRegistryDamaged =>
   new RunRegistryDamaged({ message: `Run registry path must be a directory, not a symlink: ${path}` })
