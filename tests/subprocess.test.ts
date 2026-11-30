@@ -19,6 +19,14 @@ const isAlive = (pid: number): boolean => {
   }
 }
 
+const killOne = (pid: number): void => {
+  try {
+    process.kill(pid, "SIGKILL")
+  } catch {
+    return
+  }
+}
+
 const killGroup = (pid: number): void => {
   try {
     process.kill(-pid, "SIGKILL")
@@ -344,6 +352,36 @@ live("when the scope closes the group gets SIGTERM, so descendants do not outliv
       return { lead: handle.pid, descendant }
     }))
     expect([yield* aliveAfter(pids.lead, "100 millis"), isAlive(pids.descendant)]).toEqual([false, false])
+  }))
+
+live("when a descendant that the signals do not reach keeps a pipe open, closing the scope stops waiting after two grace periods", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const closing = { startedAt: 0 }
+    const pids = yield* Effect.scoped(Effect.gen(function*() {
+      const handle = yield* subprocess.spawn(["sh", "-c", "sleep 300 & echo $!; wait"], { group: "inherited" })
+      const first = yield* handle.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.take(1), Stream.runCollect)
+      closing.startedAt = performance.now()
+      return { lead: handle.pid, descendant: Number([...first].join("")) }
+    }))
+    const waited = performance.now() - closing.startedAt
+    yield* Effect.addFinalizer(() => Effect.sync(() => killOne(pids.descendant)))
+    expect(waited).toBeGreaterThanOrEqual(290)
+    expect(waited).toBeLessThan(2000)
+    expect([isAlive(pids.lead), isAlive(pids.descendant)]).toEqual([false, true])
+  }).pipe(Effect.provideService(KillGrace, "150 millis")))
+
+live("a signal through the handle reaches the group also after the lead has ended", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const handle = yield* subprocess.spawn(["sh", "-c", "sleep 300 & echo $!"])
+    const first = yield* handle.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.take(1), Stream.runCollect)
+    const descendant = Number([...first].join(""))
+    expect(yield* handle.exited).toEqual({ _tag: "Exited", code: 0 })
+    expect(isAlive(descendant)).toBe(true)
+    yield* handle.signal("SIGKILL")
+    expect(yield* handle.closed.pipe(Effect.timeoutOption("3 seconds"))).toEqual(Option.some({ _tag: "Exited", code: 0 }))
+    expect(yield* aliveAfter(descendant, "100 millis")).toBe(false)
   }))
 
 live("a child that nobody reads is held back by the pipe instead of filling the memory of this process", () =>

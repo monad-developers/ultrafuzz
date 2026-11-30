@@ -1,6 +1,6 @@
 # Platform modules
 
-Five modules in `src/` are the only places that touch a foreign API for child processes, lock files, process output, the process entry and Promise code. The rest of the source uses them and stays free of those APIs. This page states the facts that each module rests on. Each fact has a test that names it.
+Five modules in `src/` are the only places that touch a foreign API for child processes, lock files, process output, the process entry and Promise code. The rest of the source uses them and stays free of those APIs. This page states the facts that each module rests on. The tests of each module pin the behaviour of the module. The facts about Bun and about the lock library are the reasons for that behaviour, and no test here pins the library itself.
 
 ## Child processes: `src/subprocess.ts`
 
@@ -12,7 +12,8 @@ The `Subprocess` service starts every child process, through `node:child_process
 - A child leads its own process group unless the caller asks for the inherited group. A signal goes to the whole group, so descendants of the child get it too.
 - The end of a child is a value: `Exited` with the code, or `Signaled` with the signal. `run` adds `TimedOut` for a child that it killed at its time limit, and `OutputLimitReached` for output that passed a byte limit. The output up to the kill is returned.
 - `exited` is the end of the lead process. `closed` comes when its output pipes are closed too. A descendant that holds a pipe keeps `closed` open.
-- When the scope of a spawned child closes before the child has closed, the group gets SIGTERM. After the `KillGrace` period (5 seconds) it gets SIGKILL. After a second period the module stops waiting. Nothing is signalled after the child has closed.
+- When the scope of a spawned child closes before the child has closed, the group gets SIGTERM. After the `KillGrace` period (5 seconds) it gets SIGKILL. After a second period the module stops waiting, because a descendant that the signals do not reach can hold a pipe open. When the scope closes after the child has closed, the release signals nothing.
+- A signal that the caller sends through the handle always goes to the group, also after the lead process has ended, so the caller can end descendants that outlive the lead.
 - A program that cannot start is a `SpawnError`. A redirect file that cannot be opened is a `RedirectError`. Both can carry the code `ENOENT`, and the tag tells them apart.
 - With the output on the parent's stderr, both streams of the child go to file descriptor 2 of this process. With the output in a file, the child writes to the descriptor itself, and the file is readable by its owner only.
 - With the output in a file that has a byte limit, `run` reads the pipe and writes the file itself. A chunk that would pass the limit is not written, so the file is never larger than the limit. The group gets SIGKILL, the rest of the output is dropped, and the ending is `OutputLimitReached`. A chunk that one write call takes only in part is written to its end.
@@ -22,11 +23,12 @@ The `Subprocess` service starts every child process, through `node:child_process
 
 `lock(file, policy)` holds a `proper-lockfile` lock until its scope closes. The lock is the directory `<file>.lock`.
 
-- The library is called without retries. The waits are done by Effect, so an interrupted waiter stops at once. With the retries inside the library, an interrupted waiter kept waiting for the rest of the retry time (1.7 seconds of a 2 second budget in a probe).
+- The library is called without retries. The waits are done by Effect, so an interrupted waiter stops at once. The library cannot stop a wait that it has started: a waiter inside the library waits until the retry time of the library ends.
 - `registryPolicy` gives up after 50 pauses of 20 ms. `operationPolicy` gives up after 120 pauses of 250 ms.
 - A held lock fails with `LockBusy`. Any other failure is a `LockFailed` and is not tried again.
 - A release that fails ends the scope with a defect. The defect is a `LockFailed` with the sentence and the code of the library, and a Promise caller gets it as the rejection. A finalizer has no error channel, and the failure must not be lost. A lock directory that is already gone does not fail the release.
-- The library reads the time with `Date.now()` and compares it with the modification time of the lock directory. A test that moves the system time forward while a lock is held makes the lock look stale.
+- The library reads the time with `Date.now()` and compares it with the modification time of the lock directory. A held lock looks stale when the system time moves forward by more than the stale time of its policy, as `setSystemTime` does in a test.
+- The library checks a held lock on a timer. When the lock directory is gone or belongs to another holder at that check, the library throws from the timer, outside the scope of the lock, and the process ends with an uncaught error. The module does not replace that handler of the library.
 
 ## Process output: `src/console.ts`
 
@@ -40,7 +42,8 @@ The `Subprocess` service starts every child process, through `node:child_process
 
 `runMain` runs the program of an entry point.
 
-- When the program ends, stdout and stderr are closed, and then the process exits. A direct exit cut a megabyte of piped output to 64 KiB or 128 KiB. Without an exit, one live timer holds the process.
+- When the program ends, stdout and stderr are closed, and then the process exits. So a megabyte of output arrives whole at a pipe, also at a reader that starts late. `process.exit` alone does not wait for the output that a pipe has not taken yet.
+- The exit does not wait for a timer that is still alive.
 - The runner prints nothing for a failure. The entry point turns a failure into output, in one place.
 - The exit code is 0 for success, 1 for a failure or a defect, and the code of a `ProcessExit` failure.
 - SIGINT and SIGTERM interrupt the program. Its finalizers run, and the exit code is 130 or 143.
