@@ -1,35 +1,26 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
-import { readdirSync } from "node:fs"
 import { join } from "node:path"
 import { Console, Effect, Fiber, FileSystem, Schema } from "effect"
 import lockfile from "proper-lockfile"
 import {
+  createEngine,
   failure,
   fromPromise,
   initWorkspace,
   LegacyFailure,
   listProfiles,
-  listRuns,
   loadConfig,
-  loadProfile,
-  readRun,
-  renderPrompt,
-  stageProfile,
   stageRuntime,
   startingJob,
   storedRecord,
   toPromise,
-  updateRun,
-  validateRunId,
-  withRunOperation,
-  withRunOperationOnNewRun,
-  writeRun
+  validateRunId
 } from "../src/legacy"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import * as it from "./support/effect"
-import { bundledProfiles, temporaryDirectory } from "./support/workspace"
+import { bundledProfiles, temporaryDirectory, writeRun } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
 
@@ -122,37 +113,48 @@ it.live("Promise code gets a signal that aborts when the Effect is interrupted",
     expect(seen.map((signal) => signal.aborted)).toEqual([true])
   }))
 
+const engineOf = (home: string) =>
+  Effect.promise(async () => {
+    await initWorkspace(home)
+    return createEngine(home, () => Promise.reject(new Error("The test did not expect an executor.")))
+  })
+
 live("Promise code sees a run that the registry does not have as a plain error with the code ENOENT", () =>
   Effect.gen(function*() {
     const home = yield* temporaryDirectory
+    const engine = yield* engineOf(home)
     const sentence = `Run ${ID} was not found in ${join(home, "runs")}. Use ultrafuzz list to see the runs of this workspace.`
     const absent = { plain: true, message: sentence, code: "ENOENT" }
-    expect(shape(yield* rejection(() => readRun(home, ID)))).toEqual(absent)
-    expect(shape(yield* rejection(() => updateRun(home, ID, (current) => current)))).toEqual(absent)
-    expect(shape(yield* rejection(() => withRunOperation(home, "20261103-120000-00000000", async () => "done")))).toMatchObject({ plain: true, code: "ENOENT" })
-    expect(yield* Effect.promise(() => listRuns(home))).toEqual([])
+    expect(shape(yield* rejection(() => engine.status(ID)))).toEqual(absent)
+    expect(shape(yield* rejection(() => engine.cancel(ID)))).toEqual(absent)
+    expect(shape(yield* rejection(() => engine.collect(ID, true)))).toEqual(absent)
+    expect(shape(yield* rejection(() => engine.wait(ID)))).toEqual(absent)
+    expect(yield* Effect.promise(() => engine.list())).toEqual([])
   }))
 
 live("Promise code sees a held lock as a plain error with the code ELOCKED and the words of the lock", () =>
   Effect.gen(function*() {
     const home = yield* temporaryDirectory
-    yield* Effect.promise(() => writeRun(home, record))
+    const engine = yield* engineOf(home)
+    yield* Effect.promise(() => writeRun(home, { ...record, end: "cancelled" }))
     const file = join(home, "runs", ID, "registry")
     yield* Effect.acquireRelease(Effect.promise(() => lockfile.lock(file, { realpath: false })), (release) => Effect.promise(() => release()))
-    const busy = yield* rejection(() => updateRun(home, ID, (current) => current))
+    const busy = yield* rejection(() => engine.status(ID))
     expect(shape(busy)).toEqual({ plain: true, message: "Lock file is already being held", code: "ELOCKED" })
+    expect(failure(ID, busy)).toBe(`Run ${ID}: another command is working on this run.`)
   }))
 
 live("Promise code sees a damaged record and a bad run ID as errors without a code", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const home = yield* temporaryDirectory
+    const engine = yield* engineOf(home)
     yield* Effect.promise(() => writeRun(home, record))
     yield* fs.writeFileString(join(home, "runs", ID, "run.json"), '{"schema":')
-    expect(shape(yield* rejection(() => readRun(home, ID)))).toMatchObject({ message: "JSON Parse error: Unexpected EOF", code: undefined })
+    expect(shape(yield* rejection(() => engine.status(ID)))).toMatchObject({ message: "JSON Parse error: Unexpected EOF", code: undefined })
     yield* fs.writeFileString(join(home, "runs", ID, "run.json"), "{}")
-    expect(shape(yield* rejection(() => readRun(home, ID)))).toMatchObject({ message: `Invalid run record: ${ID}`, code: undefined })
-    expect(shape(yield* rejection(() => readRun(home, "../escape")))).toMatchObject({ message: "Invalid run ID: ../escape", code: undefined })
+    expect(shape(yield* rejection(() => engine.status(ID)))).toMatchObject({ message: `Invalid run record: ${ID}`, code: undefined })
+    expect(shape(yield* rejection(() => engine.status("../escape")))).toMatchObject({ message: "Invalid run ID: ../escape", code: undefined })
     expect(() => validateRunId("../escape")).toThrow("Invalid run ID: ../escape")
     expect(validateRunId(ID)).toBeUndefined()
   }))
@@ -161,30 +163,33 @@ live("Promise code sees a failure of the file system as the error of the system 
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const home = yield* temporaryDirectory
+    const engine = yield* engineOf(home)
     yield* fs.makeDirectory(join(home, "runs", ID), { recursive: true })
     yield* fs.makeDirectory(join(home, "runs", ID, "run.json"))
-    const failure = yield* rejection(() => readRun(home, ID))
-    expect(shape(failure)).toEqual({ plain: true, message: "EISDIR: illegal operation on a directory, read", code: "EISDIR" })
+    const refused = yield* rejection(() => engine.status(ID))
+    expect(shape(refused)).toEqual({ plain: true, message: "EISDIR: illegal operation on a directory, read", code: "EISDIR" })
   }))
 
-live("an operation of Promise code runs under the operation lock and rejects with the error of the operation itself", () =>
+live("Promise code sees the error of an executor itself, not its wrapper, so a code on it can still be read", () =>
   Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
     const home = yield* temporaryDirectory
-    yield* Effect.promise(() => writeRun(home, record))
-    const directory = join(home, "runs", ID)
-    const during = yield* Effect.promise(() => withRunOperation(home, ID, async () => readdirSync(directory).sort()))
-    expect(during).toEqual(["operation.lock", "run.json"])
-    const thrown = Object.assign(new Error("the operation failed"), { code: "ELOCKED" })
-    expect(yield* rejection(() => withRunOperation(home, ID, () => Promise.reject(thrown)))).toBe(thrown)
-    expect((yield* fs.readDirectory(directory)).sort()).toEqual(["run.json"])
-    const other = "20261103-130000-00000000"
-    const inside = yield* Effect.promise(() => withRunOperationOnNewRun(home, other, async () => "made"))
-    expect(inside).toBe("made")
-    expect(yield* fs.readDirectory(join(home, "runs", other))).toEqual([])
+    yield* Effect.promise(() => initWorkspace(home))
+    const thrown = Object.assign(new Error("the executor failed"), { code: "ELOCKED" })
+    const engine = yield* Effect.promise(() =>
+      createEngine(home, async () => ({
+        launch: () => Promise.reject(thrown),
+        observe: () => Promise.reject(thrown),
+        download: () => Promise.reject(thrown),
+        cancel: () => Promise.reject(thrown),
+        recover: () => Promise.reject(thrown)
+      })))
+    yield* Effect.promise(() => writeRun(home, { ...record, state: "running" }))
+    expect(yield* rejection(() => engine.status(ID))).toBe(thrown)
+    expect(yield* rejection(() => engine.cancel(ID))).toBe(thrown)
+    expect(yield* rejection(() => engine.recover())).toBe(thrown)
   }))
 
-live("Promise code reads the profiles of a workspace from its prompts directory, and sees a refusal as an error with the sentence", () =>
+live("Promise code reads the profiles of a workspace from its prompts directory", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const home = yield* temporaryDirectory
@@ -192,18 +197,9 @@ live("Promise code reads the profiles of a workspace from its prompts directory,
     yield* fs.makeDirectory(directory, { recursive: true })
     yield* fs.writeFileString(join(directory, "profile.json"), JSON.stringify({ name: "test/profile", description: "Test profile", harnesses: ["opencode"], available: true }))
     yield* fs.writeFileString(join(directory, "prompt.mdx"), "Review.")
-    const profile = yield* Effect.promise(() => loadProfile(home, "test/profile", "opencode"))
-    expect(yield* Effect.promise(() => listProfiles(home))).toEqual([profile])
-    expect(profile).toEqual({ name: "test/profile", description: "Test profile", harnesses: ["opencode"], available: true, requires_properties: false, directory })
-    expect(yield* Effect.promise(() => stageProfile(home, profile, join(home, "staged")))).toMatch(/^[a-f0-9]{64}$/)
-    const context = { repository: "r", commit: "c", workspace: "/w", output_dir: "/o", reference_dir: "/r", skill_dir: "/s", timeout_seconds: 3600, inputs: [] }
-    expect(yield* Effect.promise(() => renderPrompt(home, profile, context))).toEndWith("\n---\n\nReview.\n")
-    expect(shape(yield* rejection(() => loadProfile(home, "test/profile", "codex")))).toMatchObject({ message: "Profile test/profile does not support codex. Supported: opencode", code: undefined })
-    expect(shape(yield* rejection(() => loadProfile(home, "test")))).toEqual({
-      plain: true,
-      message: `ENOENT: no such file or directory, open '${join(home, "prompts", "test", "profile.json")}'`,
-      code: "ENOENT"
-    })
+    expect(yield* Effect.promise(() => listProfiles(home))).toEqual([
+      { name: "test/profile", description: "Test profile", harnesses: ["opencode"], available: true, requires_properties: false, directory }
+    ])
   }))
 
 live("Promise code makes a workspace and loads its configuration, and sees a refused configuration as an error with the sentence", () =>

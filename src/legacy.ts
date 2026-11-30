@@ -1,5 +1,5 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { Clock, Deferred, Duration, Effect, Layer, Logger, ManagedRuntime, Predicate, Result, Schema, type Scope } from "effect"
+import { Clock, Deferred, Duration, Effect, Layer, Logger, ManagedRuntime, Predicate, Result, Schema } from "effect"
 import { prepareArtifacts } from "./artifacts"
 import { type Config, Workspace } from "./config"
 import { ProcessConsole } from "./console"
@@ -21,13 +21,13 @@ import {
 import { FileSystemFailure } from "./files"
 import { WorkspaceHome } from "./home"
 import { LockFailed } from "./lock"
-import { type Profile, ProfileCatalog, type PromptContext } from "./profiles"
+import { type Profile, ProfileCatalog } from "./profiles"
 import { publishRun, ResultsMerged as ResultsMergedOfPublish } from "./publish"
 import { OutputPackage, PackagingFailed, PublicationFailed, Publisher as PublisherService, redactedSentence, ResultsMerged } from "./reconciler"
 import type { StopSignal } from "./runtime"
 import { prepareDependency, prepareSource, stageInputs } from "./source"
-import { InvalidRunId, isRunId, RunBusy, RunNotFound, RunRegistry, type SynchronousRecordUpdate } from "./store"
-import type { ExecutorName, Harness, LaunchOptions, RunRecord, WorkerJob } from "./types"
+import { InvalidRunId, isRunId, RunBusy, RunNotFound, RunRegistry } from "./store"
+import type { ExecutorName, LaunchOptions, RunRecord, WorkerJob } from "./types"
 
 export class LegacyFailure extends Schema.TaggedError<LegacyFailure>()("LegacyFailure", { cause: Schema.Defect() }) {
   override get message() {
@@ -65,9 +65,6 @@ const rejectAsBefore = <A>(promise: Promise<A>): Promise<A> =>
 
 const workspace = (home: string) => Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home))
 
-const inRegistry = <A, E>(home: string, use: (registry: RunRegistry["Service"]) => Effect.Effect<A, E, Scope.Scope>): Promise<A> =>
-  rejectAsBefore(toPromise(Effect.provide(Effect.scoped(RunRegistry.use(use)), Layer.provide(RunRegistry.layer, workspace(home)))))
-
 const inWorkspace = <A, E>(home: string, use: (workspace: Workspace["Service"]) => Effect.Effect<A, E>): Promise<A> =>
   rejectAsBefore(toPromise(Effect.provide(Workspace.use(use), Layer.provide(Workspace.layer, workspace(home)))))
 
@@ -78,30 +75,7 @@ export function validateRunId(id: string): void {
   if (!isRunId(id)) throw new InvalidRunId({ id })
 }
 
-export const readRun = (home: string, id: string): Promise<RunRecord> => inRegistry(home, (registry) => registry.read(id))
-
-export const listRuns = (home: string): Promise<Array<RunRecord>> => inRegistry(home, (registry) => registry.list)
-
-export const writeRun = (home: string, record: RunRecord): Promise<void> => inRegistry(home, (registry) => registry.write(record))
-
-export const updateRun = (home: string, id: string, update: SynchronousRecordUpdate): Promise<RunRecord> =>
-  inRegistry(home, (registry) => registry.update(id, update))
-
-export const withRunOperation = <T>(home: string, id: string, operation: () => Promise<T>): Promise<T> =>
-  inRegistry(home, (registry) => Effect.andThen(registry.operation(id), fromPromise(operation)))
-
-export const withRunOperationOnNewRun = <T>(home: string, id: string, operation: () => Promise<T>): Promise<T> =>
-  inRegistry(home, (registry) => Effect.andThen(registry.operationOnNewRun(id), fromPromise(operation)))
-
 export const listProfiles = (home: string): Promise<Array<Profile>> => inCatalog(home, (catalog) => catalog.list)
-
-export const loadProfile = (home: string, name: string, harness?: Harness): Promise<Profile> => inCatalog(home, (catalog) => catalog.load(name, harness))
-
-export const stageProfile = (home: string, profile: Profile, destination: string): Promise<string> =>
-  inCatalog(home, (catalog) => catalog.stage(profile, destination))
-
-export const renderPrompt = (home: string, profile: Profile, context: PromptContext): Promise<string> =>
-  inCatalog(home, (catalog) => catalog.renderPrompt(profile, context))
 
 export const initWorkspace = (home: string): Promise<void> => inWorkspace(home, (workspace) => workspace.init)
 
