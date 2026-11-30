@@ -8,6 +8,21 @@ import { EXECUTORS, type ExecutorName, HARNESSES, VERSION } from "./types"
 
 export class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", { message: Schema.String }) {}
 
+export class ProfileInstallBlocked extends Schema.TaggedError<ProfileInstallBlocked>()("ProfileInstallBlocked", {
+  bundled: Schema.String,
+  installed: Schema.String,
+  bundledIs: Schema.Literals(["directory", "no-directory"])
+}) {
+  override get message() {
+    return this.bundledIs === "directory"
+      ? `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${this.installed} with directory ${this.bundled}) ${this.installed}`
+      : `Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ${this.installed} with non-directory ${this.bundled}) ${this.installed}`
+  }
+  get code() {
+    return this.bundledIs === "directory" ? "ERR_FS_CP_DIR_TO_NON_DIR" : "ERR_FS_CP_NON_DIR_TO_DIR"
+  }
+}
+
 export const BundledProfiles = Context.Reference<string>("ultrafuzz/BundledProfiles", {
   defaultValue: () => resolve(import.meta.dir, "../profiles")
 })
@@ -302,7 +317,7 @@ const checkedBeforeProfileCatalog = Effect.fn("Workspace.checkedBeforeProfileCat
 })
 
 export class Workspace extends Context.Service<Workspace, {
-  readonly init: Effect.Effect<void, FileSystemFailure>
+  readonly init: Effect.Effect<void, ProfileInstallBlocked | FileSystemFailure>
   readonly loadConfig: Effect.Effect<Config, ConfigError | FileSystemFailure>
 }>()("ultrafuzz/Workspace") {
   static readonly layer = Layer.effect(
@@ -313,29 +328,34 @@ export class Workspace extends Context.Service<Workspace, {
       const bundled = yield* BundledProfiles
       const catalog = catalogOfWorkspace(home)
 
-      const installMissing: (from: string, to: string) => Effect.Effect<void, PlatformError.PlatformError> = Effect.fn("Workspace.installMissing")(
-        function*(from: string, to: string) {
-          for (const entry of yield* fs.readDirectoryEntries(from)) {
-            if (isToolLitter(entry.name)) continue
-            const source = join(from, entry.name)
-            const target = join(to, entry.name)
-            const present = yield* fs.exists(target)
-            if (entry.type === "Directory") {
-              if (!present) yield* fs.makeDirectory(target, { recursive: true })
-              yield* installMissing(source, target)
-              if (!present) yield* fs.chmod(target, (yield* fs.stat(source)).mode & PERMISSION_BITS)
-            } else if (present) {
-              continue
-            } else if (entry.type === "File") {
-              yield* fs.copyFile(source, target)
-            } else if (entry.type === "SymbolicLink") {
-              yield* fs.symlink(resolve(dirname(source), yield* fs.readLink(source)), target)
-            }
-          }
+      const installUnlessPresent = Effect.fn("Workspace.installUnlessPresent")(function*(entry: FileSystem.DirectoryEntry, placed: { readonly from: string; readonly to: string }) {
+        const installed = yield* ifPresent(fs.lstat(placed.to))
+        if (Option.isSome(installed)) {
+          if (installed.value.type !== "Directory") return
+          return yield* new ProfileInstallBlocked({ bundled: placed.from, installed: placed.to, bundledIs: "no-directory" })
         }
-      )
+        if (entry.type === "File") yield* fs.copyFile(placed.from, placed.to)
+        else if (entry.type === "SymbolicLink") yield* fs.symlink(resolve(dirname(placed.from), yield* fs.readLink(placed.from)), placed.to)
+      })
 
-      const installMissingBundledProfiles = installMissing(bundled, catalog)
+      const installDirectory: (from: string, to: string) => Effect.Effect<void, PlatformError.PlatformError | ProfileInstallBlocked> = Effect.fn(
+        "Workspace.installDirectory"
+      )(function*(from: string, to: string) {
+        const installed = yield* ifPresent(fs.lstat(to))
+        if (Option.isSome(installed) && installed.value.type !== "Directory") {
+          return yield* new ProfileInstallBlocked({ bundled: from, installed: to, bundledIs: "directory" })
+        }
+        if (Option.isNone(installed)) yield* fs.makeDirectory(to, { recursive: true })
+        for (const entry of yield* fs.readDirectoryEntries(from)) {
+          if (isToolLitter(entry.name)) continue
+          const placed = { from: join(from, entry.name), to: join(to, entry.name) }
+          if (entry.type === "Directory") yield* installDirectory(placed.from, placed.to)
+          else yield* installUnlessPresent(entry, placed)
+        }
+        if (Option.isNone(installed)) yield* fs.chmod(to, (yield* fs.stat(from)).mode & PERMISSION_BITS)
+      })
+
+      const installMissingBundledProfiles = installDirectory(bundled, catalog)
 
       const writeConfigTemplateUnlessPresent = Effect.catchIf(
         fs.writeFileString(join(home, CONFIG_FILE), template, { flag: "wx", mode: OWNER_ONLY_FILE }),

@@ -25,7 +25,7 @@ import {
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import * as it from "./support/effect"
-import { temporaryDirectory } from "./support/workspace"
+import { bundledProfiles, temporaryDirectory } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
 
@@ -216,4 +216,18 @@ live("Promise code makes a workspace and loads its configuration, and sees a ref
     yield* fs.remove(join(home, "ultrafuzz.toml"))
     yield* fs.makeDirectory(join(home, "ultrafuzz.toml"))
     expect(shape(yield* rejection(() => loadConfig(home)))).toEqual({ plain: true, message: "EISDIR: illegal operation on a directory, read", code: "EISDIR" })
+  }))
+
+live("Promise code sees an entry in the way of a bundled profile directory as a plain error with the words and the code of the copy of release 0.2.0", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = join(yield* temporaryDirectory, "home")
+    const installed = join(home, "prompts", "v2")
+    yield* fs.makeDirectory(join(home, "prompts"), { recursive: true })
+    yield* fs.writeFileString(installed, "A file of the user.")
+    expect(shape(yield* rejection(() => initWorkspace(home)))).toEqual({
+      plain: true,
+      message: `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${installed} with directory ${join(bundledProfiles, "v2")}) ${installed}`,
+      code: "ERR_FS_CP_DIR_TO_NON_DIR"
+    })
   }))

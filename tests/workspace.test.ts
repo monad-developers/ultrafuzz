@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { Effect, FileSystem, Layer, type PlatformError } from "effect"
-import { BundledProfiles, ConfigError, Workspace } from "../src/config"
+import { BundledProfiles, ConfigError, ProfileInstallBlocked, Workspace } from "../src/config"
 import { resolveHome, WorkspaceHome } from "../src/home"
 import * as it from "./support/effect"
 import { bundledProfiles, launchAt, temporaryDirectory, workspaceAt } from "./support/workspace"
@@ -296,6 +296,97 @@ live("init gives a new directory and a new file the mode of the package, keeps t
     const modes = yield* Effect.forEach(["one", "one/scripts", "one/scripts/run.sh", "one/private.md", "two"], (path) => mode(join(home, "prompts", path)), { concurrency: 1 })
     expect(modes).toEqual(["775", "750", "775", "600", "711"])
     expect(yield* fs.readLink(join(home, "prompts", "one", "link"))).toBe(join(bundle, "one", "scripts", "run.sh"))
+  }))
+
+const bundleOfOneProfile = Effect.fn("bundleOfOneProfile")(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const bundle = join(yield* temporaryDirectory, "profiles")
+  yield* fs.makeDirectory(join(bundle, "one", "skills"), { recursive: true })
+  yield* fs.writeFileString(join(bundle, "one", "prompt.mdx"), "Bundled prompt.")
+  yield* fs.writeFileString(join(bundle, "one", "skills", "guide.md"), "Bundled guide.")
+  return bundle
+})
+
+const directoryInTheWay = (bundled: string, installed: string) => ({
+  message: `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${installed} with directory ${bundled}) ${installed}`,
+  code: "ERR_FS_CP_DIR_TO_NON_DIR"
+})
+
+const refusalOfInit = Effect.fn("refusalOfInit")(function*(bundle: string, home: string) {
+  const refusal = yield* Effect.flip(initFrom(bundle, home))
+  if (!(refusal instanceof ProfileInstallBlocked)) return yield* refusal
+  return { message: refusal.message, code: refusal.code }
+})
+
+live("init refuses a profile catalog that is a link to a directory and installs nothing through the link", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    const outside = yield* temporaryDirectory
+    yield* fs.symlink(outside, join(home, "prompts"))
+    expect(yield* refusalOfInit(bundle, home)).toEqual(directoryInTheWay(bundle, join(home, "prompts")))
+    expect(yield* fs.readDirectory(outside)).toEqual([])
+    expect(yield* fs.exists(join(home, "ultrafuzz.toml"))).toBe(false)
+  }))
+
+live("init refuses a link at the place of a bundled directory and installs nothing through the link", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    const outside = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(home, "prompts"))
+    yield* fs.symlink(outside, join(home, "prompts", "one"))
+    expect(yield* refusalOfInit(bundle, home)).toEqual(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
+    expect(yield* fs.readDirectory(outside)).toEqual([])
+    yield* fs.remove(join(home, "prompts", "one"))
+    yield* fs.symlink(join(outside, "nothing"), join(home, "prompts", "one"))
+    expect(yield* refusalOfInit(bundle, home)).toEqual(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
+    expect(yield* fs.readDirectory(outside)).toEqual([])
+  }))
+
+live("init refuses a file at the place of a bundled directory", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(home, "prompts"))
+    yield* fs.writeFileString(join(home, "prompts", "one"), "A file of the user.")
+    expect(yield* refusalOfInit(bundle, home)).toEqual(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
+    expect(yield* fs.readFileString(join(home, "prompts", "one"))).toBe("A file of the user.")
+  }))
+
+live("init refuses a directory at the place of a bundled file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    const bundled = join(bundle, "one", "prompt.mdx")
+    const installed = join(home, "prompts", "one", "prompt.mdx")
+    yield* fs.makeDirectory(installed, { recursive: true })
+    expect(yield* refusalOfInit(bundle, home)).toEqual({
+      message: `Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ${installed} with non-directory ${bundled}) ${installed}`,
+      code: "ERR_FS_CP_NON_DIR_TO_DIR"
+    })
+    expect(yield* fs.readDirectory(installed)).toEqual([])
+  }))
+
+live("init keeps a link at the place of a bundled file and writes nothing through it, also when its target does not exist", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    const outside = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(home, "prompts", "one", "skills"), { recursive: true })
+    yield* fs.writeFileString(join(outside, "kept.md"), "Outside the workspace.")
+    yield* fs.symlink(join(outside, "nothing.md"), join(home, "prompts", "one", "prompt.mdx"))
+    yield* fs.symlink(join(outside, "kept.md"), join(home, "prompts", "one", "skills", "guide.md"))
+    yield* initFrom(bundle, home)
+    expect(yield* fs.readLink(join(home, "prompts", "one", "prompt.mdx"))).toBe(join(outside, "nothing.md"))
+    expect(yield* fs.readLink(join(home, "prompts", "one", "skills", "guide.md"))).toBe(join(outside, "kept.md"))
+    expect(yield* fs.readDirectory(outside)).toEqual(["kept.md"])
+    expect(yield* fs.readFileString(join(outside, "kept.md"))).toBe("Outside the workspace.")
   }))
 
 const openrouter = `[openrouter]\nkey_env = "EXAMPLE_KEY"\n`
