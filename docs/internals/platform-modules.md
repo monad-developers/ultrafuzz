@@ -61,4 +61,4 @@ The `Subprocess` service starts every child process, through `node:child_process
 
 ## Promise code: `src/legacy.ts`
 
-`toPromise` and `fromPromise` connect code that is not moved to Effect yet. A rejection and a failure keep their sentence in both directions. The module is deleted when no Promise code is left.
+`toPromise` and `fromPromise` connect code that is not moved to Effect yet. A rejection and a failure keep their sentence in both directions. An Effect that Promise code runs through `toPromise` gets `ProcessConsole` and the logger on stderr, as the program of `runMain` does. The module is deleted when no Promise code is left.

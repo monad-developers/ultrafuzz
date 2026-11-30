@@ -1,4 +1,4 @@
-import { Effect, Schema } from "effect"
+import { Effect, Layer, Logger, Schema } from "effect"
 import { ProcessConsole } from "./console"
 
 export class LegacyFailure extends Schema.TaggedError<LegacyFailure>()("LegacyFailure", { cause: Schema.Defect() }) {
@@ -11,4 +11,6 @@ export const fromPromise = Effect.fn("Legacy.fromPromise")(<A>(call: (signal: Ab
   Effect.tryPromise({ try: call, catch: (cause) => new LegacyFailure({ cause }) })
 )
 
-export const toPromise = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(Effect.provide(effect, ProcessConsole))
+const processOutput = Layer.mergeAll(ProcessConsole, Layer.succeed(Logger.LogToStderr, true))
+
+export const toPromise = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(Effect.provide(effect, processOutput))

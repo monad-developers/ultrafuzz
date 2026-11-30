@@ -25,6 +25,14 @@ it.live("an Effect that Promise code runs prints through the process streams, wh
     expect(seen).toMatchObject({ out: "to stdout\n", err: "to stderr\n" })
   }))
 
+it.live("a log line of an Effect that Promise code runs goes to stderr, so it cannot corrupt the output on stdout", () =>
+  Effect.gen(function*() {
+    const logged = Effect.andThen(Effect.logInfo("a stray log line"), Effect.logWarning("a stray warning"))
+    const seen = yield* processOutput(fromPromise(() => toPromise(logged)))
+    expect(seen.out).toBe("")
+    expect(seen.err).toMatch(/^\[\d\d:\d\d:\d\d\.\d{3}\] INFO \(#\d+\): a stray log line\n\[\d\d:\d\d:\d\d\.\d{3}\] WARN \(#\d+\): a stray warning\n$/)
+  }))
+
 it.effect("Effect code gets the value of Promise code, or a failure with the sentence and the cause of the rejection", () =>
   Effect.gen(function*() {
     expect(yield* fromPromise(async () => "value")).toBe("value")
