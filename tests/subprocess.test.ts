@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { writeSync } from "node:fs"
 import { resolve } from "node:path"
 import { type Duration, Effect, Fiber, FileSystem, Layer, Option, Schedule, Stream } from "effect"
-import { exitCode, KillGrace, OutputWrite, SpawnError, Subprocess, WriteError } from "../src/subprocess"
+import { exitCode, KillGrace, OutputWrite, type RunOptions, SpawnError, Subprocess, WriteError } from "../src/subprocess"
 import * as it from "./support/effect"
 
 const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
@@ -47,6 +47,16 @@ const written = Effect.fn("written")(function*(file: string) {
   yield* appears(fs.exists(file))
   return yield* fs.readFileString(file)
 })
+
+const FOREIGN_ID = 12345
+
+const startOutcome = (ids: Pick<RunOptions, "uid" | "gid">) =>
+  Subprocess.use((subprocess) => subprocess.run(["id"], ids)).pipe(
+    Effect.match({
+      onSuccess: () => "started",
+      onFailure: (error) => error instanceof SpawnError ? `SpawnError ${error.code}` : error._tag
+    })
+  )
 
 live("run gives the input, the working directory and the environment to the child, and returns both streams and the exit code", () =>
   Effect.gen(function*() {
@@ -121,16 +131,27 @@ live("an input file that does not exist is a RedirectError, so it cannot be take
     expect(unwritable).toMatchObject({ _tag: "RedirectError", file: `${directory}/no-directory/out`, code: "ENOENT" })
   }))
 
-live("the user and group IDs reach the system: the own IDs work, and other IDs are refused for a caller that is not root", () =>
+live("the user ID and the group ID each reach the system: an own ID alone works, and another ID is refused for a caller that is not root, alone and next to the own ID of the other kind", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
     const uid = process.getuid?.() ?? 0
     const gid = process.getgid?.() ?? 0
-    const own = yield* subprocess.run(["id", "-u"], { uid, gid })
-    expect(own.stdout.trim()).toBe(String(uid))
+    const asUser = yield* subprocess.run(["id", "-u"], { uid })
+    const asGroup = yield* subprocess.run(["id", "-g"], { gid })
+    expect([asUser.stdout.trim(), asGroup.stdout.trim()]).toEqual([String(uid), String(gid)])
     if (uid === 0) return
-    const other = yield* Effect.flip(subprocess.run(["id", "-u"], { uid: 12345, gid: 12345 }))
-    expect(other).toMatchObject({ _tag: "SpawnError", program: "id", code: "EPERM" })
+    const outcomes = yield* Effect.all({
+      otherUser: startOutcome({ uid: FOREIGN_ID }),
+      otherGroup: startOutcome({ gid: FOREIGN_ID }),
+      otherUserWithOwnGroup: startOutcome({ uid: FOREIGN_ID, gid }),
+      otherGroupWithOwnUser: startOutcome({ uid, gid: FOREIGN_ID })
+    }, { concurrency: 1 })
+    expect(outcomes).toEqual({
+      otherUser: "SpawnError EPERM",
+      otherGroup: "SpawnError EPERM",
+      otherUserWithOwnGroup: "SpawnError EPERM",
+      otherGroupWithOwnUser: "SpawnError EPERM"
+    })
   }))
 
 live("a child that a signal ended is a value with the signal, and its output is kept", () =>
