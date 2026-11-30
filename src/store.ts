@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { Context, type Duration, Effect, FileSystem, Layer, Option, Schema, type Scope } from "effect"
-import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing } from "./files"
+import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
 import { lock, type LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "./lock"
 import { checked, RunId, RunRecord } from "./types"
@@ -89,7 +89,7 @@ export class RunRegistry extends Context.Service<RunRegistry, {
         const absent = () => Effect.fail(new RunNotFound({ id, registry }))
         const info = yield* Effect.catchIf(fs.lstat(path), isMissing, absent)
         if (info.type === "SymbolicLink") return yield* new RunRecordDamaged({ id, message: `Run record must not be a symlink: ${id}` })
-        const text = yield* Effect.catchIf(fs.readFileString(path), isMissing, absent)
+        const text = textWithByteOrderMarkKept(yield* Effect.catchIf(fs.readFile(path), isMissing, absent))
         const stored = yield* Effect.try({
           try: (): unknown => JSON.parse(text),
           catch: (cause) => new RunRecordDamaged({ id, message: cause instanceof Error ? cause.message : String(cause) })

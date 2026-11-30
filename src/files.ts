@@ -20,6 +20,10 @@ const inSystemWords = (error: PlatformError.PlatformError): FileSystemFailure =>
     : new FileSystemFailure({ reason: error.message, cause: error })
 }
 
+const utf8WithoutMarkRemoval = new TextDecoder("utf-8", { ignoreBOM: true })
+
+export const textWithByteOrderMarkKept = (bytes: Uint8Array): string => utf8WithoutMarkRemoval.decode(bytes)
+
 export const isMissing = (error: PlatformError.PlatformError): boolean => error.reason._tag === "NotFound"
 
 export const ifPresent = <A, R>(found: Effect.Effect<A, PlatformError.PlatformError, R>): Effect.Effect<Option.Option<A>, PlatformError.PlatformError, R> =>

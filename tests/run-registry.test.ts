@@ -238,6 +238,22 @@ live("a record that is not JSON is refused in the words of the JSON parser", () 
     expect((yield* Effect.flip(runs.read(ID))).message).toBe("JSON Parse error: Unexpected EOF")
   }))
 
+live("a record that starts with a byte order mark is refused in the words of the JSON parser, and an update leaves the file as it is", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const path = join(runDirectory(home), "run.json")
+    const marked = `\uFEFF${yield* fs.readFileString(path)}`
+    yield* fs.writeFileString(path, marked)
+    const refusal = "JSON Parse error: Unrecognized token '\uFEFF'"
+    expect((yield* Effect.flip(runs.read(ID))).message).toBe(refusal)
+    expect((yield* Effect.flip(runs.list)).message).toBe(refusal)
+    expect((yield* Effect.flip(runs.update(ID, (current) => ({ ...current, state: "running" })))).message).toBe(refusal)
+    expect(new TextDecoder("utf-8", { ignoreBOM: true }).decode(yield* fs.readFile(path))).toBe(marked)
+  }))
+
 live("a record that is a symbolic link is refused", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

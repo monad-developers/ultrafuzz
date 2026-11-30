@@ -2,7 +2,7 @@ import { isUtf8 } from "node:buffer"
 import { createHash } from "node:crypto"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
-import { failInSystemWords, type FileSystemFailure, ifPresent } from "./files"
+import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
 import { Harness, type InputRecord } from "./types"
 
@@ -116,7 +116,7 @@ const make = Effect.fn("ProfileCatalog.make")(function*(root: string) {
 
   const described = Effect.fn("ProfileCatalog.described")(function*(directory: string, expectedName: string) {
     const path = join(directory, MANIFEST_FILE)
-    const text = yield* fs.readFileString(path)
+    const text = textWithByteOrderMarkKept(yield* fs.readFile(path))
     const manifest = yield* Effect.try({
       try: (): unknown => JSON.parse(text),
       catch: (cause) => new ProfileError({ message: cause instanceof Error ? cause.message : String(cause) })

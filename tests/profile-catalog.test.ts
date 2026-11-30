@@ -153,6 +153,14 @@ live("a manifest that is not JSON is refused in the words of the JSON parser", (
     expect((yield* Effect.flip(catalog.load("test/profile"))).message).toBe("JSON Parse error: Expected '}'")
   }))
 
+live("a manifest that starts with a byte order mark is refused in the words of the JSON parser", () =>
+  Effect.gen(function*() {
+    const { catalog } = yield* catalogWith({ "profile.json": `\uFEFF${JSON.stringify(manifest)}` })
+    const refusal = "JSON Parse error: Unrecognized token '\uFEFF'"
+    expect((yield* Effect.flip(catalog.load("test/profile"))).message).toBe(refusal)
+    expect((yield* Effect.flip(catalog.list)).message).toBe(refusal)
+  }))
+
 live("a profile with an empty prompt, with a symbolic link or without a manifest or a prompt is refused", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

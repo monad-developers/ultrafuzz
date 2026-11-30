@@ -1,8 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
+import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { Effect, FileSystem } from "effect"
-import { failInSystemWords, FileSystemFailure, isMissing } from "../src/files"
+import { failInSystemWords, FileSystemFailure, isMissing, textWithByteOrderMarkKept } from "../src/files"
 import * as it from "./support/effect"
 import { temporaryDirectory } from "./support/workspace"
 
@@ -36,4 +37,15 @@ live("a path that does not exist can be told apart before the failure is put in 
     expect(yield* failInSystemWords(absent)).toBe("no file")
     const refused = yield* Effect.flip(failInSystemWords(Effect.catchIf(fs.readFileString(directory), isMissing, () => Effect.succeed("no file"))))
     expect(refused.code).toBe("EISDIR")
+  }))
+
+live("the text of a file keeps a byte order mark, as a read with the utf8 encoding of Node keeps it", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const file = join(yield* temporaryDirectory, "marked.json")
+    yield* fs.writeFile(file, Uint8Array.from([0xef, 0xbb, 0xbf, 0x7b, 0x7d]))
+    expect(textWithByteOrderMarkKept(yield* fs.readFile(file))).toBe("\uFEFF{}")
+    expect(textWithByteOrderMarkKept(yield* fs.readFile(file))).toBe(readFileSync(file, "utf8"))
+    expect(yield* fs.readFileString(file)).toBe("{}")
+    expect(textWithByteOrderMarkKept(Uint8Array.from([0x61, 0xff, 0x62]))).toBe("a\uFFFDb")
   }))
