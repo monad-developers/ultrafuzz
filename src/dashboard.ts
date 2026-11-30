@@ -1,6 +1,7 @@
 import { join, resolve } from "node:path";
-import { WATCH_ATTEMPTS, createEngine, failure, settled, type Publisher } from "./engine";
-import { listProfiles, loadConfig, validateRunId, type ExecutorSource } from "./legacy";
+import { WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW as WATCH_ATTEMPTS } from "./engine";
+import { createEngine, failure, listProfiles, loadConfig, validateRunId, type ExecutorSource, type Publisher } from "./legacy";
+import { settled } from "./reconciler";
 import type { LaunchOptions, RunRecord } from "./types";
 
 const webRoot = resolve(import.meta.dir, "../web");

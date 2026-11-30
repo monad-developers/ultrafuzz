@@ -1,8 +1,7 @@
 import { randomBytes } from "node:crypto"
-import { readdir } from "node:fs/promises"
 import { join, resolve } from "node:path"
-import { Console, Context, DateTime, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
-import { environmentSecrets as knownSecrets, redactText } from "./artifacts"
+import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Result, Schema } from "effect"
+import { redactText } from "./artifacts"
 import { Workspace } from "./config"
 import {
   configuredExecutor,
@@ -13,71 +12,31 @@ import {
   RUN_STORE_MOUNT,
   type UnknownExecutor
 } from "./executor"
-import { failInSystemWords, isNonemptyFile } from "./files"
+import { failInSystemWords, ifPresent, isNonemptyFile } from "./files"
 import { WorkspaceHome } from "./home"
-import type { ExecutorSource, Publisher } from "./legacy"
 import { ProfileCatalog, type ProfileError } from "./profiles"
 import {
   type CollectFailure,
   endedWithNothingOnExecutor,
-  LOST_AFTER_UNKNOWN_MS,
   redactedSentence,
   type RegistryFailure,
   RunReconciler,
   settled,
   type StatusFailure
 } from "./reconciler"
+import type { StopSignal } from "./runtime"
 import { isRunId, RunRegistry } from "./store"
 import { EXECUTORS, type ExecutorName, HARNESSES, type InputRecord, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
 
+export const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
+
+const MILLIS_PER_MINUTE = 60_000
+const BUSY_LINE_EVERY_MS = 10 * MILLIS_PER_MINUTE
+const PROGRESS_LINE_EVERY_MS = 10 * MILLIS_PER_MINUTE
+const LONG_STATUS_CALL_NOTICE_EVERY_MS = 10 * MILLIS_PER_MINUTE
 const LISTED_EXCLUDED_PATHS = 50
 const NAMED_EXCLUDED_PATHS = 5
 const SECONDS_KEPT_FOR_CONTINUATION_AND_EXPORT = 1800
-
-const idPattern = /^\d{8}-\d{6}-[a-f0-9]{8}$/;
-const message = (error: unknown) => redactText(error instanceof Error ? error.message : String(error), knownSecrets()).text;
-export { settled };
-export type { Publisher };
-const absent = (error: NodeJS.ErrnoException) => { if (error.code === "ENOENT") return null; throw error; };
-/** Why a status call for a run failed. A busy operation lock is normal during a long collection. */
-export const failure = (id: string, error: unknown) => `Run ${id}: ${(error as NodeJS.ErrnoException).code === "ELOCKED" ? "another command is working on this run" : `the status check failed (${message(error)})`}.`;
-/** A pause that an abort ends early. A timer cannot be longer than 2^31 - 1 ms: a larger value would end at once. */
-const pause = (ms: number, signal?: AbortSignal) => new Promise<void>(resolve => {
-  const end = () => { clearTimeout(timer); signal?.removeEventListener("abort", end); resolve(); };
-  const timer = setTimeout(end, Math.min(ms, 2 ** 31 - 1));
-  signal?.addEventListener("abort", end);
-});
-
-export const LOST_AFTER = LOST_AFTER_UNKNOWN_MS;
-export const WATCH_ATTEMPTS = 5;
-export interface WatchEvent {
-  type: "started" | "ended" | "collected" | "collection_failed" | "published" | "publication_failed" | "gave_up";
-  run: RunRecord;
-  /** On the failure events: the failed attempts in a row for this step of the run, and the limit. */
-  attempt?: number;
-  attempts?: number;
-  /** On `gave_up` after status calls that failed for too long: the last failure. */
-  error?: string;
-}
-/** `run` is null for an ID without a usable record: the registry does not have it, or its record is damaged. */
-export interface WatchRow { id: string; run: RunRecord | null; gave_up: boolean }
-export interface WatchOptions {
-  /** Watch these runs only. Without IDs: the runs of `label`, or every run that is not settled. */
-  ids?: string[];
-  label?: string | undefined;
-  /** The pause between cycles, in milliseconds. */
-  interval?: number;
-  once?: boolean;
-  attempts?: number;
-  /** The pause before the second attempt of a failed collection or publication, in milliseconds. Each later pause is twice as long. */
-  retry?: number | undefined;
-  /** A run is given up when every status call for it failed for this long, in milliseconds. */
-  patience?: number;
-  /** An abort ends the watch after the run that is being refreshed. */
-  signal?: AbortSignal;
-  on?: (event: WatchEvent) => void;
-  sleep?: typeof pause;
-}
 
 export const HostEnvironment = Context.Reference<Readonly<Record<string, string | undefined>>>("ultrafuzz/HostEnvironment", {
   defaultValue: () => process.env
@@ -141,6 +100,110 @@ export class RunIdRefused extends Schema.TaggedError<RunIdRefused>()("RunIdRefus
 
 export class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRefused", { message: Schema.String }) {}
 
+export class WaitGaveUp extends Schema.TaggedError<WaitGaveUp>()("WaitGaveUp", { message: Schema.String }) {}
+
+export const statusFailureSentence = (id: string, failure: { readonly _tag: string; readonly message: string }): string =>
+  `Run ${id}: ${failure._tag === "RunBusy" ? "another command is working on this run" : `the status check failed (${redactedSentence(failure)})`}.`
+
+export type WatchEvent =
+  | { readonly _tag: "Started" | "Ended" | "Collected" | "Published"; readonly run: RunRecord }
+  | { readonly _tag: "CollectionFailed" | "PublicationFailed"; readonly run: RunRecord; readonly attempt: number; readonly attempts: number }
+  | { readonly _tag: "GaveUpAfterFailedAttempts"; readonly run: RunRecord; readonly attempt: number; readonly attempts: number }
+  | { readonly _tag: "GaveUpAfterFailedStatusChecks"; readonly run: RunRecord; readonly error: string }
+
+export type WatchRow =
+  | { readonly _tag: "Watched"; readonly id: string; readonly run: RunRecord; readonly gaveUp: boolean }
+  | { readonly _tag: "Unusable"; readonly id: string }
+
+export type WatchSelection =
+  | { readonly _tag: "Ids"; readonly ids: ReadonlyArray<string> }
+  | { readonly _tag: "Label"; readonly label: string }
+  | { readonly _tag: "Unsettled" }
+
+export interface WatchOptions {
+  readonly selection?: WatchSelection | undefined
+  readonly intervalMs?: number | undefined
+  readonly once?: boolean | undefined
+  readonly maxFailedAttemptsInARow?: number | undefined
+  readonly firstRetryDelayMs?: number | undefined
+  readonly statusFailurePatienceMs?: number | undefined
+  readonly stopAfterCurrentRun?: Deferred.Deferred<StopSignal> | undefined
+  readonly onEvent?: ((event: WatchEvent) => Effect.Effect<void>) | undefined
+}
+
+export interface WaitPatience {
+  readonly pollIntervalMs?: number | undefined
+  readonly failurePatienceMs?: number | undefined
+  readonly busyLockPatienceMs?: number | undefined
+}
+
+interface FailedPolls {
+  readonly firstFailedPollAt: number | null
+  readonly firstNonLockFailureAt: number | null
+  readonly rowOfFailuresReported: boolean
+  readonly busyLineAt: number
+}
+
+const NO_FAILED_POLL: FailedPolls = { firstFailedPollAt: null, firstNonLockFailureAt: null, rowOfFailuresReported: false, busyLineAt: 0 }
+
+type AfterFailedPoll = "give-up" | "report-busy-lock" | "report-row-of-failures" | "stay-silent"
+
+export const afterFailedPoll = (
+  before: FailedPolls,
+  poll: { readonly lockBusy: boolean; readonly at: number },
+  limits: { readonly failurePatienceMs: number; readonly busyLockPatienceMs: number }
+): { readonly failures: FailedPolls; readonly verdict: AfterFailedPoll } => {
+  const failures: FailedPolls = {
+    firstFailedPollAt: before.firstFailedPollAt ?? poll.at,
+    firstNonLockFailureAt: poll.lockBusy ? null : before.firstNonLockFailureAt ?? poll.at,
+    rowOfFailuresReported: poll.lockBusy ? false : before.rowOfFailuresReported,
+    busyLineAt: before.busyLineAt
+  }
+  const failedPollsLastedTooLong = poll.at - (failures.firstFailedPollAt ?? poll.at) >= limits.busyLockPatienceMs
+  const otherFailuresLastedTooLong = failures.firstNonLockFailureAt !== null && poll.at - failures.firstNonLockFailureAt >= limits.failurePatienceMs
+  if (failedPollsLastedTooLong || otherFailuresLastedTooLong) return { failures, verdict: "give-up" }
+  if (poll.lockBusy && poll.at - failures.busyLineAt >= BUSY_LINE_EVERY_MS) return { failures: { ...failures, busyLineAt: poll.at }, verdict: "report-busy-lock" }
+  if (!poll.lockBusy && !failures.rowOfFailuresReported) return { failures: { ...failures, rowOfFailuresReported: true }, verdict: "report-row-of-failures" }
+  return { failures, verdict: "stay-silent" }
+}
+
+interface Attempts {
+  readonly started: boolean
+  readonly failedInARow: number
+  readonly retryAt: number
+  readonly gaveUp: boolean
+}
+
+export const afterStatus = (
+  seen: { readonly before: RunRecord; readonly run: RunRecord; readonly attempts: Attempts },
+  policy: { readonly now: number; readonly firstRetryDelayMs: number; readonly maxFailedAttemptsInARow: number }
+): { readonly events: ReadonlyArray<WatchEvent>; readonly attempts: Attempts } => {
+  const { before, run } = seen
+  const ended = run.state === "finished"
+  const endedInThisCall = ended && before.state !== "finished"
+  const collected = ended && run.collection.state === "collected"
+  const collectedInThisCall = collected && (endedInThisCall || before.collection.state !== "collected")
+  const publishedInThisCall = collected && run.publication.state === "published" && before.publication.state !== "published"
+  const startedInThisCall = run.state === "running" && !seen.attempts.started
+  const events: Array<WatchEvent> = []
+  if (startedInThisCall) events.push({ _tag: "Started", run })
+  if (endedInThisCall) events.push({ _tag: "Ended", run })
+  if (collectedInThisCall) events.push({ _tag: "Collected", run })
+  if (publishedInThisCall) events.push({ _tag: "Published", run })
+  const started = seen.attempts.started || startedInThisCall
+  if (!ended || settled(run)) return { events, attempts: { ...seen.attempts, started, failedInARow: 0 } }
+  const failedBefore = collectedInThisCall ? 0 : seen.attempts.failedInARow
+  const attempt = failedBefore + 1
+  const attempts = policy.maxFailedAttemptsInARow
+  const nextAttemptAt = policy.now + policy.firstRetryDelayMs * 2 ** failedBefore
+  events.push({ _tag: collected ? "PublicationFailed" : "CollectionFailed", run, attempt, attempts })
+  const gaveUp = attempt >= attempts
+  if (gaveUp) events.push({ _tag: "GaveUpAfterFailedAttempts", run, attempt, attempts })
+  return { events, attempts: { started, failedInARow: attempt, retryAt: nextAttemptAt, gaveUp } }
+}
+
+const oldestFirst = (a: RunRecord, b: RunRecord): number => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
+
 const isLabel = (label: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label ?? "") && label !== "." && label !== ".."
 
 const namesAnEnvironmentVariable = (name: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
@@ -172,10 +235,30 @@ export type CancelFailure = RegistryFailure | ExecutorFailure | UnknownExecutor 
 
 export type RecoverFailure = RunIdRefused | RecoveryRefused | RegistryFailure | ExecutorFailure | UnknownExecutor
 
+export type WaitFailure = RegistryFailure | WaitGaveUp
+
+export type WatchFailure = RunIdRefused | RegistryFailure
+
+interface WatchedRun {
+  readonly id: string
+  run: RunRecord | null
+  failingSince: number | null
+  attempts: Attempts
+}
+
+const NO_ATTEMPT: Attempts = { started: false, failedInARow: 0, retryAt: 0, gaveUp: false }
+
+const isOpen = (row: WatchedRun): boolean => row.run !== null && !row.attempts.gaveUp && !settled(row.run)
+
+const rowOf = (row: WatchedRun): WatchRow =>
+  row.run === null ? { _tag: "Unusable", id: row.id } : { _tag: "Watched", id: row.id, run: row.run, gaveUp: row.attempts.gaveUp }
+
 export class Engine extends Context.Service<Engine, {
   readonly list: Effect.Effect<Array<RunRecord>, ListFailure>
   readonly status: (id: string) => Effect.Effect<RunRecord, StatusFailure>
   readonly collect: (request: { readonly id: string; readonly downloadAgain: boolean }) => Effect.Effect<RunRecord, CollectFailure>
+  readonly wait: (id: string, patience?: WaitPatience) => Effect.Effect<RunRecord, WaitFailure>
+  readonly watch: (options?: WatchOptions) => Effect.Effect<Array<WatchRow>, WatchFailure>
   readonly cancel: (id: string) => Effect.Effect<RunRecord, CancelFailure>
   readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Array<RunRecord>, RecoverFailure>
   readonly launch: (options: LaunchOptions) => Effect.Effect<RunRecord, LaunchFailure>
@@ -421,175 +504,174 @@ export class Engine extends Context.Service<Engine, {
         return yield* stageAndSubmit.pipe(Effect.catch(recordFailedLaunch), Effect.catchDefect(recordFailedLaunch))
       })
 
-      return Engine.of({ list: registry.list, status: reconciler.status, collect: reconciler.collect, cancel, recover, launch })
+      const wait = Effect.fn("Engine.wait")(function*(id: string, patience: WaitPatience = {}) {
+        const pollIntervalMs = patience.pollIntervalMs ?? 5000
+        const limits = {
+          failurePatienceMs: patience.failurePatienceMs ?? 10 * MILLIS_PER_MINUTE,
+          busyLockPatienceMs: patience.busyLockPatienceMs ?? 120 * MILLIS_PER_MINUTE
+        }
+        yield* registry.read(id)
+        const polls = { failed: NO_FAILED_POLL }
+        while (true) {
+          const poll = yield* Effect.result(reconciler.status(id))
+          if (Result.isSuccess(poll)) {
+            if (poll.success.state === "finished") return poll.success
+            polls.failed = NO_FAILED_POLL
+          } else {
+            const lockBusy = poll.failure._tag === "RunBusy"
+            const { failures, verdict } = afterFailedPoll(polls.failed, { lockBusy, at: yield* Clock.currentTimeMillis }, limits)
+            polls.failed = failures
+            const sentence = statusFailureSentence(id, poll.failure)
+            if (verdict === "give-up") return yield* new WaitGaveUp({ message: sentence })
+            const minutes = Math.round((lockBusy ? limits.busyLockPatienceMs : limits.failurePatienceMs) / MILLIS_PER_MINUTE)
+            if (verdict !== "stay-silent") yield* Console.error(`${sentence} Still waiting; this command tries again for up to ${minutes} minutes.`)
+          }
+          yield* Effect.sleep(pollIntervalMs)
+        }
+      })
+
+      const longStatusCallNotice = (id: string, since: number) =>
+        Effect.forever(Effect.gen(function*() {
+          yield* Effect.sleep(LONG_STATUS_CALL_NOTICE_EVERY_MS)
+          const minutes = Math.round(((yield* Clock.currentTimeMillis) - since) / MILLIS_PER_MINUTE)
+          yield* Console.error(`Run ${id}: the status call has taken ${minutes} minutes.`)
+        }))
+
+      const statusWithLongCallNotice = Effect.fn("Engine.statusWithLongCallNotice")(function*(id: string) {
+        const notice = yield* Effect.forkChild(longStatusCallNotice(id, yield* Clock.currentTimeMillis))
+        return yield* Effect.ensuring(reconciler.status(id), Fiber.interrupt(notice))
+      })
+
+      const watch = Effect.fn("Engine.watch")(function*(options: WatchOptions = {}) {
+        const selection = options.selection ?? { _tag: "Unsettled" }
+        const intervalMs = options.intervalMs ?? 60_000
+        const statusFailurePatienceMs = options.statusFailurePatienceMs ?? 120 * MILLIS_PER_MINUTE
+        const retries = {
+          firstRetryDelayMs: options.firstRetryDelayMs ?? 2 * MILLIS_PER_MINUTE,
+          maxFailedAttemptsInARow: options.maxFailedAttemptsInARow ?? WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW
+        }
+        const stop = options.stopAfterCurrentRun
+        const stopRequested = stop === undefined ? Effect.succeed(false) : Deferred.isDone(stop)
+        const pauseThatAStopRequestEnds = stop === undefined ? Effect.sleep(intervalMs) : Effect.raceFirst(Effect.sleep(intervalMs), Deferred.await(stop))
+        const tell = (events: ReadonlyArray<WatchEvent>) =>
+          options.onEvent === undefined ? Effect.void : Effect.forEach(events, options.onEvent, { concurrency: 1, discard: true })
+        const rows = new Map<string, WatchedRun>()
+        const reportedAsDamaged = new Set<string>()
+        const cycle = { first: true, listFailureReported: false, progressLineAt: 0 }
+
+        const watchUnlessWatched = (id: string, run: RunRecord | null, started: boolean): void => {
+          if (!rows.has(id)) rows.set(id, { id, run, failingSince: null, attempts: { ...NO_ATTEMPT, started } })
+        }
+
+        const usableRecord = Effect.fn("Engine.usableRecord")(function*(id: string, sentenceWhenAbsent?: string) {
+          const read = yield* Effect.result(registry.read(id))
+          if (Result.isSuccess(read)) return read.success
+          const failure = read.failure
+          if (failure._tag === "RunNotFound") {
+            if (sentenceWhenAbsent !== undefined) yield* Console.error(`Run ${id}: ${sentenceWhenAbsent}.`)
+            return null
+          }
+          const noRetryRepairsIt = failure._tag !== "FileSystemFailure" || failure.code === undefined
+          if (!noRetryRepairsIt) return yield* failure
+          if (!reportedAsDamaged.has(id)) {
+            reportedAsDamaged.add(id)
+            yield* Console.error(`Run ${id}: the record cannot be read (${redactedSentence(failure)}). The watch does not work on this run.`)
+          }
+          return null
+        })
+
+        const adoptRegistryChanges = Effect.fn("Engine.adoptRegistryChanges")(function*(row: WatchedRun) {
+          const held = row.run
+          if (held === null) return
+          const run = yield* Effect.orElseSucceed(usableRecord(row.id, "the record was removed. The watch stops work on this run"), () => held)
+          const anotherCommandChangedIt = run === null || (settled(run) ? row.attempts.gaveUp : settled(held))
+          if (!anotherCommandChangedIt) return
+          row.run = run
+          row.attempts = { ...row.attempts, gaveUp: false, failedInARow: 0, retryAt: 0 }
+        })
+
+        const selected = (run: RunRecord): boolean => selection._tag === "Label" ? run.label === selection.label : !settled(run)
+
+        const selectedRunsOldestFirst = Effect.gen(function*() {
+          const names = Option.getOrElse(yield* ifPresent(fs.readDirectory(runsDirectory)), () => [])
+          const runs: Array<RunRecord> = []
+          for (const name of names) {
+            const run = isRunId(name) ? yield* usableRecord(name) : null
+            if (run !== null && selected(run)) runs.push(run)
+          }
+          return runs.sort(oldestFirst)
+        }).pipe(failInSystemWords)
+
+        const pickUpNewRuns = Effect.gen(function*() {
+          const listed = yield* Effect.result(selectedRunsOldestFirst)
+          if (Result.isSuccess(listed)) {
+            for (const run of listed.success) watchUnlessWatched(run.id, run, cycle.first && run.state === "running")
+            cycle.listFailureReported = false
+            return
+          }
+          if (cycle.first) return yield* listed.failure
+          if (!cycle.listFailureReported) {
+            yield* Console.error(`The run list could not be read (${redactedSentence(listed.failure)}). The watch continues with the runs that it has.`)
+          }
+          cycle.listFailureReported = true
+        })
+
+        const refresh = Effect.fn("Engine.refresh")(function*(row: WatchedRun) {
+          yield* adoptRegistryChanges(row)
+          const before = row.run
+          if (before === null || !isOpen(row) || (yield* Clock.currentTimeMillis) < row.attempts.retryAt) return
+          const checked = yield* Effect.result(statusWithLongCallNotice(row.id))
+          const now = yield* Clock.currentTimeMillis
+          if (Result.isFailure(checked)) {
+            if (row.failingSince === null) {
+              row.failingSince = now
+              yield* Console.error(`${statusFailureSentence(row.id, checked.failure)} The watch tries again at each cycle.`)
+            } else if (now - row.failingSince >= statusFailurePatienceMs) {
+              row.attempts = { ...row.attempts, gaveUp: true }
+              yield* tell([{ _tag: "GaveUpAfterFailedStatusChecks", run: before, error: redactedSentence(checked.failure) }])
+            }
+            return
+          }
+          row.run = checked.success
+          row.failingSince = null
+          const { events, attempts } = afterStatus({ before, run: checked.success, attempts: row.attempts }, { now, ...retries })
+          row.attempts = attempts
+          yield* tell(events)
+        })
+
+        if (selection._tag === "Ids") {
+          for (const id of selection.ids) {
+            if (!isRunId(id)) return yield* new RunIdRefused()
+            const run = yield* usableRecord(id, "this workspace has no such run")
+            watchUnlessWatched(id, run, run?.state === "running")
+          }
+        }
+        while (true) {
+          if (selection._tag !== "Ids") yield* pickUpNewRuns
+          cycle.first = false
+          for (const row of rows.values()) {
+            if (yield* stopRequested) break
+            yield* refresh(row)
+          }
+          for (const row of rows.values()) yield* adoptRegistryChanges(row)
+          const left = [...rows.values()].filter(isOpen)
+          if (options.once || (yield* stopRequested) || left.length === 0) break
+          const now = yield* Clock.currentTimeMillis
+          if (now - cycle.progressLineAt >= PROGRESS_LINE_EVERY_MS) {
+            cycle.progressLineAt = now
+            const failing = left.filter((row) => row.failingSince !== null).length
+            yield* Console.error(
+              `Runs watched: ${rows.size}. Not settled: ${left.length}.${failing ? ` Failing status checks: ${failing}.` : ""} A cycle starts every ${Math.round(intervalMs / 1000)} seconds.`
+            )
+          }
+          yield* pauseThatAStopRequestEnds
+        }
+        return [...rows.values()].map(rowOf)
+      })
+
+      return Engine.of({ list: registry.list, status: reconciler.status, collect: reconciler.collect, wait, watch, cancel, recover, launch })
     })
   )
 
   static readonly layer = Layer.provide(Engine.layerOverReconciler, RunReconciler.layer)
-}
-
-export async function createEngine(home: string, executors?: ExecutorSource, publisher?: Publisher) {
-  home = resolve(home); // Recorded package and report paths are absolute.
-  const { engineRuntime, readRun } = await import("./legacy");
-  const inRuntime = engineRuntime(home, executors, publisher);
-  const service = await inRuntime(Effect.map(Engine, loaded => loaded));
-  const directory = (id: string) => {
-    if (!idPattern.test(id)) throw new Error("Invalid run id");
-    return join(home, "runs", id);
-  };
-  const engine = {
-    list: () => inRuntime(service.list),
-    status: (id: string) => inRuntime(service.status(id)),
-    collect: (id: string, force = false) => inRuntime(service.collect({ id, downloadAgain: force })),
-    /**
-     * Poll until the run ended and was collected. One failed poll does not end a wait of many hours: the network can
-     * fail for a short time, and another command can hold the run's operation lock. `interval`, `patience` and `busy`
-     * are milliseconds. The wait gives up when every poll failed for `patience`. A busy lock shows that a live command
-     * works on the run, and a long collection holds it for longer than `patience`. So polls that find the lock busy
-     * do not count toward `patience`: the wait gives up only when every poll failed for `busy`.
-     */
-    async wait(id: string, { interval = 5000, patience = 10 * 60_000, busy = 2 * 3_600_000 } = {}): Promise<RunRecord> {
-      await readRun(home, id); // An unknown run fails at once.
-      // The first poll of the current row of failed polls, and of the current row of polls that failed for another reason than the lock.
-      let failingSince: number | null = null, brokenSince: number | null = null, brokenLine = false, busyLineAt = 0;
-      const minutes = (ms: number) => Math.round(ms / 60_000);
-      for (;;) {
-        try {
-          const record = await engine.status(id);
-          if (record.state === "finished") return record;
-          failingSince = brokenSince = null; brokenLine = false; busyLineAt = 0;
-        } catch (error) {
-          const time = Date.now(), locked = (error as NodeJS.ErrnoException).code === "ELOCKED";
-          failingSince ??= time;
-          brokenSince = locked ? null : brokenSince ?? time;
-          // A busy poll ends a row of other failures: the next such failure starts a new row with a new count, and gets a new line.
-          if (locked) brokenLine = false;
-          // The last line names the run and the cause.
-          if (time - failingSince >= busy || (brokenSince !== null && time - brokenSince >= patience)) throw new Error(failure(id, error));
-          if (locked && time - busyLineAt >= 10 * 60_000) {
-            // One line for the first busy poll, and one more each ten minutes while the lock stays busy.
-            busyLineAt = time;
-            process.stderr.write(`${failure(id, error)} Still waiting; this command tries again for up to ${minutes(busy)} minutes.\n`);
-          } else if (!locked && !brokenLine) {
-            // One line for a row of failures, not one for each poll.
-            brokenLine = true;
-            process.stderr.write(`${failure(id, error)} Still waiting; this command tries again for up to ${minutes(patience)} minutes.\n`);
-          }
-        }
-        await Bun.sleep(interval);
-      }
-    },
-    /**
-     * Collect many runs as they end. Each cycle calls `status` for every watched run that is not settled, one after
-     * the other. A watch only observes, collects and publishes: it never launches, cancels or deletes. A status call
-     * that fails is tried again at the next cycle, until every call failed for `patience`. A collection or publication
-     * that fails `attempts` times in a row is left alone; the pause before each new attempt is twice the one before.
-     * The watch ends when no watched run is left to refresh. Without IDs, each cycle also picks up the runs that were
-     * launched since the last one.
-     */
-    async watch({ ids = [], label, interval = 60_000, once = false, attempts = WATCH_ATTEMPTS, retry = 2 * 60_000, patience = 2 * 3_600_000, signal, on = () => {}, sleep = pause }: WatchOptions = {}): Promise<WatchRow[]> {
-      type Row = WatchRow & { started: boolean; failures: number; retryAt: number; failingSince: number | null };
-      const rows = new Map<string, Row>(), damaged = new Set<string>();
-      const add = (id: string, run: RunRecord | null, started: boolean) => { if (!rows.has(id)) rows.set(id, { id, run, gave_up: false, started, failures: 0, retryAt: 0, failingSince: null }); };
-      const open = (row: WatchRow) => !!row.run && !row.gave_up && !settled(row.run);
-      /**
-       * The local record of a run, or null when it is absent or damaged. No retry repairs a damaged record, so it is
-       * reported once. An absent record is reported with `absentText`, if given. Other read errors are thrown.
-       */
-      const local = async (id: string, absentText?: string): Promise<RunRecord | null> => {
-        try { return await readRun(home, id); }
-        catch (error) {
-          const code = (error as NodeJS.ErrnoException).code;
-          if (code && code !== "ENOENT") throw error;
-          const text = code ? absentText : damaged.has(id) ? undefined : `the record cannot be read (${message(error)}). The watch does not work on this run`;
-          if (text) process.stderr.write(`Run ${id}: ${text}.\n`);
-          if (!code) damaged.add(id);
-          return null;
-        }
-      };
-      /**
-       * Read the record of a row again. A record that is gone or damaged ends the work on the row: `status` cannot
-       * repair it. Another command can also change a run that the watch
-       * holds as done: a slow launch revives a run that a poll ended as lost, and `collect` completes a run that the
-       * watch gave up. A read error is left to the status call, which reports it.
-       */
-      const sync = async (row: Row) => {
-        if (!row.run) return;
-        const run = await local(row.id, "the record was removed. The watch stops work on this run").catch(() => row.run);
-        if (!run || (settled(run) ? row.gave_up : settled(row.run))) Object.assign(row, { run, gave_up: false, failures: 0, retryAt: 0 });
-      };
-      for (const id of ids) {
-        directory(id); // An invalid ID is an error of the caller, not a run to report.
-        const run = await local(id, "this workspace has no such run");
-        add(id, run, run?.state === "running");
-      }
-      let first = true, unlisted = false, progressAt = 0;
-      for (;;) {
-        if (!ids.length) {
-          try {
-            // Each record is read on its own: one damaged record must not hide the other runs.
-            const runs: RunRecord[] = [];
-            for (const name of await readdir(join(home, "runs")).catch(absent) ?? []) {
-              const run = idPattern.test(name) ? await local(name) : null;
-              if (run && (label === undefined ? !settled(run) : run.label === label)) runs.push(run);
-            }
-            // Oldest first. A run that was already running at the start gets no "started" event.
-            for (const run of runs.sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))) add(run.id, run, first && run.state === "running");
-            unlisted = false;
-          } catch (error) {
-            if (first) throw error;
-            if (!unlisted) process.stderr.write(`The run list could not be read (${message(error)}). The watch continues with the runs that it has.\n`);
-            unlisted = true;
-          }
-        }
-        first = false;
-        for (const row of rows.values()) {
-          if (signal?.aborted) break;
-          await sync(row);
-          if (!open(row) || Date.now() < row.retryAt) continue;
-          const before = row.run!, since = Date.now();
-          // A watch that waits in one long call is not silent.
-          const slow = setInterval(() => process.stderr.write(`Run ${row.id}: the status call has taken ${Math.round((Date.now() - since) / 60_000)} minutes.\n`), 10 * 60_000);
-          let run: RunRecord;
-          try { run = row.run = await engine.status(row.id); }
-          catch (error) {
-            // One line for a row of failures, not one for each cycle.
-            if (row.failingSince === null) {
-              row.failingSince = Date.now();
-              process.stderr.write(`${failure(row.id, error)} The watch tries again at each cycle.\n`);
-            } else if (Date.now() - row.failingSince >= patience) { row.gave_up = true; on({ type: "gave_up", run: before, error: message(error) }); }
-            continue;
-          } finally { clearInterval(slow); }
-          row.failingSince = null;
-          const ended = run.state === "finished", fresh = ended && before.state !== "finished", collected = ended && run.collection.state === "collected";
-          if (run.state === "running" && !row.started) { row.started = true; on({ type: "started", run }); }
-          if (fresh) on({ type: "ended", run });
-          // The publication is a new step with its own attempts.
-          if (collected && (fresh || before.collection.state !== "collected")) { row.failures = 0; on({ type: "collected", run }); }
-          if (collected && run.publication.state === "published" && before.publication.state !== "published") on({ type: "published", run });
-          if (!ended || settled(run)) { row.failures = 0; continue; }
-          // The run ended and something is left: `status` tried the collection or the publication, and it failed.
-          // The attempts move apart, so a short outage of the executor does not use all of them.
-          row.retryAt = Date.now() + retry * 2 ** row.failures++;
-          on({ type: collected ? "publication_failed" : "collection_failed", run, attempt: row.failures, attempts });
-          if (row.failures >= attempts) { row.gave_up = true; on({ type: "gave_up", run, attempt: row.failures, attempts }); }
-        }
-        // The end of the watch and its result use the registry as it is now.
-        for (const row of rows.values()) await sync(row);
-        const left = [...rows.values()].filter(open);
-        if (once || signal?.aborted || !left.length) break;
-        if (Date.now() - progressAt >= 10 * 60_000) {
-          progressAt = Date.now();
-          const failing = left.filter(row => row.failingSince !== null).length;
-          process.stderr.write(`Runs watched: ${rows.size}. Not settled: ${left.length}.${failing ? ` Failing status checks: ${failing}.` : ""} A cycle starts every ${Math.round(interval / 1000)} seconds.\n`);
-        }
-        await sleep(interval, signal);
-      }
-      return [...rows.values()].map(({ id, run, gave_up }) => ({ id, run, gave_up }));
-    },
-    cancel: (id: string) => inRuntime(service.cancel(id)),
-    recover: (id?: string, name?: ExecutorName) => inRuntime(service.recover({ id, executor: name })),
-    launch: (options: LaunchOptions) => inRuntime(service.launch(options)),
-  };
-  return engine;
 }

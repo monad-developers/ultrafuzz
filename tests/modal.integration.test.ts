@@ -13,7 +13,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { ModalClient } from "modal";
 import { initWorkspace } from "./support/workspace";
-import { createEngine } from "../src/engine";
+import { createEngine } from "../src/legacy";
 import { ModalExecutor } from "../src/modal";
 import type { RunRecord } from "../src/types";
 

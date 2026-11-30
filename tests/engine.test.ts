@@ -3,11 +3,16 @@ import { chmod, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { initWorkspace } from "./support/workspace";
-import { LOST_AFTER, WATCH_ATTEMPTS, createEngine, settled, type WatchOptions } from "../src/engine";
-import { LaunchNotStarted } from "../src/executor";
-import type { Executor, Observation } from "../src/legacy";
+import { Effect } from "effect";
+import { WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW as WATCH_ATTEMPTS } from "../src/engine";
+import { LaunchNotStarted, type CancelAnswer, type Observation, type Submission } from "../src/executor";
+import type { WatchOptions } from "../src/legacy";
 import { dockerInstructions } from "../src/modal";
 import { ResultsMerged } from "../src/publish";
+import { LOST_AFTER_UNKNOWN_MS as LOST_AFTER, settled } from "../src/reconciler";
+import { RunBusy } from "../src/store";
+import { createEngine, type FakeExecutor } from "./support/engine";
+import { parked } from "./support/time";
 import { readRun, writeRun } from "./support/workspace";
 import type { Config } from "../src/config";
 import type { ExecutorName, RunRecord } from "../src/types";
@@ -19,7 +24,7 @@ afterEach(async () => {
   setSystemTime(); // Back to the real clock.
 });
 
-class Cloud implements Executor {
+class Cloud implements FakeExecutor {
   private home: string;
   records = new Map<string, RunRecord>();
   reports = new Map<string, string>();
@@ -36,7 +41,7 @@ class Cloud implements Executor {
   onLaunch?: ((record: RunRecord) => Promise<void>) | undefined;
   constructor(home: string) { this.home = home; }
   async prepare(record: RunRecord): Promise<void> { await this.onPrepare?.(record); }
-  async launch(record: RunRecord, stage: string, key: string): Promise<string> {
+  async launch({ record, stagingDirectory: stage, apiKey: key }: Submission): Promise<string> {
     expect((await readRun(this.home, record.id)).state).toBe("launching");
     expect(await readFile(join(stage, "job.json"), "utf8")).not.toContain(key);
     expect((await readFile(join(stage, "prompt.txt"), "utf8"))).toContain("/run-data/outputs/raw");
@@ -49,9 +54,9 @@ class Cloud implements Executor {
     this.observations++;
     if (this.observation) return this.observation;
     const remote = this.records.get(record.id)!;
-    return { code: remote.state === "finished" ? 0 : null, runtime_id: `sb-${record.id}`, complete: remote.state === "finished" ? remote : null };
+    return remote.state === "finished" ? { _tag: "Completed", record: remote, runtimeId: `sb-${record.id}` } : { _tag: "Alive", runtimeId: `sb-${record.id}` };
   }
-  async download(record: RunRecord, destination: string): Promise<RunRecord["omitted"]> {
+  async downloadOutputs({ record, destination }: { record: RunRecord; destination: string }): Promise<RunRecord["omitted"]> {
     this.downloads++;
     await this.onDownload?.();
     if (this.downloadFailure) throw new Error(this.downloadFailure);
@@ -65,8 +70,8 @@ class Cloud implements Executor {
   }
   /** False models a platform that knows no runtime of the run, as with other credentials. */
   known = true;
-  async cancel(record: RunRecord) { this.cancelled.push(record.id); return this.known; }
-  async recover(_config: Config, id?: string) { return [...this.records.values()].filter(record => !id || record.id === id).map(record => structuredClone(record)); }
+  async cancel(record: RunRecord): Promise<CancelAnswer> { this.cancelled.push(record.id); return this.known ? "stop-requested" : "runtime-unknown"; }
+  async recoverRecords({ id }: { config: Config; id?: string | undefined }) { return [...this.records.values()].filter(record => !id || record.id === id).map(record => structuredClone(record)); }
   /** `end` is what the worker wrote. A worker that a stop request reached writes "cancelled" itself. */
   finish(id: string, report?: string, end: RunRecord["end"] = "completed", code = 0) {
     const record = this.records.get(id)!;
@@ -307,7 +312,7 @@ test("wait keeps polling after a failed status call and gives up only after a lo
     lines.length = 0; polls = 0;
     const status = engine.status;
     engine.status = async id => {
-      if (++polls === 1) throw Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" });
+      if (++polls === 1) throw new RunBusy({ id, lock: "operation" });
       cloud.finish(busy.id, "# Report");
       return status(id);
     };
@@ -321,7 +326,7 @@ test("wait keeps polling after a failed status call and gives up only after a lo
     let tries = 0;
     engine.status = async id => {
       setSystemTime(new Date(Date.now() + 4 * 60_000));
-      if (++tries <= 8) throw Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" });
+      if (++tries <= 8) throw new RunBusy({ id, lock: "operation" });
       cloud.finish(held.id, "# Report");
       return status(id);
     };
@@ -334,7 +339,7 @@ test("wait keeps polling after a failed status call and gives up only after a lo
     polls = 0;
     // A wait that does not give up gets an end after 100 polls, so a fault here fails this test and does not hold the others.
     const ended = (run: RunRecord): RunRecord => ({ ...run, state: "finished" });
-    engine.status = async () => { if (++polls > 100) return ended(stuck); setSystemTime(new Date(Date.now() + 30 * 60_000)); throw Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" }); };
+    engine.status = async () => { if (++polls > 100) return ended(stuck); setSystemTime(new Date(Date.now() + 30 * 60_000)); throw new RunBusy({ id: stuck.id, lock: "operation" }); };
     await expect(engine.wait(stuck.id, { interval: 1 })).rejects.toThrow(`Run ${stuck.id}: another command is working on this run.`);
     // Polls are 30 minutes apart: poll 5 is the first that is 2 hours after poll 1.
     expect(polls).toBe(5);
@@ -344,7 +349,7 @@ test("wait keeps polling after a failed status call and gives up only after a lo
     engine.status = async () => {
       if (++polls > 100) return ended(mixed);
       setSystemTime(new Date(Date.now() + 6 * 60_000));
-      throw polls % 2 ? new Error(`failure ${polls}`) : Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" });
+      throw polls % 2 ? new Error(`failure ${polls}`) : new RunBusy({ id: mixed.id, lock: "operation" });
     };
     await expect(engine.wait(mixed.id, { interval: 1 })).rejects.toThrow(`Run ${mixed.id}: `);
     // No row of other failures reaches 10 minutes, so the 2 hours of failed polls end the wait: poll 21 is 120 minutes after poll 1.
@@ -359,7 +364,7 @@ test("wait keeps polling after a failed status call and gives up only after a lo
     engine.status = async () => {
       if (++polls > 100) return ended(again);
       setSystemTime(new Date(Date.now() + 3 * 60_000));
-      throw polls === 2 ? Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" }) : new Error(`failure ${polls}`);
+      throw polls === 2 ? new RunBusy({ id: again.id, lock: "operation" }) : new Error(`failure ${polls}`);
     };
     // Poll 1 fails, poll 2 finds the lock busy, and polls 3 to 7 fail: poll 7 is the first that is 10 minutes or more after poll 3.
     await expect(engine.wait(again.id, { interval: 1 })).rejects.toThrow(`Run ${again.id}: the status check failed (failure 7).`);
@@ -394,8 +399,8 @@ test("a wait for a run that this machine does not know fails at once, before the
 });
 
 /**
- * Run a watch without a real pause: `between` runs in place of each pause, with the number of the cycle that ended
- * and the events so far. A failed collection or publication is tried again in the next cycle, unless `retry` is set.
+ * Run a watch on the test clock, without a real pause: `between` runs in place of each pause, with the number of the cycle that ended
+ * and the events so far. The system time is the real one again when the watch has ended. A failed collection or publication is tried again in the next cycle, unless `retry` is set.
  * Events come back as "<label> <type> [attempt]", next to the lines that the watch wrote to stderr.
  */
 async function watching(engine: Awaited<ReturnType<typeof createEngine>>, options: WatchOptions = {}, between: (cycle: number, events: string[]) => unknown = () => {}) {
@@ -403,8 +408,8 @@ async function watching(engine: Awaited<ReturnType<typeof createEngine>>, option
   let cycles = 0;
   process.stderr.write = ((chunk: string | Uint8Array) => { lines.push(String(chunk)); return true; }) as typeof process.stderr.write;
   try {
-    const rows = await engine.watch({ retry: 0, ...options, on: ({ type, run, attempt }) => { events.push([run.label, type, attempt].filter(Boolean).join(" ")); },
-      sleep: async () => { if (++cycles > 20) throw new Error("The watch did not end."); await between(cycles, events); } });
+    const rows = await engine.watchWithPausesReplaced({ retry: 0, ...options, on: ({ type, run, attempt }) => { events.push([run.label, type, attempt].filter(Boolean).join(" ")); } },
+      async () => { if (++cycles > 20) throw new Error("The watch did not end."); await between(cycles, events); });
     return { rows, events, lines, cycles };
   } finally { process.stderr.write = write; }
 }
@@ -447,7 +452,7 @@ test("watch continues after failed status calls and reports each row of failures
     const call = calls[id] = (calls[id] ?? 0) + 1;
     // The network fails in cycles 1, 2 and 4. Another command holds the lock of the second run in cycle 1.
     if (id === flaky.id && [1, 2, 4].includes(call)) throw new Error("14 UNAVAILABLE: connection lost");
-    if (id === busy.id && call === 1) throw Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" });
+    if (id === busy.id && call === 1) throw new RunBusy({ id, lock: "operation" });
     return status(id);
   };
   const { rows, events, lines, cycles } = await watching(engine, {}, cycle => {
@@ -489,10 +494,10 @@ test("watch gives up a run after five failed collections in a row and continues 
   const broken = await engine.launch({ repository: "example", label: "broken" });
   const other = await engine.launch({ repository: "example", label: "other" });
   cloud.finish(broken.id, "# Report");
-  const download = cloud.download.bind(cloud);
+  const download = cloud.downloadOutputs.bind(cloud);
   let failed = 0;
-  cloud.download = async (record, destination) => {
-    if (record.id !== broken.id) return download(record, destination);
+  cloud.downloadOutputs = async ({ record, destination }) => {
+    if (record.id !== broken.id) return download({ record, destination });
     failed++;
     throw new Error("Store is gone");
   };
@@ -734,7 +739,7 @@ test("watch refreshes a run again when a slow launch revived it after a lost ver
   // The submission of the second run takes 31 minutes. In that time the platform does not know the run.
   let submitting = false, release = () => {}, launching: Promise<RunRecord> | undefined, slow: RunRecord | undefined;
   const observe = cloud.observe.bind(cloud), submitted = Promise.withResolvers<void>();
-  cloud.observe = async record => record.label === "slow" && submitting ? { code: undefined, complete: null } : observe(record);
+  cloud.observe = async record => record.label === "slow" && submitting ? { _tag: "Unknown" } : observe(record);
   cloud.onLaunch = async record => {
     if (record.label !== "slow") return;
     submitting = true;
@@ -759,13 +764,13 @@ test("a run that the watch gave up is settled in the result when another command
   const broken = await engine.launch({ repository: "example", label: "broken" });
   const other = await engine.launch({ repository: "example", label: "other" });
   cloud.finish(broken.id, "# Report");
-  const download = cloud.download.bind(cloud);
+  const download = cloud.downloadOutputs.bind(cloud);
   let repaired = false;
-  cloud.download = async (record, destination) => {
+  cloud.downloadOutputs = async ({ record, destination }) => {
     if (record.id === broken.id && !repaired) throw new Error("Store is not ready");
     // The store works again, and `collect` is used for the first run while the watch collects the last run.
     if (record.id === other.id) { repaired = true; await engine.collect(broken.id); }
-    return download(record, destination);
+    return download({ record, destination });
   };
   const { rows, events } = await watching(engine, { attempts: 2 }, cycle => { if (cycle === 2) cloud.finish(other.id, "# Report"); });
   expect(events).toEqual(["broken ended", "broken collection_failed 1", "broken collection_failed 2", "broken gave_up 2", "other ended", "other collected"]);
@@ -775,17 +780,25 @@ test("a run that the watch gave up is settled in the result when another command
 test("watch writes a line when one status call takes long", async () => {
   const { engine } = await fixture({ results: false });
   const run = await engine.launch({ repository: "example", label: "long" });
-  const status = engine.status, timers = { set: globalThis.setInterval, clear: globalThis.clearInterval };
-  const started: Array<[() => void, number]> = [], cleared: unknown[] = [];
-  // The call takes 20 minutes. The timer of the watch runs once in that time.
-  engine.status = async id => { setSystemTime(new Date(Date.now() + 20 * 60_000)); started[0]![0](); return status(id); };
-  globalThis.setInterval = ((callback: () => void, ms: number) => { started.push([callback, ms]); return "timer"; }) as unknown as typeof setInterval;
-  globalThis.clearInterval = ((timer: unknown) => { cleared.push(timer); }) as typeof clearInterval;
-  try {
-    const { lines } = await watching(engine, { once: true });
-    expect(lines).toEqual([`Run ${run.id}: the status call has taken 20 minutes.\n`]);
-    expect([started.map(([, ms]) => ms), cleared]).toEqual([[10 * 60_000], ["timer"]]);
-  } finally { Object.assign(globalThis, { setInterval: timers.set, clearInterval: timers.clear }); }
+  const status = engine.status, early: string[] = [], asleepInPause: number[] = [];
+  // The call takes 20 minutes. The notice of the watch waits ten minutes of the test clock, and it runs once in that time:
+  // one millisecond before the ten minutes nothing is written, and the system time is ten minutes further when it runs.
+  engine.status = async id => {
+    const clock = engine.clockOfTheWatch(), capture = process.stderr.write;
+    process.stderr.write = ((chunk: string | Uint8Array) => { early.push(String(chunk)); return capture.call(process.stderr, chunk); }) as typeof process.stderr.write;
+    await Effect.runPromise(clock.asleep(10 * 60_000));
+    await Effect.runPromise(clock.advance(10 * 60_000 - 1));
+    process.stderr.write = capture;
+    setSystemTime(new Date(Date.now() + 10 * 60_000));
+    await Effect.runPromise(clock.advance(1));
+    return status(id);
+  };
+  const { lines } = await watching(engine, { once: true });
+  expect(lines).toEqual([`Run ${run.id}: the status call has taken 20 minutes.\n`]);
+  // The notice ends with the call: in the pause after it, no fiber of the watch waits for the next ten minutes.
+  const stop = new AbortController();
+  await watching(engine, { signal: stop.signal }, () => { asleepInPause.push(...parked()); stop.abort(); });
+  expect([early, asleepInPause]).toEqual([[], []]);
 });
 
 test("the pause of a watch is real, also for an interval that is too long for a timer", async () => {
@@ -891,7 +904,7 @@ test("a runtime that exits or disappears without a completion record ends the ru
   const { cloud, engine } = await fixture({ results: false });
   const killed = await engine.launch({ repository: "example", label: "killed" });
   // An out-of-memory kill or the deadline timer: the runtime has an exit code and the store has no record.
-  cloud.observation = { code: 137, runtime_id: "sb-killed", complete: null };
+  cloud.observation = { _tag: "Exited", code: 137, runtimeId: "sb-killed" };
   const ended = await engine.status(killed.id);
   expect(ended).toMatchObject({ state: "finished", status: "failed", end: "error", exit_code: 137, collection: { state: "collected", report: null } });
   expect(ended.error).toContain("Worker exited without a completion record");
@@ -899,7 +912,7 @@ test("a runtime that exits or disappears without a completion record ends the ru
   expect(cloud.downloads).toBe(1);
 
   // A young launch that the platform does not know yet is left alone. A running run that it lost is ended.
-  cloud.observation = { code: undefined, complete: null };
+  cloud.observation = { _tag: "Unknown" };
   let during: RunRecord | undefined;
   cloud.onLaunch = async record => { during = await engine.status(record.id); };
   const lost = await engine.launch({ repository: "example", label: "lost" });
@@ -917,9 +930,9 @@ test("a runtime that exits or disappears without a completion record ends the ru
     expect(await engine.status(lost.id)).toMatchObject({ state: "running", unknown_since: doubt.unknown_since });
     expect(cloud.downloads).toBe(1);
     // An answer that knows the run again starts the count anew.
-    cloud.observation = { code: null, runtime_id: "sb-back", complete: null };
+    cloud.observation = { _tag: "Alive", runtimeId: "sb-back" };
     expect((await engine.status(lost.id)).unknown_since).toBeUndefined();
-    cloud.observation = { code: undefined, complete: null };
+    cloud.observation = { _tag: "Unknown" };
     const again = await engine.status(lost.id);
     expect(again.state).toBe("running");
     setSystemTime(new Date(Date.parse(again.unknown_since!) + LOST_AFTER - 1000));
@@ -942,7 +955,7 @@ test("a runtime that exits or disappears without a completion record ends the ru
   cloud.observation = undefined; cloud.onLaunch = undefined;
   const stopped = await engine.launch({ repository: "example", label: "stopped" });
   await engine.cancel(stopped.id);
-  cloud.observation = { code: 143, complete: null };
+  cloud.observation = { _tag: "Exited", code: 143 };
   expect(await engine.status(stopped.id)).toMatchObject({ state: "finished", end: "cancelled", exit_code: 143 });
 });
 
@@ -950,7 +963,7 @@ test("a slow launch is not ended as lost, and a verdict made during it does not 
   const { cloud, engine } = await fixture({ results: false });
   const minutes = (count: number) => setSystemTime(new Date(Date.now() + count * 60_000));
   const seen: RunRecord[] = [];
-  cloud.observation = { code: undefined, complete: null };
+  cloud.observation = { _tag: "Unknown" };
   // The image build takes 31 minutes. Polls during it, and during the submission after it, change nothing.
   cloud.onPrepare = async record => { minutes(31); seen.push(await engine.status(record.id)); };
   cloud.onLaunch = async record => { seen.push(await engine.status(record.id)); };
@@ -986,7 +999,7 @@ test("a collection made before the run ended is replaced when the run ends", asy
   await writeRun(home, { ...run, collection: { state: "collected", path: artifacts, report: null } });
   // The runtime exits without a completion record, so no record from the store replaces the local one.
   cloud.reports.set(run.id, "# Report");
-  cloud.observation = { code: 1, complete: null };
+  cloud.observation = { _tag: "Exited", code: 1 };
   const done = await engine.status(run.id);
   expect(cloud.downloads).toBe(1);
   expect(done).toMatchObject({ state: "finished", status: "succeeded", end: "error", collection: { state: "collected", report: join(artifacts, "raw/report.md") } });
@@ -997,7 +1010,7 @@ test("a collection that is still running when the launch returns does not undo t
   const { home, cloud, engine } = await fixture({ results: false });
   let release!: () => void, entered!: () => void, poll!: Promise<RunRecord>;
   const released = new Promise<void>(resolve => { release = resolve; }), downloading = new Promise<void>(resolve => { entered = resolve; });
-  cloud.observation = { code: undefined, complete: null };
+  cloud.observation = { _tag: "Unknown" };
   cloud.onDownload = async () => { entered(); await released; };
   // The submission takes 31 minutes. A poll ends the run as lost and is still downloading when the launch returns.
   cloud.onLaunch = async record => { setSystemTime(new Date(Date.now() + 31 * 60_000)); poll = engine.status(record.id); await downloading; };
@@ -1066,13 +1079,13 @@ test("a launch that left nothing on the executor ends at once, and later command
   cloud.onLaunch = async () => { throw new Error("connection reset"); };
   const unsure = await engine.launch({ repository: "example", label: "unsure" }).then(() => new Error("the launch did not fail"), failure => failure as Error);
   expect(unsure.message).toContain("connection reset Use status to reconcile a possibly accepted launch.");
-  cloud.observation = { code: undefined, complete: null };
+  cloud.observation = { _tag: "Unknown" };
   expect(await engine.status(unsure.message.match(/Run (\S+):/)![1]!)).toMatchObject({ state: "launching", end: null, error: "connection reset", collection: { state: "pending" } });
 });
 
 test("the result of a launch drops each mark of a lost verdict that a poll made during the launch", async () => {
   const { home, cloud, engine } = await fixture({ results: false });
-  cloud.observation = { code: undefined, complete: null };
+  cloud.observation = { _tag: "Unknown" };
   // The submission takes 31 minutes. A poll ends the run as lost, and the record gets the mark of a run without a completion record.
   const poll = async (record: RunRecord) => {
     setSystemTime(new Date(Date.now() + 31 * 60_000));
@@ -1108,7 +1121,7 @@ test("a status call that is in flight when a launch writes its result does not w
   // The poll reads the record in the state "launching" and waits for the executor. The launch ends in that time.
   let poll!: Promise<RunRecord>, release = () => {};
   const asked = Promise.withResolvers<void>(), observe = cloud.observe.bind(cloud);
-  const hold = () => { cloud.observe = async () => { asked.resolve(); await new Promise<void>(resolve => { release = resolve; }); cloud.observe = observe; return { code: undefined, complete: null }; }; };
+  const hold = () => { cloud.observe = async () => { asked.resolve(); await new Promise<void>(resolve => { release = resolve; }); cloud.observe = observe; return { _tag: "Unknown" }; }; };
   hold();
   cloud.onLaunch = async record => { poll = engine.status(record.id); await asked.promise; };
   const run = await engine.launch({ repository: "example", label: "in-flight" });
@@ -1122,7 +1135,7 @@ test("a status call that is in flight when a launch writes its result does not w
 
   // The launch failed for certain during the poll. The poll does not put the run back to "launching", and the cause stays.
   const again = Promise.withResolvers<void>();
-  cloud.observe = async () => { again.resolve(); await new Promise<void>(resolve => { release = resolve; }); cloud.observe = observe; return { code: undefined, complete: null }; };
+  cloud.observe = async () => { again.resolve(); await new Promise<void>(resolve => { release = resolve; }); cloud.observe = observe; return { _tag: "Unknown" }; };
   cloud.onLaunch = async record => { poll = engine.status(record.id); await again.promise; throw new LaunchNotStarted({ cause: new Error("upload failed: quota") }); };
   const failure = await engine.launch({ repository: "example", label: "failed" }).then(() => new Error("the launch did not fail"), error => error as Error);
   release();
@@ -1132,7 +1145,7 @@ test("a status call that is in flight when a launch writes its result does not w
 
   // The same for a launch that the platform can have accepted: the text of its error is not lost.
   const third = Promise.withResolvers<void>();
-  cloud.observe = async () => { third.resolve(); await new Promise<void>(resolve => { release = resolve; }); cloud.observe = observe; return { code: undefined, complete: null }; };
+  cloud.observe = async () => { third.resolve(); await new Promise<void>(resolve => { release = resolve; }); cloud.observe = observe; return { _tag: "Unknown" }; };
   cloud.onLaunch = async record => { poll = engine.status(record.id); await third.promise; throw new Error("connection reset"); };
   const open = await engine.launch({ repository: "example", label: "open" }).then(() => new Error("the launch did not fail"), error => error as Error);
   release();
@@ -1153,7 +1166,7 @@ test("cancel fails when the executor does not know a running run, and a cancelle
   expect(cloud.cancelled).toEqual([run.id, run.id]);
 
   // A cancelled run that the executor does not know is not ended at once. It waits 30 minutes, and then it ends as cancelled.
-  cloud.observation = { code: undefined, complete: null };
+  cloud.observation = { _tag: "Unknown" };
   const lines = await stderrLines(async () => {
     const doubt = await engine.status(run.id);
     expect(doubt).toMatchObject({ state: "running", end: "cancelled", finished_at: null });
@@ -1176,7 +1189,7 @@ test("cancel fails when the executor does not know a running run, and a cancelle
 test("each command warns once about an executor that does not know a run, with the time that is left", async () => {
   const { home, cloud, engine } = await fixture({ results: false });
   const run = await engine.launch({ repository: "example", label: "unknown" });
-  cloud.observation = { code: undefined, complete: null };
+  cloud.observation = { _tag: "Unknown" };
   const warning = (minutes: number, since: string) => `Run ${run.id}: the docker executor does not know this run. Check the credentials and the environment of this command. The run is recorded as lost if the answer stays the same for 30 minutes. The first such answer was at ${since}; ${minutes} minutes are left.\n`;
   let since = "";
   // One line for many polls of one process.
@@ -1195,7 +1208,7 @@ test("a run that ended without a completion record is asked about again, and a w
   const { cloud, engine } = await fixture({ results: false });
   // The worker was stopped by the platform. Its record was written, but the store did not show it at the first look.
   const late = await engine.launch({ repository: "example", label: "late-record" });
-  cloud.observation = { code: 124, runtime_id: `sb-${late.id}`, complete: null };
+  cloud.observation = { _tag: "Exited", code: 124, runtimeId: `sb-${late.id}` };
   const first = await engine.status(late.id);
   expect(first).toMatchObject({ state: "finished", status: "failed", end: "error", exit_code: 124, unrecorded: true, collection: { state: "collected", report: null } });
   expect(settled(first)).toBe(true);
@@ -1217,7 +1230,7 @@ test("a run that ended without a completion record is asked about again, and a w
 
   // A run was recorded as lost with the wrong credentials. With the right ones the executor has it alive.
   const alive = await engine.launch({ repository: "example", label: "alive" });
-  cloud.observation = { code: undefined, complete: null };
+  cloud.observation = { _tag: "Unknown" };
   cloud.downloadFailure = "Docker volume was not found";
   await stderrLines(async () => {
     const doubt = await engine.status(alive.id);
@@ -1235,7 +1248,7 @@ test("a run that ended without a completion record is asked about again, and a w
   // A run was recorded as lost with the wrong credentials, and its collection failed. With the right ones the
   // executor has the runtime, which ended with a code and without a record. The run was not lost.
   const dead = await engine.launch({ repository: "example", label: "dead" });
-  cloud.observation = { code: undefined, complete: null };
+  cloud.observation = { _tag: "Unknown" };
   cloud.downloadFailure = "Docker volume was not found";
   let lost!: RunRecord;
   await stderrLines(async () => {
@@ -1246,7 +1259,7 @@ test("a run that ended without a completion record is asked about again, and a w
   setSystemTime();
   expect(lost).toMatchObject({ state: "finished", end: "lost", exit_code: null, unrecorded: true, collection: { state: "failed" } });
   expect(Date.parse(lost.unknown_since!)).toBeGreaterThan(0);
-  cloud.observation = { code: 137, runtime_id: "sb-found", complete: null }; cloud.downloadFailure = undefined;
+  cloud.observation = { _tag: "Exited", code: 137, runtimeId: "sb-found" }; cloud.downloadFailure = undefined;
   const downloads = cloud.downloads;
   let corrected!: RunRecord;
   expect(await stderrLines(async () => { corrected = await engine.status(dead.id); })).toEqual([`Run ${dead.id}: the docker executor knows this run again. It ended with code 137 and without a completion record. The record of its end (lost) is corrected.\n`]);
@@ -1259,7 +1272,7 @@ test("a run that ended without a completion record is asked about again, and a w
   expect(cloud.downloads).toBe(downloads + 1);
   // An executor that still does not know the run leaves a lost run as lost.
   const still = await engine.launch({ repository: "example", label: "still" });
-  cloud.observation = { code: undefined, complete: null };
+  cloud.observation = { _tag: "Unknown" };
   await stderrLines(async () => {
     const doubt = await engine.status(still.id);
     setSystemTime(new Date(Date.parse(doubt.unknown_since!) + LOST_AFTER + 1000));
@@ -1273,7 +1286,7 @@ test("a run that ended without a completion record is asked about again, and a w
 test("an executor that cannot be asked does not fail the status of a run that has ended", async () => {
   const { cloud, engine } = await fixture({ results: false });
   const gone = await engine.launch({ repository: "example", label: "gone" });
-  cloud.observation = { code: 137, complete: null };
+  cloud.observation = { _tag: "Exited", code: 137 };
   const ended = await engine.status(gone.id);
   const observe = cloud.observe.bind(cloud);
   cloud.observe = async () => { throw new Error("The docker command was not found."); };
@@ -1289,7 +1302,7 @@ test("a late completion record does not open the publication of a run whose pull
   // The run ended without its record. It was collected and published, so it is settled.
   const late = async (label: string) => {
     const run = await engine.launch({ repository: "example", label, publish: true });
-    cloud.observation = { code: 124, runtime_id: `sb-${run.id}`, complete: null };
+    cloud.observation = { _tag: "Exited", code: 124, runtimeId: `sb-${run.id}` };
     const first = await engine.status(run.id);
     cloud.observation = undefined;
     return first;
@@ -1352,8 +1365,8 @@ test("a late completion record does not open the publication of a run whose pull
 
 test("an output that is not a regular file does not block the collection, except the transcript", async () => {
   const { home, cloud, engine } = await fixture({ results: false });
-  const download = cloud.download.bind(cloud);
-  const omit = (...omitted: RunRecord["omitted"]) => { cloud.download = async (record, destination) => { await download(record, destination); return omitted; }; };
+  const download = cloud.downloadOutputs.bind(cloud);
+  const omit = (...omitted: RunRecord["omitted"]) => { cloud.downloadOutputs = async request => { await download(request); return omitted; }; };
   const link = "symbolic link excluded; the original stays in the Docker volume";
   // The agent made report.md as a link, so the executor left it out. The run has no report. It is collected, and the record says why.
   const linked = await engine.launch({ repository: "example", label: "linked" });
@@ -1379,7 +1392,7 @@ test("an output that is not a regular file does not block the collection, except
     omit({ path, reason: link });
     expect((await engine.status(run.id)).collection).toMatchObject({ state: "failed", error: "A mandatory artifact could not be collected. Original outputs remain in the run store." });
   }
-  cloud.download = download;
+  cloud.downloadOutputs = download;
 });
 
 test("a run ID that the workspace does not have gives one clear error and leaves no directory", async () => {
@@ -1391,10 +1404,10 @@ test("a run ID that the workspace does not have gives one clear error and leaves
     await expect(call()).rejects.toThrow(text);
   }
   expect(await readdir(home)).not.toContain("runs");
-  // With other runs in the registry: the same text, the code that `watch` and `list` test, and no new directory.
+  // With other runs in the registry: the same text, the tag that `watch` and `recover` test, and no new directory.
   const run = await engine.launch({ repository: "example", label: "known" });
   for (const call of [() => engine.status(unknown), () => engine.collect(unknown), () => engine.cancel(unknown), () => engine.wait(unknown)]) {
-    expect(await call().catch(error => error)).toMatchObject({ message: text, code: "ENOENT" });
+    expect(await call().catch(error => error)).toMatchObject({ message: text, _tag: "RunNotFound" });
   }
   expect(await readdir(join(home, "runs"))).toEqual([run.id]);
   // A report from a run that does not exist: the launch fails with the same sentence, and nothing reaches the executor.

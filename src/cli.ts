@@ -3,9 +3,9 @@ import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { resolveHome } from "./home";
-import type { Publisher, WatchEvent, WatchOptions, WatchRow } from "./engine";
 import { unansweredRequests } from "./executor";
-import { initWorkspace, listProfiles, loadConfig, validateRunId, type ExecutorSource } from "./legacy";
+import { createEngine, initWorkspace, listProfiles, loadConfig, validateRunId, type ExecutorSource, type Publisher, type WatchEvent, type WatchOptions, type WatchRow } from "./legacy";
+import { settled } from "./reconciler";
 import { EXECUTORS, HARNESSES, VERSION, type ExecutorName, type Harness, type LaunchOptions, type RunRecord } from "./types";
 
 const help = `ultrafuzz ${VERSION} — prompt-driven audits on Docker or Modal
@@ -207,7 +207,6 @@ export async function main(args = process.argv.slice(2), executors?: ExecutorSou
       const { serveDashboard } = await import("./dashboard");
       await serveDashboard(home, port, executors, publisher); emit("viewer", { url: `http://127.0.0.1:${port}` }, `Dashboard: http://127.0.0.1:${port}`); return;
     }
-    const { createEngine, settled } = await import("./engine");
     const engine = await createEngine(home, executors, publisher);
     if (command === "watch") {
       const ids = [...new Set(positionals.slice(1))];

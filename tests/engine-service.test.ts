@@ -1,0 +1,322 @@
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { expect, test } from "bun:test"
+import { mkdir, writeFile } from "node:fs/promises"
+import { join } from "node:path"
+import { Deferred, Effect, Fiber, FileSystem, Layer } from "effect"
+import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, RecoveryRefused } from "../src/engine"
+import type { CancelAnswer, Observation, Submission } from "../src/executor"
+import { RunReconciler } from "../src/reconciler"
+import { RunRegistry } from "../src/store"
+import type { RunRecord } from "../src/types"
+import { processOutput } from "./support/capture"
+import * as it from "./support/effect"
+import { engineWith, type FakeExecutor } from "./support/engine"
+import { temporaryDirectory, workspaceAt } from "./support/workspace"
+
+const KEY = "ULTRAFUZZ_ENGINE_SERVICE_TEST_KEY"
+
+const environment = { [KEY]: "a-key-that-is-never-stored" }
+
+const MINUTE = 60_000
+
+const refusing = (operation: string) => async (): Promise<never> => {
+  throw new Error(`The test did not expect ${operation}.`)
+}
+
+const fake = (answers: Partial<FakeExecutor>): FakeExecutor => ({
+  prepare: async () => {},
+  launch: refusing("launch"),
+  observe: refusing("observe"),
+  downloadOutputs: refusing("downloadOutputs"),
+  cancel: refusing("cancel"),
+  recoverRecords: refusing("recoverRecords"),
+  ...answers
+})
+
+const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  Effect.promise(async () => {
+    expect(await Bun.spawn(["git", ...args], { cwd, stdout: "ignore", stderr: "pipe" }).exited).toBe(0)
+  })
+
+const config = (source: string, tables: string) =>
+  `[defaults]\nharness="opencode"\nmodel="provider/example"\naudit_profile="v2/pareto"\n[openrouter]\nkey_env="${KEY}"\n${tables}[repositories.example]\nurl=${JSON.stringify(source)}\n`
+
+const DOCKER = "[docker]\ncpu=1\nmemory_mib=1024\ntimeout_seconds=3600\n"
+
+const MODAL = "[modal]\napp=\"ultrafuzz-test\"\ncpu=2\nmemory_mib=2048\ntimeout_seconds=7200\n"
+
+const workspace = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const root = yield* temporaryDirectory
+  const home = join(root, "home")
+  const source = join(root, "source")
+  yield* fs.makeDirectory(source)
+  yield* git(source, "init", "-q")
+  yield* git(source, "config", "user.name", "Test")
+  yield* git(source, "config", "user.email", "test@example.invalid")
+  yield* fs.writeFileString(join(source, "contract.sol"), "contract Example {}\n")
+  yield* git(source, "add", ".")
+  yield* git(source, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+  yield* (yield* workspaceAt(home)).init
+  yield* fs.writeFileString(join(home, "ultrafuzz.toml"), config(source, DOCKER))
+  return { home, source }
+})
+
+const outputsOfAWorker = async (destination: string): Promise<Array<{ path: string; reason: string }>> => {
+  await mkdir(join(destination, "raw"), { recursive: true })
+  await writeFile(join(destination, "prompt.txt"), "Audit this source.")
+  await writeFile(join(destination, "raw/transcript.jsonl"), '{"text":"work"}\n')
+  await writeFile(join(destination, "raw/report.md"), "# Report\n")
+  return []
+}
+
+const untilTrue = (reached: () => boolean) =>
+  Effect.gen(function*() {
+    while (!reached()) yield* Effect.sleep(1)
+  })
+
+const stillRunningAfterAMoment = <A, E>(fiber: Fiber.Fiber<A, E>) =>
+  Effect.gen(function*() {
+    yield* Effect.sleep(50)
+    return fiber.pollUnsafe() === undefined
+  })
+
+const live = it.liveLayer(BunFileSystem.layer)
+
+live("an interruption does not cut a collection in flight: the package and its record are written first", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const download = { entered: false, release: () => {} }
+    const finished: Observation = { _tag: "Exited", code: 0 }
+    const executor = fake({
+      launch: async () => "runtime-1",
+      observe: async () => finished,
+      downloadOutputs: async ({ destination }) => {
+        download.entered = true
+        await new Promise<void>((resolve) => {
+          download.release = resolve
+        })
+        return outputsOfAWorker(destination)
+      }
+    })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const reconciler = yield* RunReconciler
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "collected" })
+      const status = yield* Effect.forkChild(reconciler.status(run.id))
+      yield* untilTrue(() => download.entered)
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(status))
+      expect(yield* stillRunningAfterAMoment(status)).toBe(true)
+      expect((yield* registry.read(run.id)).collection.state).toBe("pending")
+      download.release()
+      yield* Fiber.join(interruption)
+      const stored = yield* registry.read(run.id)
+      expect(stored).toMatchObject({ state: "finished", status: "succeeded", collection: { state: "collected", path: join(home, "runs", run.id, "artifacts") } })
+      expect(yield* (yield* FileSystem.FileSystem).readFileString(join(home, "runs", run.id, "artifacts/raw/report.md"))).toBe("# Report\n")
+    }).pipe(Effect.provide(engineWith(home, async () => executor)), Effect.provideService(HostEnvironment, environment))
+  }))
+
+live("an interruption while the executor is asked to launch leaves the run for status, and one after it accepted waits for the last writes", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const submission = { entered: false, release: (_runtime: string) => {} }
+    const forwarded = { entered: false, release: () => {} }
+    const submitted: Array<Submission> = []
+    const cancels = { asked: 0 }
+    const executor = fake({
+      launch: async (request) => {
+        submitted.push(request)
+        submission.entered = true
+        return new Promise<string>((resolve) => {
+          submission.release = resolve
+        })
+      },
+      cancel: async (): Promise<CancelAnswer> => {
+        cancels.asked++
+        if (cancels.asked === 1) return "runtime-unknown"
+        forwarded.entered = true
+        await new Promise<void>((resolve) => {
+          forwarded.release = resolve
+        })
+        return "stop-requested"
+      }
+    })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const cut = yield* Effect.forkChild(engine.launch({ repository: "example", label: "cut" }))
+      yield* untilTrue(() => submission.entered)
+      yield* Fiber.interrupt(cut)
+      const [open] = yield* engine.list
+      expect(open).toMatchObject({ label: "cut", state: "launching", end: null, collection: { state: "pending" } })
+      expect(open?.error).toBeUndefined()
+
+      submission.entered = false
+      const accepted = yield* Effect.forkChild(engine.launch({ repository: "example", label: "accepted" }))
+      yield* untilTrue(() => submission.entered)
+      const id = submitted[1]?.record.id ?? ""
+      yield* engine.cancel(id)
+      submission.release("runtime-2")
+      yield* untilTrue(() => forwarded.entered)
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(accepted))
+      expect(yield* stillRunningAfterAMoment(accepted)).toBe(true)
+      expect(yield* registry.read(id)).toMatchObject({ state: "running", end: "cancelled", executor: { runtime_id: "runtime-2" } })
+      forwarded.release()
+      yield* Fiber.join(interruption)
+    }).pipe(Effect.provide(engineWith(home, async () => executor)), Effect.provideService(HostEnvironment, environment))
+  }))
+
+live("an engine reads the configuration when it is built, and the API key from the environment at each launch", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, source } = yield* workspace
+    const asked: Array<string> = []
+    const keys: Array<string> = []
+    const executors = async (name: string) =>
+      fake({
+        recoverRecords: async () => {
+          asked.push(name)
+          return []
+        },
+        launch: async ({ apiKey }) => {
+          keys.push(apiKey)
+          throw new Error("no platform in this test")
+        }
+      })
+    const engines = engineWith(home, executors)
+    const builtBeforeTheEdit = yield* Layer.build(engines)
+    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), config(source, DOCKER + MODAL))
+    const refused = yield* Effect.flip(Effect.provide(Effect.flatMap(Engine, (engine) => engine.recover({ executor: "modal" })), builtBeforeTheEdit))
+    expect(refused).toBeInstanceOf(RecoveryRefused)
+    expect(refused.message).toBe("Executor modal is not configured. Add a [modal] table to ultrafuzz.toml.")
+    expect(yield* Effect.provide(Effect.flatMap(Engine, (engine) => engine.recover({ executor: "modal" })), Layer.fresh(engines))).toEqual([])
+    expect(asked).toEqual(["modal"])
+
+    const launch = Effect.flatMap(Engine, (engine) => engine.launch({ repository: "example", label: "keys" }))
+    const withoutKey = yield* Effect.flip(Effect.provide(launch, builtBeforeTheEdit).pipe(Effect.provideService(HostEnvironment, {})))
+    expect(withoutKey.message).toBe(`Set ${KEY} to an OpenRouter API key.`)
+    for (const key of ["first-key-of-the-test", "second-key-of-the-test"]) {
+      const failed = yield* Effect.flip(Effect.provide(launch, builtBeforeTheEdit).pipe(Effect.provideService(HostEnvironment, { [KEY]: key })))
+      expect(failed).toBeInstanceOf(LaunchFailed)
+      expect(failed).toMatchObject({ detail: "no platform in this test", platformMayHaveAcceptedRun: true })
+    }
+    expect(keys).toEqual(["first-key-of-the-test", "second-key-of-the-test"])
+  }))
+
+const limits = { failurePatienceMs: 10 * MINUTE, busyLockPatienceMs: 120 * MINUTE }
+
+const NONE = { firstFailedPollAt: null, firstNonLockFailureAt: null, rowOfFailuresReported: false, busyLineAt: 0 }
+
+const NOON = Date.parse("2026-11-03T12:00:00Z")
+
+test("a wait reports a row of failed polls once, a busy lock every ten minutes, and gives up by the limit of each kind", () => {
+  const first = afterFailedPoll(NONE, { lockBusy: false, at: NOON }, limits)
+  expect(first).toEqual({ verdict: "report-row-of-failures", failures: { firstFailedPollAt: NOON, firstNonLockFailureAt: NOON, rowOfFailuresReported: true, busyLineAt: 0 } })
+  expect(afterFailedPoll(first.failures, { lockBusy: false, at: NOON + 10 * MINUTE - 1 }, limits).verdict).toBe("stay-silent")
+  expect(afterFailedPoll(first.failures, { lockBusy: false, at: NOON + 10 * MINUTE }, limits).verdict).toBe("give-up")
+  const busy = afterFailedPoll(first.failures, { lockBusy: true, at: NOON + 9 * MINUTE }, limits)
+  expect(busy).toEqual({ verdict: "report-busy-lock", failures: { firstFailedPollAt: NOON, firstNonLockFailureAt: null, rowOfFailuresReported: false, busyLineAt: NOON + 9 * MINUTE } })
+  expect(afterFailedPoll(busy.failures, { lockBusy: true, at: NOON + 19 * MINUTE - 1 }, limits).verdict).toBe("stay-silent")
+  expect(afterFailedPoll(busy.failures, { lockBusy: true, at: NOON + 19 * MINUTE }, limits).verdict).toBe("report-busy-lock")
+  expect(afterFailedPoll(busy.failures, { lockBusy: false, at: NOON + 19 * MINUTE }, limits).verdict).toBe("report-row-of-failures")
+  expect(afterFailedPoll(busy.failures, { lockBusy: true, at: NOON + 120 * MINUTE - 1 }, limits).verdict).toBe("report-busy-lock")
+  expect(afterFailedPoll(busy.failures, { lockBusy: true, at: NOON + 120 * MINUTE }, limits).verdict).toBe("give-up")
+})
+
+const ID = "20261103-120000-aabbccdd"
+
+const running: RunRecord = {
+  schema: "ultrafuzz.run.v2",
+  id: ID,
+  label: "test",
+  ultrafuzz_version: "0.2.0",
+  source: { repository: "https://github.com/example/source", commit: "" },
+  profile: { name: "v2/pareto", sha256: "" },
+  harness: { name: "opencode", model: "example/model" },
+  state: "running",
+  status: "pending",
+  end: null,
+  exit_code: null,
+  created_at: "2026-11-03T12:00:00Z",
+  started_at: "2026-11-03T12:00:01Z",
+  finished_at: null,
+  last_observed_at: null,
+  session_id: null,
+  continuation: null,
+  inputs: [],
+  omitted: [],
+  usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
+  executor: { name: "docker", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, container_name: `ultrafuzz-${ID}`, volume_name: `ultrafuzz-${ID}`, runtime_id: "c-1" },
+  collection: { state: "pending", path: null, report: null },
+  publication: { state: "pending", repository: "owner/results", branch: `ultrafuzz/${ID}`, path: `attempts/test/runs/${ID}`, pr_url: null }
+}
+
+const ended: RunRecord = { ...running, state: "finished", status: "succeeded", end: "completed", exit_code: 0 }
+
+const uncollected: RunRecord = { ...ended, collection: { state: "failed", path: null, report: null, error: "Store is gone" } }
+
+const collected: RunRecord = { ...ended, collection: { state: "collected", path: "/package", report: "/package/raw/report.md" } }
+
+const published: RunRecord = { ...collected, publication: { ...collected.publication, state: "published", pr_url: "https://example.invalid/pull/1" } }
+
+const policy = { now: 1_000_000, firstRetryDelayMs: 2 * MINUTE, maxFailedAttemptsInARow: 3 }
+
+const NO_ATTEMPT = { started: false, failedInARow: 0, retryAt: 0, gaveUp: false }
+
+test("a watch tells what one status call changed, and moves the attempts of a failed step apart until it gives the run up", () => {
+  const launching: RunRecord = { ...running, state: "launching" }
+  expect(afterStatus({ before: launching, run: running, attempts: NO_ATTEMPT }, policy)).toEqual({
+    events: [{ _tag: "Started", run: running }],
+    attempts: { ...NO_ATTEMPT, started: true }
+  })
+  expect(afterStatus({ before: running, run: running, attempts: { ...NO_ATTEMPT, started: true } }, policy).events).toEqual([])
+  const settledAtOnce = afterStatus({ before: running, run: published, attempts: { ...NO_ATTEMPT, started: true } }, policy)
+  expect(settledAtOnce.events.map((event) => event._tag)).toEqual(["Ended", "Collected", "Published"])
+  const first = afterStatus({ before: running, run: uncollected, attempts: { ...NO_ATTEMPT, started: true } }, policy)
+  expect(first).toEqual({
+    events: [{ _tag: "Ended", run: uncollected }, { _tag: "CollectionFailed", run: uncollected, attempt: 1, attempts: 3 }],
+    attempts: { started: true, failedInARow: 1, retryAt: policy.now + 2 * MINUTE, gaveUp: false }
+  })
+  const second = afterStatus({ before: uncollected, run: uncollected, attempts: first.attempts }, policy)
+  expect(second.attempts).toEqual({ started: true, failedInARow: 2, retryAt: policy.now + 4 * MINUTE, gaveUp: false })
+  const publication = afterStatus({ before: uncollected, run: collected, attempts: second.attempts }, policy)
+  expect(publication).toEqual({
+    events: [{ _tag: "Collected", run: collected }, { _tag: "PublicationFailed", run: collected, attempt: 1, attempts: 3 }],
+    attempts: { started: true, failedInARow: 1, retryAt: policy.now + 2 * MINUTE, gaveUp: false }
+  })
+  const third = afterStatus({ before: uncollected, run: uncollected, attempts: second.attempts }, policy)
+  expect(third).toEqual({
+    events: [{ _tag: "CollectionFailed", run: uncollected, attempt: 3, attempts: 3 }, { _tag: "GaveUpAfterFailedAttempts", run: uncollected, attempt: 3, attempts: 3 }],
+    attempts: { started: true, failedInARow: 3, retryAt: policy.now + 8 * MINUTE, gaveUp: true }
+  })
+  const activeAgain = afterStatus({ before: uncollected, run: running, attempts: second.attempts }, policy)
+  expect(activeAgain.attempts).toEqual({ ...second.attempts, failedInARow: 0 })
+})
+
+live("a stop request ends the hour-long pause of a watch, and the watch returns the run that it holds", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const alive: Observation = { _tag: "Alive", runtimeId: "runtime-1" }
+    const observed = { times: 0 }
+    const executor = fake({
+      launch: async () => "runtime-1",
+      observe: async () => {
+        observed.times++
+        return alive
+      }
+    })
+    const watched = Effect.gen(function*() {
+      const engine = yield* Engine
+      const run = yield* engine.launch({ repository: "example", label: "watched" })
+      const stop = yield* Deferred.make<"SIGINT" | "SIGTERM">()
+      const watching = yield* Effect.forkChild(engine.watch({ intervalMs: 3_600_000, stopAfterCurrentRun: stop }))
+      yield* untilTrue(() => observed.times === 1)
+      expect(yield* stillRunningAfterAMoment(watching)).toBe(true)
+      yield* Deferred.succeed(stop, "SIGTERM")
+      return { run, rows: yield* Fiber.join(watching) }
+    }).pipe(Effect.provide(engineWith(home, async () => executor)), Effect.provideService(HostEnvironment, environment))
+    const { value, err } = yield* processOutput(watched)
+    expect(value.rows).toMatchObject([{ _tag: "Watched", id: value.run.id, gaveUp: false, run: { state: "running" } }])
+    expect([observed.times, err]).toEqual([1, "Runs watched: 1. Not settled: 1. A cycle starts every 3600 seconds.\n"])
+  }))

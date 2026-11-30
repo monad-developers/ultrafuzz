@@ -8,7 +8,7 @@ import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mk
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { initWorkspace } from "./support/workspace";
-import { createEngine } from "../src/engine";
+import { createEngine } from "../src/legacy";
 import { LaunchNotStarted, WORKER_COMMAND, unansweredRequests } from "../src/executor";
 import { readRun } from "./support/workspace";
 import type { Config } from "../src/config";

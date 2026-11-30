@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { Console, Effect, Fiber, FileSystem, Schema } from "effect"
 import lockfile from "proper-lockfile"
 import {
+  failure,
   fromPromise,
   initWorkspace,
   LegacyFailure,
@@ -15,6 +16,9 @@ import {
   readRun,
   renderPrompt,
   stageProfile,
+  stageRuntime,
+  startingJob,
+  storedRecord,
   toPromise,
   updateRun,
   validateRunId,
@@ -229,4 +233,34 @@ live("Promise code sees an entry in the way of a bundled profile directory as an
       message: `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${installed} with directory ${join(bundledProfiles, "v2")}) ${installed}`,
       code: undefined
     })
+  }))
+
+test("the sentence of a failed status check tells a busy lock by the code of the rejection, as the dashboard reads it", () => {
+  const busy = Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" })
+  expect(failure(ID, busy)).toBe(`Run ${ID}: another command is working on this run.`)
+  expect(failure(ID, new Error("14 UNAVAILABLE: connection lost"))).toBe(`Run ${ID}: the status check failed (14 UNAVAILABLE: connection lost).`)
+  expect(failure(ID, "only text")).toBe(`Run ${ID}: the status check failed (only text).`)
+})
+
+test("the adapters get a stored record, or the two marks of a damaged one: a SyntaxError, or a sentence that starts with Invalid", () => {
+  const stored = { schema: "ultrafuzz.run.v2", id: ID, executor: { name: "docker" }, later: true }
+  expect(JSON.stringify(storedRecord(JSON.stringify(stored)))).toBe(JSON.stringify(stored))
+  expect(() => storedRecord('{"schema":')).toThrow(SyntaxError)
+  expect(() => storedRecord(JSON.stringify({ ...stored, id: "../escape" }))).toThrow("Invalid v0.2 run record")
+})
+
+live("the adapters get the staged runtime and the starting job as promises, with the errors of before", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const root = yield* temporaryDirectory
+    const staging = join(root, "staging")
+    yield* fs.makeDirectory(staging)
+    expect(shape(yield* rejection(() => stageRuntime(staging, join(root, "no-package"))))).toMatchObject({ message: "Worker bundle missing. Run bun run build before launching.", code: undefined })
+    expect(shape(yield* rejection(() => startingJob(staging, 3600)))).toMatchObject({ plain: true, code: "ENOENT" })
+    yield* fs.writeFileString(join(staging, "job.json"), '{"deadline_at":')
+    expect(yield* rejection(() => startingJob(staging, 3600))).toBeInstanceOf(SyntaxError)
+    yield* fs.writeFileString(join(staging, "job.json"), JSON.stringify({ deadline_at: "2000-01-01T00:00:00.000Z", record: { ...record, state: "prepared" } }))
+    const job = yield* Effect.promise(() => startingJob(staging, 3600))
+    expect(job.record).toMatchObject({ id: ID, state: "launching" })
+    expect(Date.parse(job.deadline_at) - Date.parse(job.record.started_at ?? "")).toBe(3_600_000)
   }))

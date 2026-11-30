@@ -1,9 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { Effect, Layer, Logger, ManagedRuntime, Result, Schema, type Scope } from "effect"
+import { Clock, Deferred, Duration, Effect, Layer, Logger, ManagedRuntime, Predicate, Result, Schema, type Scope } from "effect"
 import { prepareArtifacts } from "./artifacts"
 import { type Config, Workspace } from "./config"
 import { ProcessConsole } from "./console"
-import { Engine, SourceStaging, SourceStagingFailed } from "./engine"
+import { Engine, SourceStaging, SourceStagingFailed, type WatchEvent as WatchEventCase, type WatchRow as WatchRowCase, type WatchSelection } from "./engine"
 import {
   type Executor as EffectExecutor,
   ExecutorFailure,
@@ -23,10 +23,11 @@ import { WorkspaceHome } from "./home"
 import { LockFailed } from "./lock"
 import { type Profile, ProfileCatalog, type PromptContext } from "./profiles"
 import { publishRun, ResultsMerged as ResultsMergedOfPublish } from "./publish"
-import { OutputPackage, PackagingFailed, PublicationFailed, Publisher as PublisherService, ResultsMerged } from "./reconciler"
+import { OutputPackage, PackagingFailed, PublicationFailed, Publisher as PublisherService, redactedSentence, ResultsMerged } from "./reconciler"
+import type { StopSignal } from "./runtime"
 import { prepareDependency, prepareSource, stageInputs } from "./source"
 import { InvalidRunId, isRunId, RunBusy, RunNotFound, RunRegistry, type SynchronousRecordUpdate } from "./store"
-import type { ExecutorName, Harness, RunRecord, WorkerJob } from "./types"
+import type { ExecutorName, Harness, LaunchOptions, RunRecord, WorkerJob } from "./types"
 
 export class LegacyFailure extends Schema.TaggedError<LegacyFailure>()("LegacyFailure", { cause: Schema.Defect() }) {
   override get message() {
@@ -163,31 +164,6 @@ export const executorRegistryOf = (source: ExecutorSource = loadExecutor): Layer
     )
   )
 
-const answerOf = (seen: ObservationCase): Observation => {
-  switch (seen._tag) {
-    case "Completed":
-      return { code: null, runtime_id: seen.runtimeId, complete: seen.record }
-    case "Alive":
-      return { code: null, runtime_id: seen.runtimeId, complete: null }
-    case "Exited":
-      return { code: seen.code, runtime_id: seen.runtimeId, complete: null }
-    case "Unknown":
-      return { code: undefined, complete: null }
-  }
-}
-
-export const promiseExecutor = (executor: EffectExecutor): Executor => ({
-  prepare: (record) => rejectAsBefore(toPromise(executor.prepare(record))),
-  launch: (record, staging, key) => rejectAsBefore(toPromise(executor.launch({ record, stagingDirectory: staging, apiKey: key }))),
-  observe: (record) => rejectAsBefore(toPromise(Effect.map(executor.observe(record), answerOf))),
-  download: (record, destination) => rejectAsBefore(toPromise(executor.downloadOutputs({ record, destination }))),
-  cancel: (record) => rejectAsBefore(toPromise(Effect.map(executor.cancel(record), (answer) => answer === "stop-requested"))),
-  recover: (config, id) => rejectAsBefore(toPromise(executor.recoverRecords({ config, id })))
-})
-
-export const promiseExecutorOf = (name: ExecutorName) =>
-  Effect.map(Effect.flatMap(ExecutorRegistry, (registry) => registry.get(name)), promiseExecutor)
-
 export const stageRuntime = (staging: string, root: string): Promise<void> =>
   rejectAsBefore(toPromise(Effect.provide(stageRuntimeInEffect({ stagingDirectory: staging, packageRoot: root }), BunFileSystem.layer)))
 
@@ -242,19 +218,139 @@ export const publisherOf = (publish: Publisher = publishRun): Layer.Layer<Publis
     })
   )
 
-type EngineServices = Engine | ExecutorRegistry
+export interface WatchEvent {
+  type: "started" | "ended" | "collected" | "collection_failed" | "published" | "publication_failed" | "gave_up"
+  run: RunRecord
+  attempt?: number
+  attempts?: number
+  error?: string
+}
 
-export const engineRuntime = (home: string, executors: ExecutorSource = loadExecutor, publisher: Publisher = publishRun) => {
+export interface WatchRow {
+  id: string
+  run: RunRecord | null
+  gave_up: boolean
+}
+
+type Pause = (ms: number, signal?: AbortSignal) => Promise<void>
+
+export interface WatchOptions {
+  ids?: Array<string>
+  label?: string | undefined
+  interval?: number
+  once?: boolean
+  attempts?: number
+  retry?: number | undefined
+  patience?: number
+  signal?: AbortSignal
+  on?: (event: WatchEvent) => void
+  sleep?: Pause
+}
+
+export const failure = (id: string, error: unknown): string =>
+  `Run ${id}: ${
+    Predicate.hasProperty(error, "code") && error.code === "ELOCKED"
+      ? "another command is working on this run"
+      : `the status check failed (${redactedSentence(error)})`
+  }.`
+
+const eventAsBefore = (event: WatchEventCase): WatchEvent => {
+  switch (event._tag) {
+    case "Started":
+      return { type: "started", run: event.run }
+    case "Ended":
+      return { type: "ended", run: event.run }
+    case "Collected":
+      return { type: "collected", run: event.run }
+    case "Published":
+      return { type: "published", run: event.run }
+    case "CollectionFailed":
+      return { type: "collection_failed", run: event.run, attempt: event.attempt, attempts: event.attempts }
+    case "PublicationFailed":
+      return { type: "publication_failed", run: event.run, attempt: event.attempt, attempts: event.attempts }
+    case "GaveUpAfterFailedAttempts":
+      return { type: "gave_up", run: event.run, attempt: event.attempt, attempts: event.attempts }
+    case "GaveUpAfterFailedStatusChecks":
+      return { type: "gave_up", run: event.run, error: event.error }
+  }
+}
+
+const rowAsBefore = (row: WatchRowCase): WatchRow =>
+  row._tag === "Watched" ? { id: row.id, run: row.run, gave_up: row.gaveUp } : { id: row.id, run: null, gave_up: false }
+
+const selectionOf = (options: WatchOptions): WatchSelection => {
+  if (options.ids !== undefined && options.ids.length > 0) return { _tag: "Ids", ids: options.ids }
+  return options.label === undefined ? { _tag: "Unsettled" } : { _tag: "Label", label: options.label }
+}
+
+const stopRequestOf = (signal: AbortSignal | undefined): Deferred.Deferred<StopSignal> | undefined => {
+  if (signal === undefined) return undefined
+  const stop = Deferred.makeUnsafe<StopSignal>()
+  const request = (): void => {
+    Deferred.doneUnsafe(stop, Effect.succeed("SIGINT"))
+  }
+  if (signal.aborted) request()
+  else signal.addEventListener("abort", request, { once: true })
+  return stop
+}
+
+const withPauseOfCaller = <A, E, R>(watching: Effect.Effect<A, E, R>, pause: { readonly interval: number; readonly sleep: Pause; readonly signal: AbortSignal | undefined }) =>
+  Effect.flatMap(Clock.Clock, (clock) =>
+    Effect.provideService(watching, Clock.Clock, {
+      currentTimeMillisUnsafe: () => clock.currentTimeMillisUnsafe(),
+      currentTimeMillis: clock.currentTimeMillis,
+      currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
+      currentTimeNanos: clock.currentTimeNanos,
+      monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+      monotonicTimeNanos: clock.monotonicTimeNanos,
+      sleep: (duration) =>
+        Duration.toMillis(duration) === pause.interval ? Effect.promise(() => pause.sleep(pause.interval, pause.signal)) : clock.sleep(duration)
+    }))
+
+export const watchAsBefore = (engine: Engine["Service"], options: WatchOptions = {}) => {
+  const { on, sleep } = options
+  const interval = options.interval ?? 60_000
+  const watching = engine.watch({
+    selection: selectionOf(options),
+    intervalMs: interval,
+    once: options.once,
+    maxFailedAttemptsInARow: options.attempts,
+    firstRetryDelayMs: options.retry,
+    statusFailurePatienceMs: options.patience,
+    stopAfterCurrentRun: stopRequestOf(options.signal),
+    onEvent: on === undefined ? undefined : (event) => Effect.sync(() => on(eventAsBefore(event)))
+  })
+  const paused = sleep === undefined ? watching : withPauseOfCaller(watching, { interval, sleep, signal: options.signal })
+  return Effect.map(paused, (rows) => rows.map(rowAsBefore))
+}
+
+type Run = <A, E>(effect: Effect.Effect<A, E>) => Promise<A>
+
+export const promiseEngine = (engine: Engine["Service"], run: Run) => ({
+  list: () => run(engine.list),
+  status: (id: string) => run(engine.status(id)),
+  collect: (id: string, force = false) => run(engine.collect({ id, downloadAgain: force })),
+  wait: (id: string, { interval = 5000, patience = 10 * 60_000, busy = 2 * 3_600_000 } = {}) =>
+    run(engine.wait(id, { pollIntervalMs: interval, failurePatienceMs: patience, busyLockPatienceMs: busy })),
+  watch: (options: WatchOptions = {}) => run(watchAsBefore(engine, options)),
+  cancel: (id: string) => run(engine.cancel(id)),
+  recover: (id?: string, name?: ExecutorName) => run(engine.recover({ id, executor: name })),
+  launch: (options: LaunchOptions) => run(engine.launch(options))
+})
+
+export const collaboratorsOfPromiseCode = Layer.mergeAll(outputPackageOfPromiseCode, sourceStagingOfPromiseCode)
+
+export async function createEngine(home: string, executors: ExecutorSource = loadExecutor, publisher: Publisher = publishRun) {
   const collaborators = Layer.mergeAll(
     RunRegistry.layer,
     Workspace.layer,
     ProfileCatalog.layer,
     executorRegistryOf(executors),
     publisherOf(publisher),
-    outputPackageOfPromiseCode,
-    sourceStagingOfPromiseCode
+    collaboratorsOfPromiseCode
   )
-  const services = Layer.provideMerge(Engine.layer, collaborators)
+  const services = Layer.provide(Engine.layer, collaborators)
   const runtime = ManagedRuntime.make(Layer.provideMerge(services, Layer.mergeAll(workspace(home), processOutput)))
-  return <A, E>(effect: Effect.Effect<A, E, EngineServices>): Promise<A> => rejectAsBefore(runtime.runPromise(effect))
+  const run: Run = (effect) => rejectAsBefore(runtime.runPromise(effect))
+  return promiseEngine(await rejectAsBefore(runtime.runPromise(Effect.map(Engine, (engine) => engine))), run)
 }
