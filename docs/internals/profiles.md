@@ -7,7 +7,7 @@ A profile catalog is a directory of profiles. `src/profiles.ts` holds the `Profi
 - The catalog of a workspace is `<home>/prompts`. `ProfileCatalog.layer` reads the workspace from `WorkspaceHome`. `ProfileCatalog.at(root)` is a catalog in another directory. No environment variable selects a catalog.
 - A profile is a directory with a manifest `profile.json` and a prompt `prompt.mdx`. Its name is its path below the root of the catalog, with lower-case letters, digits, dots, underscores and hyphens in each part.
 - The manifest must have the name of its directory, a description that is not blank, a boolean `available`, and a list of harnesses that is not empty and has no harness twice. `requires_properties` is optional and counts as false when it is absent. Other keys are ignored. One sentence, with the path of the manifest, refuses a manifest with any other content.
-- A manifest that is not JSON is refused in the words of the JSON parser. A profile without a manifest or without a prompt fails in the words of the system.
+- A manifest that is not JSON is refused in the words of the JSON parser. A byte order mark at the start of the file stays in the text, so such a manifest is not JSON. A profile without a manifest or without a prompt fails in the words of the system.
 - `load` checks each part of the path of a profile. None may be a symbolic link, so a catalog cannot reach outside its root.
 - A symbolic link and a special file inside a profile are refused. A profile is regular files and directories only.
 - `list` reads the manifests one after the other, in the order of the walk. Of two manifests with a fault it reports the first.
