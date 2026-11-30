@@ -22,9 +22,11 @@
   },
   "lintPaths": [
     "scripts",
+    "src/lock.ts",
     "src/subprocess.ts",
     "tests/effect-diagnostics.test.ts",
     "tests/lint.test.ts",
+    "tests/lock.test.ts",
     "tests/subprocess.test.ts",
     "tests/support"
   ],
