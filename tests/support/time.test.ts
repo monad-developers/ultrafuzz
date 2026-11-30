@@ -101,6 +101,18 @@ it.effect("intercept gives the pause no length, and setSystemTime in the hook is
     expect(stamps.map((stamp) => stamp.slice(11, 16) + stamp.slice(49))).toEqual(["12:00 running", "15:00 running", "15:00 finished"])
   }))
 
+it.effect("intercept and pace count each pause once, also when nothing between two pauses waits for the event loop", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime.TestTime
+    const naps = Effect.sleep(250).pipe(Effect.repeat({ times: 119 }))
+    const cycles: Array<number> = []
+    yield* time.intercept(naps, 250, (cycle) => Effect.sync(() => cycles.push(cycle)))
+    expect(cycles).toEqual(Array.from({ length: 120 }, (_, index) => index + 1))
+    const started = yield* Clock.currentTimeMillis
+    yield* time.pace(naps, 250)
+    expect((yield* Clock.currentTimeMillis) - started).toBe(30_000)
+  }))
+
 it.effect("setSystemTime jumps the Clock without firing timers, and advance fires them in order", () =>
   Effect.gen(function*() {
     jumpTo(START)

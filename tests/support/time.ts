@@ -83,23 +83,28 @@ const make = Effect.gen(function*() {
       check()
       return Effect.sync(() => waiters.delete(check))
     })
-  const release = (ms: number) =>
+  const take = (ms: number): ReadonlyArray<Sleeper> => {
+    const reached = pending(ms)
+    for (const sleeper of reached) sleepers.delete(sleeper)
+    return reached
+  }
+  const wake = (reached: ReadonlyArray<Sleeper>) =>
     Effect.sync(() => {
-      for (const sleeper of pending(ms)) sleeper.latch.openUnsafe()
+      for (const sleeper of reached) sleeper.latch.openUnsafe()
     })
   const drive = Effect.fn("TestTime.drive")(function*<A, E, R>(
     program: Effect.Effect<A, E, R>,
     ms: number,
-    end: (cycle: number) => Effect.Effect<unknown>
+    end: (cycle: number, reached: ReadonlyArray<Sleeper>) => Effect.Effect<unknown>
   ) {
     const fiber = yield* Effect.forkChild(program)
     for (let cycle = 1;; cycle++) {
-      const reached = yield* Effect.raceFirst(
+      const state = yield* Effect.raceFirst(
         Effect.as(Fiber.await(fiber), "done" as const),
         Effect.as(asleep(ms), "asleep" as const)
       )
-      if (reached === "done") return yield* Fiber.join(fiber)
-      yield* end(cycle)
+      if (state === "done") return yield* Fiber.join(fiber)
+      yield* end(cycle, take(ms))
     }
   })
   return Context.make(Clock.Clock, clock).pipe(
@@ -107,7 +112,7 @@ const make = Effect.gen(function*() {
       asleep,
       advance: clock.adjust,
       pace: (program, ms) => drive(program, ms, () => clock.adjust(ms)),
-      intercept: (program, ms, between) => drive(program, ms, (cycle) => Effect.andThen(between(cycle, ms), release(ms)))
+      intercept: (program, ms, between) => drive(program, ms, (cycle, reached) => Effect.andThen(between(cycle, ms), wake(reached)))
     }))
   )
 })
