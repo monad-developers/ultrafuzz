@@ -143,12 +143,12 @@ const make = Effect.fn("ProfileCatalog.make")(function*(root: string) {
     }
   })
 
-  const refuseNonTextProfileFile = (profile: Profile, source: string, path: string, bytes: Uint8Array) =>
-    isText(bytes)
+  const refuseNonTextProfileFile = (file: { readonly profile: Profile; readonly source: string; readonly path: string; readonly bytes: Uint8Array }) =>
+    isText(file.bytes)
       ? Effect.void
       : Effect.fail(
         new ProfileError({
-          message: `Profile ${profile.name} has a file that is not UTF-8 text: ${withForwardSlashes(path)}. Remove it from ${source}, or run ultrafuzz init again after you delete the installed profiles.`
+          message: `Profile ${file.profile.name} has a file that is not UTF-8 text: ${withForwardSlashes(file.path)}. Remove it from ${file.source}, or run ultrafuzz init again after you delete the installed profiles.`
         })
       )
 
@@ -181,7 +181,7 @@ const make = Effect.fn("ProfileCatalog.make")(function*(root: string) {
     const digest = createHash("sha256")
     for (const path of paths) {
       const bytes = yield* fs.readFile(join(source, path))
-      yield* refuseNonTextProfileFile(profile, source, path, bytes)
+      yield* refuseNonTextProfileFile({ profile, source, path, bytes })
       digest.update(withForwardSlashes(path)).update("\0").update(String(bytes.length)).update("\0").update(bytes)
       yield* fs.makeDirectory(dirname(join(target, path)), { recursive: true })
       yield* fs.writeFile(join(target, path), bytes)

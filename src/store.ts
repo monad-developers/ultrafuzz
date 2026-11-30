@@ -107,12 +107,12 @@ export class RunRegistry extends Context.Service<RunRegistry, {
         )
       })
 
-      const held = (file: string, policy: LockPolicy, busy: RunBusy) =>
-        Effect.catchTag(lock(file, policy), "LockBusy", () => Effect.fail(busy))
+      const held = (wanted: { readonly file: string; readonly policy: LockPolicy; readonly busy: RunBusy }) =>
+        Effect.catchTag(lock(wanted.file, wanted.policy), "LockBusy", () => Effect.fail(wanted.busy))
 
       const underRegistryLock = Effect.fn("RunRegistry.underRegistryLock")(function*<A, E>(id: string, work: (directory: string) => Effect.Effect<A, E>) {
         const directory = yield* runDirectory(id, "is-created")
-        yield* held(join(directory, "registry"), registryPolicy, new RunBusy({ id, lock: "registry" }))
+        yield* held({ file: join(directory, "registry"), policy: registryPolicy, busy: new RunBusy({ id, lock: "registry" }) })
         return yield* work(directory)
       }, Effect.scoped)
 
@@ -155,7 +155,7 @@ export class RunRegistry extends Context.Service<RunRegistry, {
 
       const operationIn = Effect.fn("RunRegistry.operationIn")(function*(id: string, missing: "is-not-found" | "is-created") {
         const directory = yield* runDirectory(id, missing)
-        yield* held(join(directory, "operation"), operationPolicy, new RunBusy({ id, lock: "operation" }))
+        yield* held({ file: join(directory, "operation"), policy: operationPolicy, busy: new RunBusy({ id, lock: "operation" }) })
       }, failInSystemWords)
 
       return RunRegistry.of({
