@@ -1,7 +1,7 @@
 import { type ChildProcess, spawn as spawnChild, type StdioOptions } from "node:child_process"
 import { closeSync, openSync, writeSync } from "node:fs"
 import type { Readable } from "node:stream"
-import { Cause, Context, Deferred, type Duration, Effect, Layer, Option, Predicate, Queue, Schema, type Scope, Stream } from "effect"
+import { absurd, Cause, Context, Deferred, type Duration, Effect, Layer, Option, Predicate, Queue, Schema, type Scope, Stream } from "effect"
 
 export type Command = readonly [program: string, ...args: ReadonlyArray<string>]
 
@@ -57,25 +57,33 @@ export type Cutoff = "none" | "timed-out" | "output-limit-reached"
 
 export const exitCode = (ending: Ending): number | null => ending._tag === "Exited" ? ending.code : null
 
-export interface SpawnOptions {
+export type SpawnOutput =
+  | { readonly _tag: "Piped" }
+  | { readonly _tag: "ParentStderr" }
+  | { readonly _tag: "File"; readonly file: string }
+
+export type RunOutput =
+  | { readonly _tag: "Captured"; readonly stdoutTail?: number | undefined; readonly stderrTail?: number | undefined }
+  | { readonly _tag: "ParentStderr" }
+  | { readonly _tag: "File"; readonly file: string; readonly stderrTail?: number | undefined }
+  | { readonly _tag: "BoundedFile"; readonly file: string; readonly limit: number; readonly stderrTail?: number | undefined }
+
+interface ProcessOptions {
   readonly cwd?: string | undefined
   readonly env?: Readonly<Record<string, string | undefined>> | undefined
   readonly uid?: number | undefined
   readonly gid?: number | undefined
   readonly input?: string | { readonly file: string } | undefined
-  readonly output?: "pipe" | "parent-stderr" | { readonly file: string } | undefined
   readonly group?: "own" | "inherited" | undefined
 }
 
-export interface BoundedFile {
-  readonly file: string
-  readonly limit: number
+export interface SpawnOptions extends ProcessOptions {
+  readonly output?: SpawnOutput | undefined
 }
 
-export interface RunOptions extends Omit<SpawnOptions, "output"> {
-  readonly output?: SpawnOptions["output"] | BoundedFile
+export interface RunOptions extends ProcessOptions {
+  readonly output?: RunOutput | undefined
   readonly timeout?: Duration.Input | undefined
-  readonly tail?: { readonly stdout: number; readonly stderr: number } | undefined
 }
 
 export interface RunResult {
@@ -103,6 +111,8 @@ export const OutputWrite = Context.Reference<(descriptor: number, bytes: Uint8Ar
 })
 
 const PARENT_STDERR = 2
+const PIPED: SpawnOutput = { _tag: "Piped" }
+const CAPTURED: RunOutput = { _tag: "Captured" }
 const PAUSE_ABOVE_CHUNKS = 64
 const RESUME_BELOW_CHUNKS = 16
 
@@ -209,12 +219,12 @@ const startAttached = (command: Command, options: SpawnOptions): ChildProcess | 
     }
   }
   try {
-    const { input, output = "pipe" } = options
+    const { input, output = PIPED } = options
     const stdin = input === undefined ? "ignore" : typeof input === "string" ? "pipe" : open(input.file, "r")
     if (stdin instanceof RedirectError) return stdin
-    const stdout = output === "pipe" ? "pipe" : output === "parent-stderr" ? PARENT_STDERR : open(output.file, "w")
+    const stdout = output._tag === "Piped" ? "pipe" : output._tag === "ParentStderr" ? PARENT_STDERR : open(output.file, "w")
     if (stdout instanceof RedirectError) return stdout
-    const stderr = output === "parent-stderr" ? PARENT_STDERR : "pipe"
+    const stderr = output._tag === "ParentStderr" ? PARENT_STDERR : "pipe"
     return start({ command, options, group: options.group ?? "own", stdio: [stdin, stdout, stderr] })
   } finally {
     for (const descriptor of descriptors) closeSync(descriptor)
@@ -319,11 +329,23 @@ const spawn = Effect.fn("Subprocess.spawn")(function*(command: Command, options:
   return handle
 })
 
-const boundedFile = (output: RunOptions["output"]): BoundedFile | undefined =>
-  typeof output === "object" && "limit" in output ? output : undefined
+const childOutput = (output: RunOutput): SpawnOutput => {
+  switch (output._tag) {
+    case "Captured":
+    case "BoundedFile":
+      return PIPED
+    case "ParentStderr":
+      return output
+    case "File":
+      return { _tag: "File", file: output.file }
+    default:
+      return absurd(output)
+  }
+}
 
-const childOutput = (output: RunOptions["output"]): SpawnOptions["output"] =>
-  typeof output === "object" && "limit" in output ? "pipe" : output
+const stdoutTail = (output: RunOutput): number | undefined => output._tag === "Captured" ? output.stdoutTail : undefined
+
+const stderrTail = (output: RunOutput): number | undefined => output._tag === "ParentStderr" ? undefined : output.stderrTail
 
 const opened = (file: string) =>
   Effect.acquireRelease(
@@ -396,9 +418,9 @@ const fill = Effect.fn("Subprocess.fill")(function*({ running, cutoff, file, lim
 })
 
 const run = Effect.fn("Subprocess.run")(function*(command: Command, options: RunOptions = {}) {
-  const bounded = boundedFile(options.output)
-  const sink = bounded === undefined ? undefined : { ...bounded, descriptor: yield* opened(bounded.file) }
-  const running = yield* attached(command, { ...options, output: childOutput(options.output) })
+  const output = options.output ?? CAPTURED
+  const sink = output._tag === "BoundedFile" ? { file: output.file, limit: output.limit, descriptor: yield* opened(output.file) } : undefined
+  const running = yield* attached(command, { ...options, output: childOutput(output) })
   const cutoff = yield* Deferred.make<CutoffReason>()
   if (options.timeout !== undefined) {
     yield* Effect.sleep(options.timeout).pipe(
@@ -408,9 +430,9 @@ const run = Effect.fn("Subprocess.run")(function*(command: Command, options: Run
       Effect.forkScoped
     )
   }
-  const kept = sink === undefined ? text(running.stdout, options.tail?.stdout) : fill({ ...sink, running, cutoff })
+  const kept = sink === undefined ? text(running.stdout, stdoutTail(output)) : fill({ ...sink, running, cutoff })
   const [stdout, stderr, ended] = yield* Effect.all(
-    [kept, text(running.stderr, options.tail?.stderr), Deferred.await(running.closed)],
+    [kept, text(running.stderr, stderrTail(output)), Deferred.await(running.closed)],
     { concurrency: "unbounded" }
   )
   const result: RunResult = { stdout, stderr, ending: ended, cutoff: (yield* Deferred.isDone(cutoff)) ? yield* Deferred.await(cutoff) : "none" }

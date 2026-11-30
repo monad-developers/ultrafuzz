@@ -89,7 +89,7 @@ live("an input file that does not exist is a RedirectError, so it cannot be take
     const error = yield* Effect.flip(subprocess.run(["cat"], { input: { file: `${directory}/absent` } }))
     expect(error).toMatchObject({ _tag: "RedirectError", file: `${directory}/absent`, code: "ENOENT" })
     expect(error.message).toStartWith(`Could not open ${directory}/absent: `)
-    const unwritable = yield* Effect.flip(subprocess.run(["echo", "x"], { output: { file: `${directory}/no-directory/out` } }))
+    const unwritable = yield* Effect.flip(subprocess.run(["echo", "x"], { output: { _tag: "File", file: `${directory}/no-directory/out` } }))
     expect(unwritable).toMatchObject({ _tag: "RedirectError", file: `${directory}/no-directory/out`, code: "ENOENT" })
   }))
 
@@ -202,11 +202,25 @@ live("with a tail limit run keeps only the last characters of each stream", () =
     const subprocess = yield* Subprocess
     const result = yield* subprocess.run(
       ["sh", "-c", "head -c 300000 /dev/zero | tr '\\0' x; echo END; echo first >&2; echo last >&2"],
-      { tail: { stdout: 10, stderr: 5 } }
+      { output: { _tag: "Captured", stdoutTail: 10, stderrTail: 5 } }
     )
     expect(result).toMatchObject({ stdout: "xxxxxxEND\n", stderr: "last\n" })
-    const nothing = yield* subprocess.run(["echo", "dropped"], { tail: { stdout: 0, stderr: 0 } })
+    const nothing = yield* subprocess.run(["echo", "dropped"], { output: { _tag: "Captured", stdoutTail: 0, stderrTail: 0 } })
     expect(nothing.stdout).toBe("")
+    const onlyStdout = yield* subprocess.run(["sh", "-c", "echo 0123456789; echo first >&2; echo last >&2"], { output: { _tag: "Captured", stdoutTail: 4 } })
+    expect(onlyStdout).toMatchObject({ stdout: "789\n", stderr: "first\nlast\n" })
+  }))
+
+live("with the output in a file, with or without a byte limit, the tail limit of stderr still holds", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.makeTempDirectoryScoped()
+    const script = "echo kept-whole; echo first >&2; echo last >&2"
+    const plain = yield* subprocess.run(["sh", "-c", script], { output: { _tag: "File", file: `${directory}/plain`, stderrTail: 5 } })
+    const bounded = yield* subprocess.run(["sh", "-c", script], { output: { _tag: "BoundedFile", file: `${directory}/bounded`, limit: 1000, stderrTail: 5 } })
+    expect([plain.stderr, bounded.stderr]).toEqual(["last\n", "last\n"])
+    expect([yield* fs.readFileString(`${directory}/plain`), yield* fs.readFileString(`${directory}/bounded`)]).toEqual(["kept-whole\n", "kept-whole\n"])
   }))
 
 live("input and output can be files: the child reads and writes the descriptors itself, and the output file is private", () =>
@@ -217,7 +231,7 @@ live("input and output can be files: the child reads and writes the descriptors 
     yield* fs.writeFileString(`${directory}/in`, "from the input file\n")
     const result = yield* subprocess.run(["sh", "-c", "cat; echo note >&2"], {
       input: { file: `${directory}/in` },
-      output: { file: `${directory}/out` }
+      output: { _tag: "File", file: `${directory}/out` }
     })
     expect(result).toEqual({ stdout: "", stderr: "note\n", ending: { _tag: "Exited", code: 0 }, cutoff: "none" })
     expect(yield* fs.readFileString(`${directory}/out`)).toBe("from the input file\n")
@@ -230,7 +244,7 @@ live("an output file with a byte limit gets the whole output of a command that s
     const fs = yield* FileSystem.FileSystem
     const directory = yield* fs.makeTempDirectoryScoped()
     const result = yield* subprocess.run(["sh", "-c", "head -c 300000 /dev/zero | tr '\\0' x; echo note >&2"], {
-      output: { file: `${directory}/out`, limit: 300_000 }
+      output: { _tag: "BoundedFile", file: `${directory}/out`, limit: 300_000 }
     })
     expect(result).toEqual({ stdout: "", stderr: "note\n", ending: { _tag: "Exited", code: 0 }, cutoff: "none" })
     expect(yield* fs.readFileString(`${directory}/out`)).toBe("x".repeat(300_000))
@@ -243,8 +257,8 @@ live("a command that prints without end is killed at the byte limit: the file ne
     const fs = yield* FileSystem.FileSystem
     const directory = yield* fs.makeTempDirectoryScoped()
     const started = performance.now()
-    const large = yield* subprocess.run(["sh", "-c", "echo $$ >&2; exec cat /dev/zero"], { output: { file: `${directory}/large`, limit: 17 * 1024 * 1024 } })
-    const small = yield* subprocess.run(["sh", "-c", "exec yes"], { output: { file: `${directory}/small`, limit: 100_000 } })
+    const large = yield* subprocess.run(["sh", "-c", "echo $$ >&2; exec cat /dev/zero"], { output: { _tag: "BoundedFile", file: `${directory}/large`, limit: 17 * 1024 * 1024 } })
+    const small = yield* subprocess.run(["sh", "-c", "exec yes"], { output: { _tag: "BoundedFile", file: `${directory}/small`, limit: 100_000 } })
     expect(performance.now() - started).toBeLessThan(5000)
     expect([large.cutoff, small.cutoff]).toEqual(["output-limit-reached", "output-limit-reached"])
     expect([large.ending, small.ending]).toEqual([{ _tag: "Signaled", signal: "SIGKILL" }, { _tag: "Signaled", signal: "SIGKILL" }])
@@ -260,7 +274,7 @@ live("output that passed the limit is reported also when the command has ended b
     const subprocess = yield* Subprocess
     const fs = yield* FileSystem.FileSystem
     const directory = yield* fs.makeTempDirectoryScoped()
-    const result = yield* subprocess.run(["sh", "-c", "head -c 5000 /dev/zero"], { output: { file: `${directory}/out`, limit: 4999 } })
+    const result = yield* subprocess.run(["sh", "-c", "head -c 5000 /dev/zero"], { output: { _tag: "BoundedFile", file: `${directory}/out`, limit: 4999 } })
     expect(result.cutoff).toBe("output-limit-reached")
     expect(Number((yield* fs.stat(`${directory}/out`)).size)).toBeLessThanOrEqual(4999)
   }))
@@ -277,7 +291,7 @@ live("a chunk that one write call takes only in part is written to its end", () 
       calls.count++
       return writeSync(descriptor, rest, 0, Math.min(1000, rest.length))
     }
-    const result = yield* subprocess.run(["cat"], { input: { file: `${directory}/in` }, output: { file: `${directory}/out`, limit: 300_000 } }).pipe(
+    const result = yield* subprocess.run(["cat"], { input: { file: `${directory}/in` }, output: { _tag: "BoundedFile", file: `${directory}/out`, limit: 300_000 } }).pipe(
       Effect.provideService(OutputWrite, short)
     )
     expect([result.ending, result.cutoff]).toEqual([{ _tag: "Exited", code: 0 }, "none"])
@@ -288,13 +302,13 @@ live("a chunk that one write call takes only in part is written to its end", () 
 live("a write error of the output file is a WriteError of this machine without a code, and the command is stopped", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
-    const error = yield* Effect.flip(subprocess.run(["sh", "-c", "head -c 65536 /dev/zero"], { output: { file: "/dev/full", limit: 17 * 1024 * 1024 } }))
+    const error = yield* Effect.flip(subprocess.run(["sh", "-c", "head -c 65536 /dev/zero"], { output: { _tag: "BoundedFile", file: "/dev/full", limit: 17 * 1024 * 1024 } }))
     expect(error).toBeInstanceOf(WriteError)
     expect(error.message).toStartWith("Could not write the output of the command to /dev/full: ")
     expect(error.message).toContain("ENOSPC")
     expect(error).not.toHaveProperty("code")
     const started = performance.now()
-    const endless = yield* Effect.flip(subprocess.run(["sh", "-c", "exec yes"], { output: { file: "/dev/full", limit: 1024 * 1024 } }))
+    const endless = yield* Effect.flip(subprocess.run(["sh", "-c", "exec yes"], { output: { _tag: "BoundedFile", file: "/dev/full", limit: 1024 * 1024 } }))
     expect(endless).toMatchObject({ _tag: "WriteError", file: "/dev/full" })
     expect(performance.now() - started).toBeLessThan(5000)
   }))
@@ -305,7 +319,7 @@ live("an output file with a limit that cannot be opened is a RedirectError, and 
     const fs = yield* FileSystem.FileSystem
     const directory = yield* fs.makeTempDirectoryScoped()
     const error = yield* Effect.flip(subprocess.run(["sh", "-c", `echo started > ${directory}/trace`], {
-      output: { file: `${directory}/no-directory/out`, limit: 1000 }
+      output: { _tag: "BoundedFile", file: `${directory}/no-directory/out`, limit: 1000 }
     }))
     expect(error).toMatchObject({ _tag: "RedirectError", file: `${directory}/no-directory/out`, code: "ENOENT" })
     yield* Effect.sleep("100 millis")
@@ -320,7 +334,7 @@ live("with the output on the parent's stderr, both streams of the child go to de
     yield* fs.writeFileString(`${directory}/parent.ts`, [
       "import { Effect } from \"effect\"",
       `import { Subprocess } from ${JSON.stringify(SUBPROCESS_MODULE)}`,
-      "const shown = Subprocess.use((subprocess) => subprocess.run([\"sh\", \"-c\", \"echo shown-out; echo shown-err >&2; exit 6\"], { output: \"parent-stderr\" }))",
+      "const shown = Subprocess.use((subprocess) => subprocess.run([\"sh\", \"-c\", \"echo shown-out; echo shown-err >&2; exit 6\"], { output: { _tag: \"ParentStderr\" } }))",
       "const result = await Effect.runPromise(shown.pipe(Effect.provide(Subprocess.layer)))",
       "process.stdout.write(JSON.stringify(result))"
     ].join("\n"))
