@@ -307,15 +307,13 @@ const bundleOfOneProfile = Effect.fn("bundleOfOneProfile")(function*() {
   return bundle
 })
 
-const directoryInTheWay = (bundled: string, installed: string) => ({
-  message: `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${installed} with directory ${bundled}) ${installed}`,
-  code: "ERR_FS_CP_DIR_TO_NON_DIR"
-})
+const directoryInTheWay = (bundled: string, installed: string) =>
+  `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${installed} with directory ${bundled}) ${installed}`
 
 const refusalOfInit = Effect.fn("refusalOfInit")(function*(bundle: string, home: string) {
   const refusal = yield* Effect.flip(initFrom(bundle, home))
   if (!(refusal instanceof ProfileInstallBlocked)) return yield* refusal
-  return { message: refusal.message, code: refusal.code }
+  return refusal.message
 })
 
 live("init refuses a profile catalog that is a link to a directory and installs nothing through the link", () =>
@@ -325,7 +323,7 @@ live("init refuses a profile catalog that is a link to a directory and installs 
     const home = yield* temporaryDirectory
     const outside = yield* temporaryDirectory
     yield* fs.symlink(outside, join(home, "prompts"))
-    expect(yield* refusalOfInit(bundle, home)).toEqual(directoryInTheWay(bundle, join(home, "prompts")))
+    expect(yield* refusalOfInit(bundle, home)).toBe(directoryInTheWay(bundle, join(home, "prompts")))
     expect(yield* fs.readDirectory(outside)).toEqual([])
     expect(yield* fs.exists(join(home, "ultrafuzz.toml"))).toBe(false)
   }))
@@ -338,11 +336,11 @@ live("init refuses a link at the place of a bundled directory and installs nothi
     const outside = yield* temporaryDirectory
     yield* fs.makeDirectory(join(home, "prompts"))
     yield* fs.symlink(outside, join(home, "prompts", "one"))
-    expect(yield* refusalOfInit(bundle, home)).toEqual(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
+    expect(yield* refusalOfInit(bundle, home)).toBe(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
     expect(yield* fs.readDirectory(outside)).toEqual([])
     yield* fs.remove(join(home, "prompts", "one"))
     yield* fs.symlink(join(outside, "nothing"), join(home, "prompts", "one"))
-    expect(yield* refusalOfInit(bundle, home)).toEqual(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
+    expect(yield* refusalOfInit(bundle, home)).toBe(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
     expect(yield* fs.readDirectory(outside)).toEqual([])
   }))
 
@@ -353,7 +351,7 @@ live("init refuses a file at the place of a bundled directory", () =>
     const home = yield* temporaryDirectory
     yield* fs.makeDirectory(join(home, "prompts"))
     yield* fs.writeFileString(join(home, "prompts", "one"), "A file of the user.")
-    expect(yield* refusalOfInit(bundle, home)).toEqual(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
+    expect(yield* refusalOfInit(bundle, home)).toBe(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
     expect(yield* fs.readFileString(join(home, "prompts", "one"))).toBe("A file of the user.")
   }))
 
@@ -365,10 +363,9 @@ live("init refuses a directory at the place of a bundled file", () =>
     const bundled = join(bundle, "one", "prompt.mdx")
     const installed = join(home, "prompts", "one", "prompt.mdx")
     yield* fs.makeDirectory(installed, { recursive: true })
-    expect(yield* refusalOfInit(bundle, home)).toEqual({
-      message: `Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ${installed} with non-directory ${bundled}) ${installed}`,
-      code: "ERR_FS_CP_NON_DIR_TO_DIR"
-    })
+    expect(yield* refusalOfInit(bundle, home)).toBe(
+      `Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ${installed} with non-directory ${bundled}) ${installed}`
+    )
     expect(yield* fs.readDirectory(installed)).toEqual([])
   }))
 

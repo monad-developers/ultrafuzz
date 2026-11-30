@@ -1,6 +1,6 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Effect, Layer, Logger, Schema, type Scope } from "effect"
-import { type Config, ProfileInstallBlocked, Workspace } from "./config"
+import { type Config, Workspace } from "./config"
 import { ProcessConsole } from "./console"
 import { FileSystemFailure } from "./files"
 import { WorkspaceHome } from "./home"
@@ -29,7 +29,6 @@ const asBefore = (failure: unknown): unknown => {
   if (failure instanceof LegacyFailure) return failure.cause
   if (failure instanceof RunNotFound) return withCode(failure.message, "ENOENT")
   if (failure instanceof RunBusy) return withCode(failure.message, "ELOCKED")
-  if (failure instanceof ProfileInstallBlocked) return withCode(failure.message, failure.code)
   if (failure instanceof FileSystemFailure || failure instanceof LockFailed) {
     if (failure.cause instanceof Error) return failure.cause
     return failure.code === undefined ? new Error(failure.message) : withCode(failure.message, failure.code)

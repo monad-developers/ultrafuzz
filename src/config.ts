@@ -18,9 +18,6 @@ export class ProfileInstallBlocked extends Schema.TaggedError<ProfileInstallBloc
       ? `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${this.installed} with directory ${this.bundled}) ${this.installed}`
       : `Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ${this.installed} with non-directory ${this.bundled}) ${this.installed}`
   }
-  get code() {
-    return this.bundledIs === "directory" ? "ERR_FS_CP_DIR_TO_NON_DIR" : "ERR_FS_CP_NON_DIR_TO_DIR"
-  }
 }
 
 export const BundledProfiles = Context.Reference<string>("ultrafuzz/BundledProfiles", {
