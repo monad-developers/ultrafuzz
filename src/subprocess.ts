@@ -123,7 +123,8 @@ const signalProcess = (running: Pick<Running, "child" | "pid" | "ownGroup">, sig
   }
 }
 
-const collect = (readable: Readable | null, chunks: Chunks, command: Command): Stream.Stream<Uint8Array, PipeError> => {
+const collect = (pipe: { readonly readable: Readable | null; readonly chunks: Chunks; readonly program: string }): Stream.Stream<Uint8Array, PipeError> => {
+  const { readable, chunks, program } = pipe
   if (readable === null) {
     Queue.endUnsafe(chunks)
     return Stream.empty
@@ -136,7 +137,7 @@ const collect = (readable: Readable | null, chunks: Chunks, command: Command): S
     Queue.endUnsafe(chunks)
   })
   readable.once("error", (cause) => {
-    Queue.failCauseUnsafe(chunks, Cause.fail(new PipeError({ program: command[0], reason: systemText(cause), cause })))
+    Queue.failCauseUnsafe(chunks, Cause.fail(new PipeError({ program, reason: systemText(cause), cause })))
   })
   return Stream.fromQueue(chunks).pipe(
     Stream.tap(() =>
@@ -147,17 +148,20 @@ const collect = (readable: Readable | null, chunks: Chunks, command: Command): S
   )
 }
 
-const start = (
-  command: Command,
-  options: SpawnOptions,
-  wiring: { readonly leadsGroup: boolean; readonly stdio: StdioOptions }
-): ChildProcess | SpawnError => {
+interface Start {
+  readonly command: Command
+  readonly options: SpawnOptions
+  readonly group: "own" | "inherited"
+  readonly stdio: StdioOptions
+}
+
+const start = ({ command, options, group, stdio }: Start): ChildProcess | SpawnError => {
   try {
     return spawnChild(command[0], command.slice(1), {
       cwd: options.cwd,
       env: options.env,
-      detached: wiring.leadsGroup,
-      stdio: wiring.stdio,
+      detached: group === "own",
+      stdio,
       ...(options.uid === undefined ? {} : { uid: options.uid }),
       ...(options.gid === undefined ? {} : { gid: options.gid })
     })
@@ -184,7 +188,7 @@ const startAttached = (command: Command, options: SpawnOptions): ChildProcess | 
     const stdout = output === "pipe" ? "pipe" : output === "parent-stderr" ? PARENT_STDERR : open(output.file, "w")
     if (stdout instanceof RedirectError) return stdout
     const stderr = output === "parent-stderr" ? PARENT_STDERR : "pipe"
-    return start(command, options, { leadsGroup: options.group !== "inherited", stdio: [stdin, stdout, stderr] })
+    return start({ command, options, group: options.group ?? "own", stdio: [stdin, stdout, stderr] })
   } finally {
     for (const descriptor of descriptors) closeSync(descriptor)
   }
@@ -196,7 +200,13 @@ const feed = (child: ChildProcess, input: SpawnOptions["input"]): void => {
   child.stdin.end(input)
 }
 
-const started = (command: Command, options: SpawnOptions, pipes: { readonly stdout: Chunks; readonly stderr: Chunks }) =>
+interface Attachment {
+  readonly command: Command
+  readonly options: SpawnOptions
+  readonly pipes: { readonly stdout: Chunks; readonly stderr: Chunks }
+}
+
+const started = ({ command, options, pipes }: Attachment) =>
   Effect.callback<Running, SpawnError | RedirectError>((resume) => {
     const child = startAttached(command, options)
     if (child instanceof SpawnError || child instanceof RedirectError) {
@@ -205,8 +215,8 @@ const started = (command: Command, options: SpawnOptions, pipes: { readonly stdo
     }
     const exited = Deferred.makeUnsafe<Ending>()
     const closed = Deferred.makeUnsafe<Ending>()
-    const stdout = collect(child.stdout, pipes.stdout, command)
-    const stderr = collect(child.stderr, pipes.stderr, command)
+    const stdout = collect({ readable: child.stdout, chunks: pipes.stdout, program: command[0] })
+    const stderr = collect({ readable: child.stderr, chunks: pipes.stderr, program: command[0] })
     child.on("error", (cause) => resume(Effect.fail(spawnError(command, cause))))
     child.once("exit", (code, signal) => {
       Deferred.doneUnsafe(exited, ending(code, signal))
@@ -257,7 +267,7 @@ const attached = Effect.fn("Subprocess.attached")(function*(command: Command, op
     stdout: yield* Queue.unbounded<Uint8Array, PipeError | Cause.Done>(),
     stderr: yield* Queue.unbounded<Uint8Array, PipeError | Cause.Done>()
   }
-  return yield* Effect.acquireRelease(started(command, options, pipes), stopped)
+  return yield* Effect.acquireRelease(started({ command, options, pipes }), stopped)
 })
 
 const lastCharacters = (text: string, limit: number | undefined): string =>
@@ -302,7 +312,7 @@ const run = Effect.fn("Subprocess.run")(function*(command: Command, options: Run
 
 const detached = Effect.fn("Subprocess.detached")((command: Command, options: Pick<SpawnOptions, "cwd" | "env"> = {}) =>
   Effect.callback<number, SpawnError>((resume) => {
-    const child = start(command, options, { leadsGroup: true, stdio: "ignore" })
+    const child = start({ command, options, group: "own", stdio: "ignore" })
     if (child instanceof SpawnError) {
       resume(Effect.fail(child))
       return

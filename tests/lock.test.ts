@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { Effect, Fiber, FileSystem } from "effect"
+import { Effect, Fiber, FileSystem, type Scope } from "effect"
 import lockfile from "proper-lockfile"
 import { lock, LockBusy, type LockPolicy, operationPolicy, registryPolicy } from "../src/lock"
 import * as it from "./support/effect"
@@ -22,14 +22,14 @@ const lockTarget = Effect.gen(function*() {
   return join(yield* fs.makeTempDirectoryScoped(), "operation")
 })
 
-const held = <A, E, R>(file: string, policy: LockPolicy, body: Effect.Effect<A, E, R>) =>
-  Effect.scoped(Effect.andThen(lock(file, policy), body))
+const during = <A, E, R, LE>(taken: Effect.Effect<void, LE, Scope.Scope>, body: Effect.Effect<A, E, R>) =>
+  Effect.scoped(Effect.andThen(taken, body))
 
 live("the lock is a directory next to the path, held inside the scope and gone after it", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const file = yield* lockTarget
-    const inside = yield* held(file, quick, Effect.all([isHeld(file), fs.exists(`${file}.lock`)], { concurrency: 1 }))
+    const inside = yield* during(lock(file, quick), Effect.all([isHeld(file), fs.exists(`${file}.lock`)], { concurrency: 1 }))
     expect(inside).toEqual([true, true])
     expect([yield* isHeld(file), yield* fs.exists(`${file}.lock`)]).toEqual([false, false])
   }))
@@ -37,7 +37,7 @@ live("the lock is a directory next to the path, held inside the scope and gone a
 live("the lock is released when the work in the scope fails", () =>
   Effect.gen(function*() {
     const file = yield* lockTarget
-    const failure = yield* Effect.flip(held(file, quick, Effect.fail("the work failed")))
+    const failure = yield* Effect.flip(during(lock(file, quick), Effect.fail("the work failed")))
     expect(failure).toBe("the work failed")
     expect(yield* isHeld(file)).toBe(false)
   }))
@@ -47,7 +47,7 @@ live("a held lock fails a second taker with LockBusy after its tries, in the wor
     const file = yield* lockTarget
     yield* lock(file, quick)
     const started = performance.now()
-    const error = yield* Effect.flip(held(file, quick, Effect.void))
+    const error = yield* Effect.flip(during(lock(file, quick), Effect.void))
     const waited = performance.now() - started
     expect(error).toBeInstanceOf(LockBusy)
     expect(error).toMatchObject({ _tag: "LockBusy", file, code: "ELOCKED", message: "Lock file is already being held" })
@@ -60,7 +60,7 @@ test("a Promise caller that is not migrated gets the LockBusy error itself as th
   const directory = await mkdtemp(join(tmpdir(), "ultrafuzz-lock-"))
   const file = join(directory, "operation")
   const release = await lockfile.lock(file, { realpath: false })
-  const rejection: unknown = await Effect.runPromise(held(file, once, Effect.void)).then(() => "resolved", (error: unknown) => error)
+  const rejection: unknown = await Effect.runPromise(during(lock(file, once), Effect.void)).then(() => "resolved", (error: unknown) => error)
   await release()
   await rm(directory, { recursive: true, force: true })
   expect(rejection).toBeInstanceOf(LockBusy)
@@ -70,9 +70,9 @@ test("a Promise caller that is not migrated gets the LockBusy error itself as th
 live("a waiter gets the lock when the holder releases it", () =>
   Effect.gen(function*() {
     const file = yield* lockTarget
-    const holder = yield* Effect.forkChild(held(file, quick, Effect.sleep("100 millis")))
+    const holder = yield* Effect.forkChild(during(lock(file, quick), Effect.sleep("100 millis")))
     yield* isHeld(file).pipe(Effect.repeat({ until: (taken) => taken }))
-    expect(yield* held(file, quick, isHeld(file))).toBe(true)
+    expect(yield* during(lock(file, quick), isHeld(file))).toBe(true)
     yield* Fiber.join(holder)
     expect(yield* isHeld(file)).toBe(false)
   }))
@@ -81,7 +81,7 @@ live("an interrupted waiter stops at once and leaves the lock with its holder", 
   Effect.gen(function*() {
     const file = yield* lockTarget
     yield* lock(file, quick)
-    const waiter = yield* Effect.forkChild(held(file, { ...quick, retries: 120, every: "250 millis" }, Effect.void))
+    const waiter = yield* Effect.forkChild(during(lock(file, { ...quick, retries: 120, every: "250 millis" }), Effect.void))
     yield* Effect.sleep("300 millis")
     const started = performance.now()
     yield* Fiber.interrupt(waiter)
@@ -92,7 +92,7 @@ live("an interrupted waiter stops at once and leaves the lock with its holder", 
 live("an interrupted holder releases the lock", () =>
   Effect.gen(function*() {
     const file = yield* lockTarget
-    const holder = yield* Effect.forkChild(held(file, quick, Effect.never))
+    const holder = yield* Effect.forkChild(during(lock(file, quick), Effect.never))
     yield* isHeld(file).pipe(Effect.repeat({ until: (taken) => taken }))
     yield* Fiber.interrupt(holder)
     expect(yield* isHeld(file)).toBe(false)
@@ -102,7 +102,7 @@ live("a path that cannot be locked fails with LockFailed, in the words and with 
   Effect.gen(function*() {
     const file = join(yield* lockTarget, "no-such-directory/operation")
     const started = performance.now()
-    const error = yield* Effect.flip(held(file, { ...quick, retries: 50, every: "100 millis" }, Effect.void))
+    const error = yield* Effect.flip(during(lock(file, { ...quick, retries: 50, every: "100 millis" }), Effect.void))
     expect(error).toMatchObject({ _tag: "LockFailed", file, code: "ENOENT" })
     expect(error.message).toStartWith("ENOENT: no such file or directory")
     expect(performance.now() - started).toBeLessThan(1000)
@@ -119,7 +119,7 @@ const pausesBeforeGivingUp = Effect.fn("pausesBeforeGivingUp")(function*(policy:
   const file = yield* lockTarget
   yield* lock(file, policy)
   const pauses = { count: 0 }
-  const error = yield* time.intercept(Effect.flip(held(file, policy, Effect.void)), every, () =>
+  const error = yield* time.intercept(Effect.flip(during(lock(file, policy), Effect.void)), every, () =>
     Effect.sync(() => {
       pauses.count++
     }))

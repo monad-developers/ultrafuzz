@@ -177,23 +177,21 @@ const outcomes = Effect.fn("outcomes")(function*(once: (path: string) => Effect.
   return yield* Effect.forEach(Array.from({ length: runs }), () => once(path), { concurrency: 1 })
 })
 
-const withPlainTestClock = (path: string) =>
-  Effect.gen(function*() {
-    const fiber = yield* pollFile(path).pipe(Effect.forkChild)
-    yield* TestClock.adjust("2 minutes")
-    yield* TestClock.withLive(Effect.sleep("30 millis"))
-    const exit = fiber.pollUnsafe()
-    yield* Fiber.interrupt(fiber)
-    return exit !== undefined && exit._tag === "Success" ? `done polls=${exit.value.join(",")}` : "pending"
-  }).pipe(Effect.provide(Layer.fresh(TestClock.layer())))
+const withPlainTestClock = Effect.fn("withPlainTestClock")(function*(path: string) {
+  const fiber = yield* pollFile(path).pipe(Effect.forkChild)
+  yield* TestClock.adjust("2 minutes")
+  yield* TestClock.withLive(Effect.sleep("30 millis"))
+  const exit = fiber.pollUnsafe()
+  yield* Fiber.interrupt(fiber)
+  return exit !== undefined && exit._tag === "Success" ? `done polls=${exit.value.join(",")}` : "pending"
+}, Effect.provide(Layer.fresh(TestClock.layer())))
 
-const withTestTime = (path: string) =>
-  Effect.gen(function*() {
-    jumpTo("1970-01-01T00:00:00.000Z")
-    const time = yield* TestTime.TestTime
-    const stamps = yield* time.pace(pollFile(path), 60_000)
-    return `done polls=${stamps.join(",")}`
-  }).pipe(Effect.provide(Layer.fresh(TestTime.layer)))
+const withTestTime = Effect.fn("withTestTime")(function*(path: string) {
+  jumpTo("1970-01-01T00:00:00.000Z")
+  const time = yield* TestTime.TestTime
+  const stamps = yield* time.pace(pollFile(path), 60_000)
+  return `done polls=${stamps.join(",")}`
+}, Effect.provide(Layer.fresh(TestTime.layer)))
 
 it.live("plain TestClock loses the race against real file reads: fork, adjust and join do not give three polls every time", () =>
   Effect.gen(function*() {

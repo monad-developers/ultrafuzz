@@ -26,9 +26,8 @@ const swap = Effect.acquireRelease(
     })
 )
 
-export const processOutput = <A, E, R>(body: Effect.Effect<A, E, R>) =>
-  Effect.scoped(Effect.gen(function*() {
-    const { captured } = yield* swap
-    const value = yield* body
-    return { value, out: captured.out, err: captured.err }
-  }))
+export const processOutput = Effect.fn("processOutput")(function*<A, E, R>(body: Effect.Effect<A, E, R>) {
+  const { captured } = yield* swap
+  const value = yield* body
+  return { value, out: captured.out, err: captured.err }
+}, Effect.scoped)

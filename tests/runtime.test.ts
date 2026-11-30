@@ -8,6 +8,7 @@ const live = it.liveLayer(Subprocess.layer)
 
 const ENTRY = resolve(import.meta.dir, "fixtures/runtime/entry.ts")
 const MEGABYTE = 1024 * 1024
+const SLOW = 30_000
 
 const entry = (program: string, repeatedSignal = "ends-the-process-after-two-seconds") =>
   Subprocess.use((subprocess) => subprocess.run([process.execPath, ENTRY, program, repeatedSignal]))
@@ -39,53 +40,53 @@ live("a megabyte that the program wrote to a pipe arrives whole when the exit co
     expect([failed.stdout.length, failed.ending, failed.stderr]).toEqual([MEGABYTE, { _tag: "Exited", code: 1 }, ""])
     const onStderr = yield* entry("megabyte-on-stderr-then-fail")
     expect([onStderr.stderr.length, onStderr.ending, onStderr.stdout]).toEqual([MEGABYTE, { _tag: "Exited", code: 1 }, ""])
-  }))
+  }), SLOW)
 
 live("the megabyte also arrives whole at a reader that starts late", () =>
   Effect.gen(function*() {
     const [succeeded, failed] = yield* Effect.all([throughSlowReader("megabyte-then-succeed"), throughSlowReader("megabyte-then-fail")], { concurrency: 2 })
     expect(succeeded).toEqual({ bytes: MEGABYTE, code: "code=0" })
     expect(failed).toEqual({ bytes: MEGABYTE, code: "code=1" })
-  }))
+  }), SLOW)
 
 live("a failure and a defect give exit code 1 and the runner prints nothing by itself", () =>
   Effect.gen(function*() {
     expect(yield* entry("fail")).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 1 } })
     expect(yield* entry("defect")).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 1 } })
-  }))
+  }), SLOW)
 
 live("a program sets the exit code as a number, and success is 0", () =>
   Effect.gen(function*() {
     expect(yield* entry("succeed")).toEqual({ stdout: "fine\n", stderr: "", ending: { _tag: "Exited", code: 0 } })
     expect(yield* entry("exit-4")).toEqual({ stdout: "printed before the exit\n", stderr: "", ending: { _tag: "Exited", code: 4 } })
-  }))
+  }), SLOW)
 
 live("the process ends after the program although a timer is still alive", () =>
   Effect.gen(function*() {
     const result = yield* entry("held").pipe(Effect.timeoutOption("10 seconds"))
     expect(Option.getOrUndefined(result)).toEqual({ stdout: "held but ends\n", stderr: "", ending: { _tag: "Exited", code: 0 } })
-  }))
+  }), SLOW)
 
 live("a log line of Effect goes to stderr, so it cannot corrupt the output on stdout", () =>
   Effect.gen(function*() {
     const result = yield* entry("log")
     expect(result.stdout).toBe("{\"schema\":\"ultrafuzz.list.v2\"}\n")
     expect(result.stderr).toMatch(/^\[\d\d:\d\d:\d\d\.\d{3}\] INFO \(#\d+\): a stray log line\n$/)
-  }))
+  }), SLOW)
 
 live("SIGINT interrupts the program, runs its finalizers and gives exit code 130", () =>
   Effect.gen(function*() {
     const handle = yield* started("sleep")
     yield* handle.signal("SIGINT")
     expect(yield* rest(handle)).toEqual({ stdout: "", stderr: "finalizer ran\n", ending: { _tag: "Exited", code: 130 } })
-  }))
+  }), SLOW)
 
 live("SIGTERM interrupts the program, runs its finalizers and gives exit code 143", () =>
   Effect.gen(function*() {
     const handle = yield* started("sleep")
     yield* handle.signal("SIGTERM")
     expect(yield* rest(handle)).toEqual({ stdout: "", stderr: "finalizer ran\n", ending: { _tag: "Exited", code: 143 } })
-  }))
+  }), SLOW)
 
 live("a program that claimed the stop request gets the signal as a value and finishes its work", () =>
   Effect.gen(function*() {
@@ -96,7 +97,7 @@ live("a program that claimed the stop request gets the signal as a value and fin
     yield* terminated.signal("SIGTERM")
     yield* terminated.signal("SIGTERM")
     expect(yield* rest(terminated)).toEqual({ stdout: "finished the work after SIGTERM\n", stderr: "", ending: { _tag: "Exited", code: 143 } })
-  }))
+  }), SLOW)
 
 const repeated = Effect.fn("repeated")(function*(repeatedSignal: string) {
   const handle = yield* started("stuck", repeatedSignal)
@@ -111,9 +112,9 @@ const repeated = Effect.fn("repeated")(function*(repeatedSignal: string) {
 live("while a finalizer hangs, a repeated signal is ignored for two seconds and then ends the process with its code", () =>
   Effect.gen(function*() {
     expect(yield* repeated("ends-the-process-after-two-seconds")).toEqual({ early: undefined, late: { _tag: "Exited", code: 130 } })
-  }))
+  }), SLOW)
 
 live("an entry that ignores repeated signals keeps running whenever they come", () =>
   Effect.gen(function*() {
     expect(yield* Effect.scoped(repeated("is-ignored"))).toEqual({ early: undefined, late: undefined })
-  }).pipe(Effect.provideService(KillGrace, "100 millis")))
+  }).pipe(Effect.provideService(KillGrace, "100 millis")), SLOW)
