@@ -1,0 +1,130 @@
+import { expect, test } from "bun:test"
+import { Schema } from "effect"
+import { checked, RunRecord, WorkerJob } from "../src/types"
+
+const isRunRecord = checked(RunRecord)
+const isWorkerJob = checked(WorkerJob)
+
+const ID = "20261103-120000-aabbccdd"
+
+const record = (): RunRecord => ({
+  schema: "ultrafuzz.run.v2",
+  id: ID,
+  label: "test",
+  ultrafuzz_version: "0.2.0",
+  source: { repository: "https://github.com/example/source", commit: "a".repeat(40) },
+  profile: { name: "v2/stateful-fuzzing", sha256: "b".repeat(64) },
+  harness: { name: "opencode", model: "example/model" },
+  state: "prepared",
+  status: "pending",
+  end: null,
+  exit_code: null,
+  created_at: "2026-11-03T12:00:00Z",
+  started_at: null,
+  finished_at: null,
+  last_observed_at: null,
+  session_id: null,
+  continuation: null,
+  inputs: [],
+  omitted: [],
+  usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
+  executor: { name: "docker", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, container_name: `ultrafuzz-${ID}`, volume_name: `ultrafuzz-${ID}`, runtime_id: null },
+  collection: { state: "pending", path: null, report: null },
+  publication: { state: "disabled", repository: null, branch: `ultrafuzz/${ID}`, path: `attempts/test/runs/${ID}`, pr_url: null }
+})
+
+const finished = (): RunRecord => ({
+  ...record(),
+  source: { repository: "https://github.com/example/source", commit: "a".repeat(40), scope: "contracts/" },
+  harness: { name: "claude-code", version: "2.1.0", model: "example/model", effort: "high" },
+  state: "finished",
+  status: "succeeded",
+  end: "completed",
+  exit_code: 0,
+  started_at: "2026-11-03T12:01:00Z",
+  finished_at: "2026-11-03T13:01:00Z",
+  last_observed_at: "2026-11-03T13:02:00Z",
+  unknown_since: null,
+  unrecorded: false,
+  session_id: "session-1",
+  continuation: { trigger: "missing-report", sent_at: "2026-11-03T12:50:00Z", minutes_left: 10, exit_code: 0, report_after: true, initial_end: "timeout", initial_exit_code: null },
+  inputs: [{ name: "properties", path: "reference/properties/report.md", sha256: "c".repeat(64), source_run: "20261102-120000-1234abcd" }, { name: "notes", path: "reference/notes", sha256: "d".repeat(64) }],
+  omitted: [{ path: "raw/link", reason: "symbolic link" }],
+  redactions: 2,
+  usage: { input_tokens: 10, output_tokens: 20, cost_usd: 0.5, cost_provenance: "harness" },
+  executor: { name: "modal", app: "ultrafuzz", environment: "main", cpu: 0.5, memory_mib: 2048, timeout_seconds: 86100, image: "registry/worker:2", volume_name: ID, runtime_id: "sb-1" },
+  collection: { state: "failed", path: "/home/runs/artifacts", report: null, error: "A mandatory artifact could not be collected." },
+  publication: { state: "failed", repository: "owner/results", branch: `ultrafuzz/${ID}`, path: `attempts/test/runs/${ID}`, pr_url: null, error: "Simulated publication failure" },
+  error: "the launch failed"
+})
+
+test("a run record with every field and one with only the required fields are both run records", () => {
+  expect(isRunRecord(record())).toBe(true)
+  expect(isRunRecord(finished())).toBe(true)
+})
+
+test("a key that this version does not know is no fault, at any depth", () => {
+  const newer = { ...record(), added_later: { n: 1 }, usage: { ...record().usage, cache_tokens: 7 }, executor: { ...record().executor, gpu: "none" } }
+  expect(isRunRecord(newer)).toBe(true)
+})
+
+test("an optional field may hold undefined, as the record of a launch does for a repository without a scope", () => {
+  const launched = { ...record(), source: { ...record().source, scope: undefined }, harness: { ...record().harness, effort: undefined, version: undefined }, error: undefined, redactions: undefined }
+  expect(isRunRecord(launched)).toBe(true)
+})
+
+test("a value with a wrong or missing field is no run record", () => {
+  const { executor: _executor, ...withoutExecutor } = record()
+  const { usage: _usage, ...withoutUsage } = record()
+  const wrong: ReadonlyArray<unknown> = [
+    null,
+    "a record",
+    [],
+    withoutExecutor,
+    withoutUsage,
+    { ...record(), schema: "ultrafuzz.run.v1" },
+    { ...record(), id: "../escape" },
+    { ...record(), state: "paused" },
+    { ...record(), status: "unknown" },
+    { ...record(), end: "killed" },
+    { ...record(), exit_code: "0" },
+    { ...record(), created_at: 5 },
+    { ...record(), started_at: undefined },
+    { ...record(), inputs: null },
+    { ...record(), omitted: [{ path: "raw/link" }] },
+    { ...record(), harness: { name: "cursor", model: "m" } },
+    { ...record(), executor: { ...record().executor, name: "kubernetes" } },
+    { ...record(), executor: { ...record().executor, container_name: undefined } },
+    { ...record(), executor: { ...record().executor, timeout_seconds: Number.NaN } },
+    { ...record(), collection: { state: "pending", path: null } },
+    { ...record(), collection: { state: "skipped", path: null, report: null } },
+    { ...record(), publication: { ...record().publication, state: "merged" } },
+    { ...record(), continuation: { trigger: "missing-report" } },
+    { ...record(), usage: { ...record().usage, cost_usd: "0.5" } },
+    Promise.resolve(record())
+  ]
+  expect(wrong.map((value) => isRunRecord(value))).toEqual(wrong.map(() => false))
+})
+
+test("the run record schema changes no value, so a record that is checked in place is the record that the schema describes", () => {
+  for (const value of [record(), finished()]) {
+    const decoded = Schema.decodeUnknownSync(RunRecord)(value)
+    expect(decoded).toEqual(value)
+    expect(Schema.encodeSync(RunRecord)(decoded)).toEqual(value)
+  }
+})
+
+test("a worker job is a run record with the deadline and the paths of the run", () => {
+  const job = { record: finished(), deadline_at: "2026-11-03T18:00:00Z", workspace: "/run-data/workspace", output_dir: "/run-data/outputs", profile_dir: "/run-data/profile", reference_dir: "/run-data/reference", prompt_path: "/run-data/prompt.txt" }
+  expect(isWorkerJob(job)).toBe(true)
+  expect(isWorkerJob({ ...job, deadline_at: undefined })).toBe(false)
+  expect(isWorkerJob({ ...job, record: { ...job.record, state: "paused" } })).toBe(false)
+})
+
+test("a schema that changes a value or adds a brand cannot be checked in place", () => {
+  // @ts-expect-error: the encoded form of this schema is a string and its type is a number
+  const fromText = checked(Schema.FiniteFromString)
+  // @ts-expect-error: a brand makes the type differ from the encoded form
+  const branded = checked(Schema.String.pipe(Schema.brand("RunId")))
+  expect([typeof fromText, typeof branded]).toEqual(["function", "function"])
+})

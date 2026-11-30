@@ -8,7 +8,8 @@ import { IMAGE_LABEL, READER_LABEL, RUN_LABEL, SCHEMA_LABEL, DockerExecutor, com
 import { createEngine, settled } from "../src/engine";
 import { LaunchNotStarted, WORKER_COMMAND, loadExecutor } from "../src/executor";
 import { readRun } from "../src/store";
-import type { Config, RunRecord, WorkerJob } from "../src/types";
+import type { Config } from "../src/config";
+import type { RunRecord, WorkerJob } from "../src/types";
 import { runWorker } from "../src/worker";
 
 const temporary: string[] = [];

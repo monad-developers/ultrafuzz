@@ -11,7 +11,8 @@ import { initWorkspace } from "../src/config";
 import { createEngine } from "../src/engine";
 import { LaunchNotStarted, WORKER_COMMAND, unansweredRequests } from "../src/executor";
 import { readRun } from "../src/store";
-import type { Config, RunRecord, WorkerJob } from "../src/types";
+import type { Config } from "../src/config";
+import type { RunRecord, WorkerJob } from "../src/types";
 
 // The Modal SDK reads its profile file when it is loaded. These tests must not depend on that file.
 const savedProfilePath = process.env.MODAL_CONFIG_PATH;

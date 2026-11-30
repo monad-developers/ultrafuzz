@@ -19,7 +19,7 @@ bun run check
 
 You can run each step alone. `bun scripts/lint.ts <path>...` checks the files and directories that you name. In a directory it checks every TypeScript and JavaScript file.
 
-The source is being moved to Effect, and two lists in `package.json` describe how far the move is. When the move is complete, `lintPaths` names the whole tree and the baseline is empty. [Platform modules](internals/platform-modules.md) describes the modules that the moved code builds on.
+The source is being moved to Effect, and two lists in `package.json` describe how far the move is. When the move is complete, `lintPaths` names the whole tree and the baseline is empty. [Platform modules](internals/platform-modules.md) describes the modules that the moved code builds on, and [Run record](internals/run-record.md) states what the fields of a run record mean.
 
 - `lintPaths` names the files and directories that `bun run lint` checks. A file that is new or was moved to Effect is on the list. The old files are not on it yet: they still have comments and type assertions.
 - `effectDiagnosticsBaseline` names the diagnostics of the Effect language service that are accepted for now. Each entry accepts one diagnostic of one rule in one file. An entry whose diagnostic is gone fails the step, so the list can only shrink.

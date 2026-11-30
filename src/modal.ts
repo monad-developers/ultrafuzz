@@ -6,7 +6,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 import { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError, type App, type AppFromNameParams, type Image, type Sandbox, type SandboxFromNameParams, type Volume, type VolumeDeleteParams, type VolumeFromNameParams } from "modal";
 import { c as createTar, t as listTar, x as extractTar, type ReadEntry } from "tar";
 import { LaunchNotStarted, RUN_ROOT, WORKER_COMMAND, stageRuntime, startingJob, storedRecord, unansweredRequest, type Executor, type Observation } from "./executor";
-import type { Config, ExecutorRecord, ModalConfig, RunRecord } from "./types";
+import type { Config, ModalConfig } from "./config";
+import type { ExecutorRecord, RunRecord } from "./types";
 
 const ROOT = resolve(import.meta.dir, "..");
 const RUN_ID = /^\d{8}-\d{6}-[a-f0-9]{8}$/;

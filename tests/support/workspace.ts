@@ -3,9 +3,9 @@ import { Effect, FileSystem } from "effect"
 import { initWorkspace, loadConfig } from "../../src/config"
 import { createEngine } from "../../src/engine"
 import { fromPromise } from "../../src/legacy"
-import { listProfiles, loadProfile, renderPrompt, stageProfile, type PromptContext } from "../../src/profiles"
+import { listProfiles, loadProfile, type Profile, renderPrompt, stageProfile, type PromptContext } from "../../src/profiles"
 import { listRuns, readRun, updateRun, withRunOperation, writeRun } from "../../src/store"
-import type { Harness, LaunchOptions, Profile, RunRecord } from "../../src/types"
+import type { Harness, LaunchOptions, RunRecord } from "../../src/types"
 
 export const bundledProfiles = resolve(import.meta.dir, "../../profiles")
 

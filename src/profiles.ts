@@ -2,7 +2,16 @@ import { isUtf8 } from "node:buffer";
 import { createHash } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
-import { HARNESSES, type Harness, type InputRecord, type Profile } from "./types";
+import { HARNESSES, type Harness, type InputRecord } from "./types";
+
+export interface Profile {
+  name: string;
+  description: string;
+  harnesses: Harness[];
+  available: boolean;
+  requires_properties?: boolean;
+  directory: string;
+}
 
 export const bundledProfilesDirectory = resolve(import.meta.dir, "../profiles");
 const catalogRoot = () => resolve(process.env.ULTRAFUZZ_PROFILE_DIR || bundledProfilesDirectory);

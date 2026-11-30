@@ -3,7 +3,8 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MODAL_MAX_RUN_SECONDS, RUN_ROOT, WORKER_COMMAND, executorRecord, loadExecutor, startingJob, storedRecord } from "../src/executor";
-import type { Config, ExecutorName } from "../src/types";
+import type { Config } from "../src/config";
+import type { ExecutorName } from "../src/types";
 
 const directories: string[] = [];
 afterEach(async () => { await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true }))); });

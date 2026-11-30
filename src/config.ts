@@ -3,7 +3,28 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { parse } from "smol-toml";
 import { bundledProfilesDirectory, profileLitter } from "./profiles";
-import { EXECUTORS, HARNESSES, VERSION, type Config, type ExecutorName, type ExecutorResources, type Harness, type RepositoryConfig } from "./types";
+import { EXECUTORS, HARNESSES, VERSION, type ExecutorName, type ExecutorResources, type Harness } from "./types";
+
+export interface RepositoryConfig {
+  url: string;
+  /** Optional: only needed for runs launched with publication enabled. */
+  results_repository?: string | undefined;
+  scope?: string | undefined;
+  /** Optional commit, tag or branch to audit. Without it the default branch is cloned. */
+  revision?: string | undefined;
+}
+export interface ModalConfig extends ExecutorResources {
+  app: string;
+  environment?: string | undefined;
+}
+export interface Config {
+  defaults: { executor: ExecutorName; harness: Harness; model: string; effort?: string | undefined; audit_profile: string };
+  /** Only the table of the selected executor is required. */
+  docker?: ExecutorResources | undefined;
+  modal?: ModalConfig | undefined;
+  openrouter: { key_env: string };
+  repositories: Record<string, RepositoryConfig>;
+}
 
 const template = `# Ultrafuzz ${VERSION} — global configuration
 # Experimental release: live runs have completed only with OpenCode on Modal.

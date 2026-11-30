@@ -8,7 +8,8 @@ import { LaunchNotStarted, type Executor, type Observation } from "../src/execut
 import { dockerInstructions } from "../src/modal";
 import { ResultsMerged } from "../src/publish";
 import { readRun, writeRun } from "../src/store";
-import type { Config, ExecutorName, RunRecord } from "../src/types";
+import type { Config } from "../src/config";
+import type { ExecutorName, RunRecord } from "../src/types";
 
 const temporary: string[] = [];
 const oldProfileRoot = process.env.ULTRAFUZZ_PROFILE_DIR;

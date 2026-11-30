@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { c as createTar, x as extractTar, type ReadEntry } from "tar";
 import { LaunchNotStarted, RUN_ROOT, WORKER_COMMAND, stageRuntime, startingJob, storedRecord, type Executor, type Observation } from "./executor";
-import type { Config, ExecutorRecord, ExecutorResources, RunRecord } from "./types";
+import type { Config } from "./config";
+import type { ExecutorRecord, ExecutorResources, RunRecord } from "./types";
 
 const ROOT = resolve(import.meta.dir, "..");
 /** The run ID. It is on the run's container and on its volume, so both are found without the local registry. */

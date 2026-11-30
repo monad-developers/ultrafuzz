@@ -1,6 +1,7 @@
 import { cp, mkdir, readFile, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
-import { EXECUTORS, type Config, type ExecutorName, type ExecutorRecord, type RunRecord, type WorkerJob } from "./types";
+import type { Config } from "./config";
+import { EXECUTORS, type ExecutorName, type ExecutorRecord, type RunRecord, type WorkerJob } from "./types";
 
 const ROOT = resolve(import.meta.dir, "..");
 /** Where every executor mounts the per-run durable store inside the runtime. */

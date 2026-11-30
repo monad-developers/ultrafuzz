@@ -27,6 +27,7 @@
     "src/lock.ts",
     "src/runtime.ts",
     "src/subprocess.ts",
+    "src/types.ts",
     "tests/console.test.ts",
     "tests/effect-diagnostics.test.ts",
     "tests/fixtures/runtime",
@@ -39,6 +40,7 @@
     "tests/runtime.test.ts",
     "tests/subprocess.test.ts",
     "tests/support",
+    "tests/types.test.ts",
     "tests/workspace.test.ts"
   ],
   "effectDiagnosticsBaseline": [
