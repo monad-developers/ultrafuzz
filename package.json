@@ -22,6 +22,8 @@
   },
   "lintPaths": [
     "scripts",
+    "src/subprocess.ts",
+    "tests/subprocess.test.ts",
     "tests/support"
   ],
   "effectDiagnosticsBaseline": [

@@ -55,6 +55,22 @@ it.live("it.live has the real clock", () =>
     expect(performance.now() - started).toBeGreaterThanOrEqual(15)
   }))
 
+describe("layer with the real clock", () => {
+  const withStore = it.liveLayer(Store.layer)
+  withStore("builds the layer for this test and keeps the real clock", () =>
+    Effect.gen(function*() {
+      const store = yield* Store
+      const started = performance.now()
+      yield* Effect.sleep("20 millis")
+      expect(performance.now() - started).toBeGreaterThanOrEqual(15)
+      expect(yield* store.read("r1")).toBe("record r1")
+      expect(log.splice(0)).toEqual(["store open"])
+    }))
+  test("and closes it when the test ends", () => {
+    expect(log.splice(0)).toEqual(["store closed"])
+  })
+})
+
 describe("layer per test", () => {
   const withStore = it.layer(Store.layer)
   withStore("builds the layer for this test", () =>

@@ -44,6 +44,8 @@ export const effect = tester<Env>(Effect.provide(TestEnv))
 
 export const live = tester<never>((self) => self)
 
+export const liveLayer = <R, LE>(services: Layer.Layer<R, LE>) => tester<R, LE>((self) => Effect.provide(self, services))
+
 export const layer = <R, LE>(services: Layer.Layer<R, LE>) =>
   tester<R | Env, LE>((self) => Effect.provide(self, Layer.provideMerge(services, TestEnv)))
 
