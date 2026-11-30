@@ -2,10 +2,10 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { Deferred, Effect, Fiber, FileSystem, Layer } from "effect"
+import { Deferred, Effect, Fiber, FileSystem, Layer, Result } from "effect"
 import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, RecoveryRefused } from "../src/engine"
-import type { CancelAnswer, Observation, Submission } from "../src/executor"
-import { RunReconciler } from "../src/reconciler"
+import { type CancelAnswer, type Observation, storedRunRecord, type Submission } from "../src/executor"
+import { ForcedCollectionFailed, Publisher, RunReconciler } from "../src/reconciler"
 import { RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
@@ -317,4 +317,84 @@ live("a stop request ends the hour-long pause of a watch, and the watch returns 
     const { value, err } = yield* processOutput(watched)
     expect(value.rows).toMatchObject([{ _tag: "Watched", id: value.run.id, gaveUp: false, run: { state: "running" } }])
     expect([observed.times, err]).toEqual([1, "Runs watched: 1. Not settled: 1. A cycle starts every 3600 seconds.\n"])
+  }))
+
+const END_OF_A_WORKER = { state: "finished", status: "succeeded", end: "completed", exit_code: 0, finished_at: "2026-11-03T13:00:00.000Z" } as const
+
+const completionRecordThatAnAdapterAccepts = (stored: unknown): RunRecord => Result.getOrThrow(storedRunRecord(JSON.stringify(stored)))
+
+const platformOfOneRun = () => {
+  const platform: { observation: Observation; downloads: number } = { observation: { _tag: "Alive" }, downloads: 0 }
+  const executor = fake({
+    launch: async () => "runtime-1",
+    observe: async () => platform.observation,
+    downloadOutputs: async ({ destination }) => {
+      platform.downloads++
+      return outputsOfAWorker(destination)
+    }
+  })
+  return { platform, executors: registryOf(async () => executor) }
+}
+
+live("a completion record without the list of omitted paths ends the run with a failed collection, which each later status tries again", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const { platform, executors } = platformOfOneRun()
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "no-omitted" })
+      const { omitted: _omitted, ...withoutOmitted } = { ...run, ...END_OF_A_WORKER }
+      platform.observation = { _tag: "Completed", record: completionRecordThatAnAdapterAccepts(withoutOmitted) }
+      const failed = { state: "failed", path: null, report: null, error: expect.stringContaining("omitted") }
+      expect(yield* engine.status(run.id)).toMatchObject({ state: "finished", end: "completed", collection: failed })
+      expect((yield* registry.read(run.id)).collection).toMatchObject(failed)
+      expect((yield* engine.status(run.id)).collection).toMatchObject(failed)
+      expect((yield* engine.collect({ id: run.id, downloadAgain: true })).collection).toMatchObject(failed)
+      expect(platform.downloads).toBe(3)
+    }).pipe(Effect.provide(engineWith({ home, executors })), Effect.provideService(HostEnvironment, environment))
+  }))
+
+live("a forced collection that throws fails the command and keeps the earlier package and the record", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home } = yield* workspace
+    const { platform, executors } = platformOfOneRun()
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const run = yield* engine.launch({ repository: "example", label: "kept" })
+      platform.observation = { _tag: "Completed", record: completionRecordThatAnAdapterAccepts({ ...run, ...END_OF_A_WORKER }) }
+      const collected = yield* engine.status(run.id)
+      expect(collected.collection.state).toBe("collected")
+      const { omitted: _omitted, ...withoutOmitted } = collected
+      const recordOfAnotherVersion = `${JSON.stringify(withoutOmitted, null, 2)}\n`
+      const file = join(home, "runs", run.id, "run.json")
+      yield* fs.writeFileString(file, recordOfAnotherVersion)
+      const refused = yield* Effect.flip(engine.collect({ id: run.id, downloadAgain: true }))
+      expect(refused).toBeInstanceOf(ForcedCollectionFailed)
+      expect(refused).toMatchObject({ id: run.id, detail: expect.stringContaining("omitted") })
+      expect(refused.message).toStartWith(`Run ${run.id}: the forced collection failed (`)
+      expect(refused.message).toEndWith("). The earlier package is kept, and the record is not changed.")
+      expect(yield* fs.readFileString(file)).toBe(recordOfAnotherVersion)
+      expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/raw/report.md"))).toBe("# Report\n")
+      expect(platform.downloads).toBe(2)
+    }).pipe(Effect.provide(engineWith({ home, executors })), Effect.provideService(HostEnvironment, environment))
+  }))
+
+live("a publisher that throws is a failed publication of a collected run", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, source } = yield* workspace
+    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), `${config(source, DOCKER)}results_repository="owner/private-results"\n`)
+    const { platform, executors } = platformOfOneRun()
+    const publisher = Layer.succeed(Publisher, Publisher.of({ publish: () => Effect.die(new TypeError("the publisher has a bug")) }))
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "unpublished", publish: true })
+      platform.observation = { _tag: "Completed", record: completionRecordThatAnAdapterAccepts({ ...run, ...END_OF_A_WORKER }) }
+      const outcome = { collection: { state: "collected" }, publication: { state: "failed", pr_url: null, error: "the publisher has a bug" } }
+      expect(yield* engine.status(run.id)).toMatchObject(outcome)
+      expect(yield* registry.read(run.id)).toMatchObject(outcome)
+    }).pipe(Effect.provide(engineWith({ home, executors, publisher })), Effect.provideService(HostEnvironment, environment))
   }))

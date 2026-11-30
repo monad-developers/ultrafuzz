@@ -36,6 +36,16 @@ export class PublicationFailed extends Schema.TaggedError<PublicationFailed>()("
   }
 }
 
+export class UnforeseenFailure extends Schema.TaggedError<UnforeseenFailure>()("UnforeseenFailure", { cause: Schema.Defect() }) {
+  override get message() {
+    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+  }
+}
+
+export const defectAsFailure = Effect.fn("RunReconciler.defectAsFailure")(<A, E, R>(self: Effect.Effect<A, E, R>) =>
+  Effect.catchDefect(self, (cause) => Effect.fail(new UnforeseenFailure({ cause })))
+)
+
 export class Publisher extends Context.Service<Publisher, {
   readonly publish: (request: {
     readonly record: RunRecord
@@ -284,7 +294,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         draft.collection = { state: "collected", path: place.artifacts, report: (yield* isNonemptyFile(report)) ? report : null }
       }, failInSystemWords)
 
-      const mergedPullRequestUrl = (draft: RunRecord, failure: ResultsMerged | PublicationFailed): string | null =>
+      const mergedPullRequestUrl = (draft: RunRecord, failure: ResultsMerged | PublicationFailed | UnforeseenFailure): string | null =>
         draft.publication.pr_url ?? (failure._tag === "ResultsMerged" ? failure.pr_url ?? null : null)
 
       const closePublicationAsMerged = Effect.fn("RunReconciler.closePublicationAsMerged")(function*(
@@ -298,7 +308,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
       })
 
       const publishLocalPackage = Effect.fn("RunReconciler.publishLocalPackage")(function*(draft: RunRecord, artifacts: string) {
-        const attempt = yield* Effect.result(publisher.publish({ record: draft, packageDirectory: artifacts }))
+        const attempt = yield* Effect.result(defectAsFailure(publisher.publish({ record: draft, packageDirectory: artifacts })))
         if (Result.isSuccess(attempt)) {
           const { error: _error, ...publication } = draft.publication
           draft.publication = { ...publication, state: "published", pr_url: attempt.success.pr_url }
@@ -325,8 +335,9 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         const intactEarlierPackage = draft.collection.state === "collected" && (yield* isFile(join(artifacts, "run.yml")))
         if (!downloadAgain && intactEarlierPackage && (!publish || draft.publication.state === "published")) return draft
         return yield* Effect.uninterruptible(Effect.gen(function*() {
+          const place = { collected: join(directory, "collected"), artifacts, stagedPrompt: join(directory, "staging/prompt.txt") }
           const packaged = downloadAgain || !intactEarlierPackage
-            ? yield* Effect.result(downloadAndPackage(draft, { collected: join(directory, "collected"), artifacts, stagedPrompt: join(directory, "staging/prompt.txt") }))
+            ? yield* Effect.result(defectAsFailure(downloadAndPackage(draft, place)))
             : Result.succeed(undefined)
           if (Result.isFailure(packaged)) {
             const detail = redactedSentence(packaged.failure)
