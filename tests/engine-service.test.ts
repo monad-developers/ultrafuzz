@@ -1,9 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { expect, test } from "bun:test"
+import { expect, setSystemTime, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { Deferred, Effect, Fiber, FileSystem, Layer, Result } from "effect"
-import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, RecoveryRefused } from "../src/engine"
+import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
+import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, RecoveryRefused, WaitGaveUp, type WatchEvent } from "../src/engine"
 import { type CancelAnswer, type Observation, storedRunRecord, type Submission } from "../src/executor"
 import { ForcedCollectionFailed, Publisher, RunReconciler } from "../src/reconciler"
 import { RunRegistry } from "../src/store"
@@ -397,4 +397,119 @@ live("a publisher that throws is a failed publication of a collected run", () =>
       expect(yield* engine.status(run.id)).toMatchObject(outcome)
       expect(yield* registry.read(run.id)).toMatchObject(outcome)
     }).pipe(Effect.provide(engineWith({ home, executors, publisher })), Effect.provideService(HostEnvironment, environment))
+  }))
+
+const completionRecordOf = (launched: RunRecord): RunRecord => completionRecordThatAnAdapterAccepts({ ...launched, ...END_OF_A_WORKER })
+
+const told = (events: Array<string>) => (event: WatchEvent) =>
+  Effect.sync(() => {
+    events.push(`${event.run.label} ${event._tag}${"attempt" in event ? ` ${event.attempt}` : ""}`)
+  })
+
+const systemTimeOfTheTest = Effect.acquireRelease(
+  Effect.sync(() => setSystemTime(NOON)),
+  () => Effect.sync(() => setSystemTime())
+)
+
+const fourMinutesLater = (): void => {
+  setSystemTime(Date.now() + 4 * MINUTE)
+}
+
+live("a completion record with the three marks only makes each status call throw: a wait reports it with its patience, and a watch writes one line and works on the other run", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    yield* systemTimeOfTheTest
+    const bare = { id: "", asked: 0 }
+    const executor = fake({
+      launch: async ({ record }) => `runtime-of-${record.label}`,
+      observe: async (record): Promise<Observation> => {
+        if (record.id !== bare.id) return { _tag: "Completed", record: completionRecordOf(record) }
+        bare.asked++
+        fourMinutesLater()
+        const marks = { schema: record.schema, id: record.id, executor: { name: record.executor.name } }
+        return { _tag: "Completed", record: completionRecordThatAnAdapterAccepts(marks) }
+      },
+      downloadOutputs: async ({ destination }) => outputsOfAWorker(destination)
+    })
+    const events: Array<string> = []
+    const worked = Effect.gen(function*() {
+      const engine = yield* Engine
+      const run = yield* engine.launch({ repository: "example", label: "bare" })
+      const other = yield* engine.launch({ repository: "example", label: "other" })
+      bare.id = run.id
+      const thrown = Result.getOrThrow(Exit.findDefect(yield* Effect.exit(engine.status(run.id))))
+      const gaveUp = yield* Effect.flip(engine.wait(run.id, { pollIntervalMs: 1 }))
+      const asked = bare.asked
+      const rows = yield* engine.watch({
+        selection: { _tag: "Ids", ids: [run.id, other.id] },
+        intervalMs: 1,
+        statusFailurePatienceMs: 8 * MINUTE,
+        onEvent: told(events)
+      })
+      return { run, other, thrown, gaveUp, asked, rows }
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+    const { value, err } = yield* processOutput(worked)
+    const { run, other, thrown, gaveUp, rows } = value
+    expect(thrown).toBeInstanceOf(TypeError)
+    const sentence = `Run ${run.id}: the status check failed (${thrown instanceof Error ? thrown.message : ""}).`
+    expect(gaveUp).toBeInstanceOf(WaitGaveUp)
+    expect(gaveUp.message).toBe(sentence)
+    expect(value.asked).toBe(1 + 4)
+    expect(events).toEqual(["other Ended", "other Collected", "bare GaveUpAfterFailedStatusChecks"])
+    expect(rows).toMatchObject([
+      { _tag: "Watched", id: run.id, gaveUp: true, run: { state: "running", collection: { state: "pending" } } },
+      { _tag: "Watched", id: other.id, gaveUp: false, run: { state: "finished", end: "completed", collection: { state: "collected" } } }
+    ])
+    expect(err.split("\n")).toEqual([
+      `${sentence} Still waiting; this command tries again for up to 10 minutes.`,
+      `${sentence} The watch tries again at each cycle.`,
+      "Runs watched: 2. Not settled: 1. Failing status checks: 1. A cycle starts every 0 seconds.",
+      ""
+    ])
+  }))
+
+live("a completion record without the list of omitted paths is a failed collection for a watch, which tries it again, gives the run up and works on the other run", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const incomplete = { id: "" }
+    const executor = fake({
+      launch: async ({ record }) => `runtime-of-${record.label}`,
+      observe: async (record): Promise<Observation> => {
+        if (record.id !== incomplete.id) return { _tag: "Completed", record: completionRecordOf(record) }
+        const { omitted: _omitted, ...withoutOmitted } = { ...record, ...END_OF_A_WORKER }
+        return { _tag: "Completed", record: completionRecordThatAnAdapterAccepts(withoutOmitted) }
+      },
+      downloadOutputs: async ({ destination }) => outputsOfAWorker(destination)
+    })
+    const events: Array<string> = []
+    const worked = Effect.gen(function*() {
+      const engine = yield* Engine
+      const run = yield* engine.launch({ repository: "example", label: "incomplete" })
+      const other = yield* engine.launch({ repository: "example", label: "other" })
+      incomplete.id = run.id
+      const rows = yield* engine.watch({
+        selection: { _tag: "Ids", ids: [run.id, other.id] },
+        intervalMs: 1,
+        firstRetryDelayMs: 0,
+        maxFailedAttemptsInARow: 3,
+        onEvent: told(events)
+      })
+      return { run, other, rows, waited: yield* engine.wait(run.id, { pollIntervalMs: 1 }) }
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+    const { value, err } = yield* processOutput(worked)
+    expect(events).toEqual([
+      "incomplete Ended",
+      "incomplete CollectionFailed 1",
+      "other Ended",
+      "other Collected",
+      "incomplete CollectionFailed 2",
+      "incomplete CollectionFailed 3",
+      "incomplete GaveUpAfterFailedAttempts 3"
+    ])
+    expect(value.rows).toMatchObject([
+      { _tag: "Watched", id: value.run.id, gaveUp: true, run: { state: "finished", collection: { state: "failed", error: expect.stringContaining("omitted") } } },
+      { _tag: "Watched", id: value.other.id, gaveUp: false, run: { state: "finished", collection: { state: "collected" } } }
+    ])
+    expect(value.waited).toMatchObject({ state: "finished", collection: { state: "failed" } })
+    expect(err).toBe("Runs watched: 2. Not settled: 1. A cycle starts every 0 seconds.\n")
   }))

@@ -17,6 +17,7 @@ import { WorkspaceHome } from "./home"
 import { ProfileCatalog, type ProfileError } from "./profiles"
 import {
   type CollectFailure,
+  defectAsFailure,
   endedWithNothingOnExecutor,
   redactedSentence,
   type RegistryFailure,
@@ -514,7 +515,7 @@ export class Engine extends Context.Service<Engine, {
         yield* registry.read(id)
         const polls = { failed: NO_FAILED_POLL }
         while (true) {
-          const poll = yield* Effect.result(reconciler.status(id))
+          const poll = yield* Effect.result(defectAsFailure(reconciler.status(id)))
           if (Result.isSuccess(poll)) {
             if (poll.success.state === "finished") return poll.success
             polls.failed = NO_FAILED_POLL
@@ -621,7 +622,7 @@ export class Engine extends Context.Service<Engine, {
           yield* adoptRegistryChanges(row)
           const before = row.run
           if (before === null || !isOpen(row) || (yield* Clock.currentTimeMillis) < row.attempts.retryAt) return
-          const checked = yield* Effect.result(statusWithLongCallNotice(row.id))
+          const checked = yield* Effect.result(defectAsFailure(statusWithLongCallNotice(row.id)))
           const now = yield* Clock.currentTimeMillis
           if (Result.isFailure(checked)) {
             if (row.failingSince === null) {

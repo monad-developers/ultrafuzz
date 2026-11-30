@@ -81,6 +81,7 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 ## Wait
 
 - `wait` fails at once for a run that the registry does not have. Then it calls `status` every five seconds until the run is `finished`. It also returns a run whose collection failed.
+- A poll fails when the status call fails, and also when it throws something that has no error type: `wait` and `watch` take such a throw as the failure `UnforeseenFailure`. A completion record that lacks the harness block makes `status` throw at each call, and the loops must report that like a network failure.
 - One failed poll does not end a wait of many hours. The wait gives up when polls failed for another reason than a busy lock for 10 minutes without a busy poll or a success between them.
 - A busy operation lock shows that a live command works on the run, and a long collection holds the lock for longer than those 10 minutes. So a busy poll starts the count of the other failures again. The wait gives up when every poll failed, for any reason, for 2 hours.
 - A row of failures of the other kind gets one line on stderr, and a busy lock gets one line every ten minutes.
@@ -92,7 +93,7 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 - A record that is absent or damaged ends the work on that run, because no retry repairs it. A damaged record is reported once.
 - The runs are refreshed oldest first. A run that already runs when the watch starts gets no `started` event.
 - Before each run, and before the end, the watch reads the record of each run again. Another command can change a run that the watch holds as done: a slow launch revives a run that a poll ended as lost, and `collect` settles a run that the watch gave up.
-- A status call that fails is tried again in each cycle, and the first failure of a row writes one line. The number of failures is not a limit. The run is given up when every call for it failed for 2 hours.
+- A status call that fails or throws is tried again in each cycle, and the first failure of a row writes one line. One run whose status cannot be read does not end the work on the other runs. The number of failures is not a limit. The run is given up when every call for it failed for 2 hours.
 - A collection or a publication that failed is tried again later. The pause before the second attempt is 2 minutes, and each later pause is twice as long. After five failures in a row the run is given up. A success, or a run that is active again, starts the count again, and the publication is a step with its own count.
 - A status call that takes long gets one line every ten minutes. A fiber beside the call writes it and ends with the call.
 - The watch writes one progress line before the first pause and then at most one in ten minutes.

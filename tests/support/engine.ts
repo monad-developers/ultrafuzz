@@ -4,12 +4,14 @@ import { Effect, Layer, ManagedRuntime } from "effect"
 import { Workspace } from "../../src/config"
 import { ProcessConsole } from "../../src/console"
 import { Engine } from "../../src/engine"
-import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed } from "../../src/executor"
+import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, UnknownExecutor } from "../../src/executor"
+import { FileSystemFailure } from "../../src/files"
 import { WorkspaceHome } from "../../src/home"
 import { collaboratorsOfPromiseCode, promiseEngine, type Publisher, publisherOf, watchAsBefore, type WatchOptions, type WatchRow } from "../../src/legacy"
+import { LockFailed } from "../../src/lock"
 import { ProfileCatalog } from "../../src/profiles"
-import { Publisher as PublisherService, RunReconciler, type StatusFailure } from "../../src/reconciler"
-import { RunBusy, RunNotFound, RunRecordDamaged, RunRegistry } from "../../src/store"
+import { ForcedCollectionFailed, Publisher as PublisherService, RunReconciler, type StatusFailure } from "../../src/reconciler"
+import { InvalidRunId, RunBusy, RunNotFound, RunRecordDamaged, RunRegistry, RunRegistryDamaged } from "../../src/store"
 import type { ExecutorName, RunRecord } from "../../src/types"
 import type { Asynchronous } from "./adapters"
 import * as TestTime from "./time"
@@ -38,10 +40,23 @@ export const executorOf = (fake: FakeExecutor): Executor => ({
   recoverRecords: (request) => asked(() => fake.recoverRecords(request))
 })
 
-const asStatusFailure = (cause: unknown): StatusFailure =>
-  cause instanceof RunBusy || cause instanceof RunNotFound || cause instanceof RunRecordDamaged || cause instanceof ExecutorFailure
-    ? cause
-    : new ExecutorFailure({ cause })
+const STATUS_FAILURES = [
+  InvalidRunId,
+  RunNotFound,
+  RunRecordDamaged,
+  RunRegistryDamaged,
+  FileSystemFailure,
+  RunBusy,
+  LockFailed,
+  ExecutorFailure,
+  UnknownExecutor,
+  ForcedCollectionFailed
+]
+
+const isStatusFailure = (thrown: unknown): thrown is StatusFailure => STATUS_FAILURES.some((failure) => thrown instanceof failure)
+
+const failsOrDiesAsThrown = (status: () => Promise<RunRecord>): Effect.Effect<RunRecord, StatusFailure> =>
+  Effect.catchDefect(Effect.promise(status), (thrown) => isStatusFailure(thrown) ? Effect.fail(thrown) : Effect.die(thrown))
 
 export const registryOf = (executors: FakeExecutors): Layer.Layer<ExecutorRegistry> =>
   ExecutorRegistry.loadedOnceBy((name) =>
@@ -88,7 +103,7 @@ export async function createEngine(home: string, executors: FakeExecutors, publi
             Effect.suspend(() =>
               replaceable.status === statusOfTheReconciler
                 ? real.status(id)
-                : Effect.tryPromise({ try: () => replaceable.status(id), catch: asStatusFailure })
+                : failsOrDiesAsThrown(() => replaceable.status(id))
             )
         })
       })
