@@ -55,7 +55,8 @@ live("run gives the input, the working directory and the environment to the chil
     expect(result).toEqual({
       stdout: `prompt text\n${directory}\ngiven no-home\n`,
       stderr: "problem\n",
-      ending: { _tag: "Exited", code: 3 }
+      ending: { _tag: "Exited", code: 3 },
+      cutoff: "none"
     })
     expect(exitCode(result.ending)).toBe(3)
   }))
@@ -108,7 +109,7 @@ live("a child that a signal ended is a value with the signal, and its output is 
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
     const result = yield* subprocess.run(["sh", "-c", "echo before; kill -TERM $$"])
-    expect(result).toEqual({ stdout: "before\n", stderr: "", ending: { _tag: "Signaled", signal: "SIGTERM" } })
+    expect(result).toEqual({ stdout: "before\n", stderr: "", ending: { _tag: "Signaled", signal: "SIGTERM" }, cutoff: "none" })
     expect(exitCode(result.ending)).toBeNull()
   }))
 
@@ -118,7 +119,7 @@ live("at the timeout the whole process group is killed, and the output up to the
     const result = yield* subprocess.run(["sh", "-c", "trap '' TERM; sleep 300 & echo $!; echo partial; wait"], { timeout: "300 millis" })
     const [descendant, ...rest] = lines(result.stdout)
     expect(rest).toEqual(["partial"])
-    expect(result.ending).toEqual({ _tag: "TimedOut" })
+    expect([result.ending, result.cutoff]).toEqual([{ _tag: "Signaled", signal: "SIGKILL" }, "timed-out"])
     expect(yield* aliveAfter(Number(descendant), "100 millis")).toBe(false)
   }))
 
@@ -126,7 +127,18 @@ live("a child that ends before the timeout did not time out", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
     const result = yield* subprocess.run(["sh", "-c", "exit 0"], { timeout: "10 seconds" })
-    expect(result.ending).toEqual({ _tag: "Exited", code: 0 })
+    expect([result.ending, result.cutoff]).toEqual([{ _tag: "Exited", code: 0 }, "none"])
+  }))
+
+live("a lead process that ended before the timeout keeps its exit code when a descendant holds the pipe until the kill", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const started = performance.now()
+    const result = yield* subprocess.run(["sh", "-c", "echo out; sleep 300 & echo $! >&2; exit 0"], { timeout: "400 millis" })
+    expect(performance.now() - started).toBeGreaterThanOrEqual(390)
+    expect(result).toMatchObject({ stdout: "out\n", ending: { _tag: "Exited", code: 0 }, cutoff: "timed-out" })
+    expect(exitCode(result.ending)).toBe(0)
+    expect(yield* aliveAfter(Number(result.stderr), "100 millis")).toBe(false)
   }))
 
 live("an interrupted run asks the group to end with SIGTERM, and a child that obeys can clean up", () =>
@@ -207,7 +219,7 @@ live("input and output can be files: the child reads and writes the descriptors 
       input: { file: `${directory}/in` },
       output: { file: `${directory}/out` }
     })
-    expect(result).toEqual({ stdout: "", stderr: "note\n", ending: { _tag: "Exited", code: 0 } })
+    expect(result).toEqual({ stdout: "", stderr: "note\n", ending: { _tag: "Exited", code: 0 }, cutoff: "none" })
     expect(yield* fs.readFileString(`${directory}/out`)).toBe("from the input file\n")
     expect((yield* fs.stat(`${directory}/out`)).mode & 0o777).toBe(0o600)
   }))
@@ -220,7 +232,7 @@ live("an output file with a byte limit gets the whole output of a command that s
     const result = yield* subprocess.run(["sh", "-c", "head -c 300000 /dev/zero | tr '\\0' x; echo note >&2"], {
       output: { file: `${directory}/out`, limit: 300_000 }
     })
-    expect(result).toEqual({ stdout: "", stderr: "note\n", ending: { _tag: "Exited", code: 0 } })
+    expect(result).toEqual({ stdout: "", stderr: "note\n", ending: { _tag: "Exited", code: 0 }, cutoff: "none" })
     expect(yield* fs.readFileString(`${directory}/out`)).toBe("x".repeat(300_000))
     expect((yield* fs.stat(`${directory}/out`)).mode & 0o777).toBe(0o600)
   }))
@@ -234,7 +246,8 @@ live("a command that prints without end is killed at the byte limit: the file ne
     const large = yield* subprocess.run(["sh", "-c", "echo $$ >&2; exec cat /dev/zero"], { output: { file: `${directory}/large`, limit: 17 * 1024 * 1024 } })
     const small = yield* subprocess.run(["sh", "-c", "exec yes"], { output: { file: `${directory}/small`, limit: 100_000 } })
     expect(performance.now() - started).toBeLessThan(5000)
-    expect([large.ending, small.ending]).toEqual([{ _tag: "OutputLimitReached" }, { _tag: "OutputLimitReached" }])
+    expect([large.cutoff, small.cutoff]).toEqual(["output-limit-reached", "output-limit-reached"])
+    expect([large.ending, small.ending]).toEqual([{ _tag: "Signaled", signal: "SIGKILL" }, { _tag: "Signaled", signal: "SIGKILL" }])
     expect([exitCode(large.ending), large.stdout]).toEqual([null, ""])
     expect(isAlive(Number(large.stderr))).toBe(false)
     expect(Number((yield* fs.stat(`${directory}/large`)).size)).toBeGreaterThan(64 * 65_536)
@@ -248,7 +261,7 @@ live("output that passed the limit is reported also when the command has ended b
     const fs = yield* FileSystem.FileSystem
     const directory = yield* fs.makeTempDirectoryScoped()
     const result = yield* subprocess.run(["sh", "-c", "head -c 5000 /dev/zero"], { output: { file: `${directory}/out`, limit: 4999 } })
-    expect(result.ending).toEqual({ _tag: "OutputLimitReached" })
+    expect(result.cutoff).toBe("output-limit-reached")
     expect(Number((yield* fs.stat(`${directory}/out`)).size)).toBeLessThanOrEqual(4999)
   }))
 
@@ -267,7 +280,7 @@ live("a chunk that one write call takes only in part is written to its end", () 
     const result = yield* subprocess.run(["cat"], { input: { file: `${directory}/in` }, output: { file: `${directory}/out`, limit: 300_000 } }).pipe(
       Effect.provideService(OutputWrite, short)
     )
-    expect(result.ending).toEqual({ _tag: "Exited", code: 0 })
+    expect([result.ending, result.cutoff]).toEqual([{ _tag: "Exited", code: 0 }, "none"])
     expect(Buffer.from(yield* fs.readFile(`${directory}/out`)).equals(Buffer.from(bytes))).toBe(true)
     expect(calls.count).toBeGreaterThanOrEqual(200)
   }))
@@ -312,7 +325,7 @@ live("with the output on the parent's stderr, both streams of the child go to de
       "process.stdout.write(JSON.stringify(result))"
     ].join("\n"))
     const parent = yield* subprocess.run([process.execPath, `${directory}/parent.ts`])
-    expect(JSON.parse(parent.stdout)).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 6 } })
+    expect(JSON.parse(parent.stdout)).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 6 }, cutoff: "none" })
     expect(lines(parent.stderr)).toEqual(["shown-out", "shown-err"])
   }))
 
@@ -472,7 +485,7 @@ live("this process can end while a detached command still runs", () =>
 it.effect("a test replaces the service with a layer of fakes", () =>
   Effect.gen(function*() {
     const fake = Layer.succeed(Subprocess, Subprocess.of({
-      run: (command) => Effect.succeed({ stdout: `fake ${command.join(" ")}\n`, stderr: "", ending: { _tag: "Exited", code: 0 } }),
+      run: (command) => Effect.succeed({ stdout: `fake ${command.join(" ")}\n`, stderr: "", ending: { _tag: "Exited", code: 0 }, cutoff: "none" }),
       spawn: () => Effect.die("not used"),
       detached: () => Effect.die("not used")
     }))

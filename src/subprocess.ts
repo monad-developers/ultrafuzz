@@ -53,11 +53,9 @@ export type Ending =
   | { readonly _tag: "Exited"; readonly code: number }
   | { readonly _tag: "Signaled"; readonly signal: NodeJS.Signals }
 
-export type Cutoff = { readonly _tag: "TimedOut" } | { readonly _tag: "OutputLimitReached" }
+export type Cutoff = "none" | "timed-out" | "output-limit-reached"
 
-export type RunEnding = Ending | Cutoff
-
-export const exitCode = (ending: RunEnding): number | null => ending._tag === "Exited" ? ending.code : null
+export const exitCode = (ending: Ending): number | null => ending._tag === "Exited" ? ending.code : null
 
 export interface SpawnOptions {
   readonly cwd?: string | undefined
@@ -83,7 +81,8 @@ export interface RunOptions extends Omit<SpawnOptions, "output"> {
 export interface RunResult {
   readonly stdout: string
   readonly stderr: string
-  readonly ending: RunEnding
+  readonly ending: Ending
+  readonly cutoff: Cutoff
 }
 
 export interface Handle {
@@ -341,9 +340,11 @@ const FULL: Filling = { _tag: "Full" }
 
 const unwritten = (error: WriteError): Filling => ({ _tag: "Unwritten", error })
 
+type CutoffReason = Exclude<Cutoff, "none">
+
 interface Cuttable {
   readonly running: Running
-  readonly cutoff: Deferred.Deferred<Cutoff>
+  readonly cutoff: Deferred.Deferred<CutoffReason>
 }
 
 interface Fill extends Cuttable {
@@ -356,7 +357,7 @@ const killUnlessClosed = (running: Running): void => {
   if (!Deferred.isDoneUnsafe(running.closed)) signalProcess(running, "SIGKILL")
 }
 
-const cutOff = ({ running, cutoff }: Cuttable, reason: Cutoff): void => {
+const cutOff = ({ running, cutoff }: Cuttable, reason: CutoffReason): void => {
   Deferred.doneUnsafe(cutoff, Effect.succeed(reason))
   killUnlessClosed(running)
 }
@@ -371,7 +372,7 @@ const fill = Effect.fn("Subprocess.fill")(function*({ running, cutoff, file, lim
     const written = filling.written + chunk.length
     if (written > limit) {
       return Effect.sync(() => {
-        cutOff({ running, cutoff }, { _tag: "OutputLimitReached" })
+        cutOff({ running, cutoff }, "output-limit-reached")
         return FULL
       })
     }
@@ -398,11 +399,11 @@ const run = Effect.fn("Subprocess.run")(function*(command: Command, options: Run
   const bounded = boundedFile(options.output)
   const sink = bounded === undefined ? undefined : { ...bounded, descriptor: yield* opened(bounded.file) }
   const running = yield* attached(command, { ...options, output: childOutput(options.output) })
-  const cutoff = yield* Deferred.make<Cutoff>()
+  const cutoff = yield* Deferred.make<CutoffReason>()
   if (options.timeout !== undefined) {
     yield* Effect.sleep(options.timeout).pipe(
       Effect.andThen(Effect.sync(() => {
-        if (!Deferred.isDoneUnsafe(running.closed)) cutOff({ running, cutoff }, { _tag: "TimedOut" })
+        if (!Deferred.isDoneUnsafe(running.closed)) cutOff({ running, cutoff }, "timed-out")
       })),
       Effect.forkScoped
     )
@@ -412,7 +413,7 @@ const run = Effect.fn("Subprocess.run")(function*(command: Command, options: Run
     [kept, text(running.stderr, options.tail?.stderr), Deferred.await(running.closed)],
     { concurrency: "unbounded" }
   )
-  const result: RunResult = { stdout, stderr, ending: (yield* Deferred.isDone(cutoff)) ? yield* Deferred.await(cutoff) : ended }
+  const result: RunResult = { stdout, stderr, ending: ended, cutoff: (yield* Deferred.isDone(cutoff)) ? yield* Deferred.await(cutoff) : "none" }
   return result
 }, Effect.scoped)
 

@@ -51,20 +51,20 @@ live("the megabyte also arrives whole at a reader that starts late", () =>
 
 live("a failure and a defect give exit code 1 and the runner prints nothing by itself", () =>
   Effect.gen(function*() {
-    expect(yield* entry("fail")).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 1 } })
-    expect(yield* entry("defect")).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 1 } })
+    expect(yield* entry("fail")).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 1 }, cutoff: "none" })
+    expect(yield* entry("defect")).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 1 }, cutoff: "none" })
   }), SLOW)
 
 live("a program sets the exit code as a number, and success is 0", () =>
   Effect.gen(function*() {
-    expect(yield* entry("succeed")).toEqual({ stdout: "fine\n", stderr: "", ending: { _tag: "Exited", code: 0 } })
-    expect(yield* entry("exit-4")).toEqual({ stdout: "printed before the exit\n", stderr: "", ending: { _tag: "Exited", code: 4 } })
+    expect(yield* entry("succeed")).toEqual({ stdout: "fine\n", stderr: "", ending: { _tag: "Exited", code: 0 }, cutoff: "none" })
+    expect(yield* entry("exit-4")).toEqual({ stdout: "printed before the exit\n", stderr: "", ending: { _tag: "Exited", code: 4 }, cutoff: "none" })
   }), SLOW)
 
 live("the process ends after the program although a timer is still alive", () =>
   Effect.gen(function*() {
     const result = yield* entry("held").pipe(Effect.timeoutOption("10 seconds"))
-    expect(Option.getOrUndefined(result)).toEqual({ stdout: "held but ends\n", stderr: "", ending: { _tag: "Exited", code: 0 } })
+    expect(Option.getOrUndefined(result)).toEqual({ stdout: "held but ends\n", stderr: "", ending: { _tag: "Exited", code: 0 }, cutoff: "none" })
   }), SLOW)
 
 live("a log line of Effect goes to stderr, so it cannot corrupt the output on stdout", () =>
