@@ -1,7 +1,7 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { dirname, join } from "node:path"
-import { Cause, Effect, Exit, Fiber, FileSystem, type Scope } from "effect"
+import { Cause, Clock, Effect, Exit, Fiber, FileSystem, Option, Schedule, type Scope } from "effect"
 import lockfile from "proper-lockfile"
 import { lock, LockBusy, LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "../src/lock"
 import * as it from "./support/effect"
@@ -41,7 +41,7 @@ live("the lock is released when the work in the scope fails", () =>
     expect(yield* isHeld(file)).toBe(false)
   }))
 
-live("a held lock fails a second taker with LockBusy after its tries, in the words and with the code of the library", () =>
+live("a held lock fails a second taker with LockBusy after its tries, in the words of the library", () =>
   Effect.gen(function*() {
     const file = yield* lockTarget
     yield* lock(file, quick)
@@ -124,6 +124,40 @@ it.effect("the two policies have the numbers of the locks before the migration",
   Effect.sync(() => {
     expect(registryPolicy).toEqual({ stale: "10 seconds", update: "5 seconds", retries: 50, every: "20 millis" })
     expect(operationPolicy).toEqual({ stale: "30 seconds", update: "10 seconds", retries: 120, every: "250 millis" })
+  }))
+
+live("the stale time of a policy reaches the library: a lock that its holder left 20 seconds ago is busy for the operation policy and is taken by the registry policy", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const file = yield* lockTarget
+    const leftByItsHolder = `${file}.lock`
+    const twentySecondsAgo = (yield* Clock.currentTimeMillis) / 1000 - 20
+    yield* fs.makeDirectory(leftByItsHolder)
+    yield* fs.utimes(leftByItsHolder, twentySecondsAgo, twentySecondsAgo)
+    const refusal = yield* Effect.flip(during(lock(file, { ...operationPolicy, retries: 0 }), Effect.void))
+    expect(refusal).toBeInstanceOf(LockBusy)
+    expect(yield* during(lock(file, { ...registryPolicy, retries: 0 }), isHeld(file))).toBe(true)
+    expect(yield* fs.exists(leftByItsHolder)).toBe(false)
+  }))
+
+const lastRenewal = Effect.fn("lastRenewal")(function*(file: string) {
+  const fs = yield* FileSystem.FileSystem
+  return Option.getOrThrow((yield* fs.stat(`${file}.lock`)).mtime).getTime()
+})
+
+live("the update time of a policy reaches the library: a holder with 1.2 seconds renews its lock directory in the time in which a holder with 5 seconds does not", () =>
+  Effect.gen(function*() {
+    const renewedSoon = yield* lockTarget
+    const renewedLater = yield* lockTarget
+    yield* lock(renewedSoon, { ...quick, update: "1200 millis" })
+    yield* lock(renewedLater, { ...quick, update: "5 seconds" })
+    const taken = { soon: yield* lastRenewal(renewedSoon), later: yield* lastRenewal(renewedLater) }
+    const renewed = yield* lastRenewal(renewedSoon).pipe(
+      Effect.repeat({ until: (modified) => modified > taken.soon, schedule: Schedule.spaced("50 millis") }),
+      Effect.timeoutOption("4 seconds")
+    )
+    expect(Option.isSome(renewed)).toBe(true)
+    expect(yield* lastRenewal(renewedLater)).toBe(taken.later)
   }))
 
 interface GivingUp {
