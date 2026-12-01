@@ -197,6 +197,14 @@ live("a lead process that ended before the timeout keeps its exit code when a de
     expect(yield* aliveAfter(Number(result.stderr), "100 millis")).toBe(false)
   }))
 
+live("a child that a real-time signal ended is reported as exited with code 0, because node:child_process of Bun 1.4.4 reports it so", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const endedBy = (signal: number) => Effect.map(subprocess.run(["sh", "-c", `echo before; kill -${signal} $$; sleep 1; echo after`]), (result) => [result.stdout, result.ending])
+    expect(yield* endedBy(31)).toEqual(["before\n", { _tag: "Signaled", signal: "SIGSYS" }])
+    for (const signal of [32, 34, 64]) expect([signal, ...(yield* endedBy(signal))]).toEqual([signal, "before\n", { _tag: "Exited", code: 0 }])
+  }))
+
 live("an interrupted run asks the group to end with SIGTERM, and a child that obeys can clean up", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess

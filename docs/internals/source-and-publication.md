@@ -10,7 +10,7 @@ This page states the facts behind four modules: `src/host-command.ts`, `src/git.
 - Both tools run in the process group of ultrafuzz and keep its terminal. A Ctrl-C at the terminal reaches them directly, and `ssh` can ask for a passphrase.
 - No call has a time limit. A `gh` or `git` that hangs holds its caller. In a collection the caller holds the operation lock of the run.
 - When the fiber of a call is interrupted, the tool gets SIGTERM, and SIGKILL after 5 seconds. Only the tool itself is signalled, not its group, because the group is the one of ultrafuzz.
-- The exit code is a number. A tool that a signal ended has 128 plus the signal number, as in a shell.
+- The exit code is a number. A tool that a signal from 1 to 31 ended has 128 plus the signal number, as in a shell. A tool that a signal from 32 to 64 ended has the code 0 and counts as a success with the output that it wrote ([Platform modules](platform-modules.md), "Child processes").
 - A tool that cannot start fails with the sentence of the system, for example `Executable not found in $PATH: "git"`.
 
 ### The two option sets of git
