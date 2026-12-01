@@ -122,7 +122,7 @@ export class Publisher extends Context.Service<Publisher, {
 
       const temporaryDirectory = Effect.acquireRelease(
         fs.makeTempDirectory({ prefix: "ultrafuzz-publish-" }),
-        (path) => fs.remove(path, { recursive: true, force: true }).pipe(failInSystemWords, Effect.orDie, Effect.timeoutOption(TREE_REMOVAL_LIMIT))
+        (path) => fs.remove(path, { recursive: true, force: true }).pipe(Effect.timeoutOption(TREE_REMOVAL_LIMIT), Effect.ignore)
       )
 
       const packageFilesBelow: (root: string, prefix: string) => Effect.Effect<Array<string>, PublicationRefused | FileSystemFailure> = Effect.fn(

@@ -1,7 +1,7 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
-import { join } from "node:path"
-import { Effect, Fiber, FileSystem, Layer, Schedule } from "effect"
+import { basename, join } from "node:path"
+import { Effect, Fiber, FileSystem, Layer, PlatformError, Schedule } from "effect"
 import { Git } from "../src/git"
 import { GitHubCli, type PullRequest, type PullRequestCreation } from "../src/github"
 import { CommandFailed } from "../src/host-command"
@@ -44,7 +44,22 @@ interface Script {
   readonly clone?: Effect.Effect<void, CommandFailed>
   readonly pullsAtEachLookup?: ReadonlyArray<ReadonlyArray<PullRequest>>
   readonly creation?: PullRequestCreation
+  readonly removalOfTheTemporaryDirectory?: "refused"
 }
+
+const whoseRemovalOfATemporaryDirectoryIsRefused = (fs: FileSystem.FileSystem): FileSystem.FileSystem => ({
+  ...fs,
+  remove: (path, options) =>
+    basename(path).startsWith("ultrafuzz-publish-")
+      ? Effect.fail(PlatformError.systemError({
+        _tag: "PermissionDenied",
+        module: "FileSystem",
+        method: "remove",
+        pathOrDescriptor: path,
+        cause: Object.assign(new Error(`EACCES: permission denied, rm '${path}'`), { code: "EACCES" })
+      }))
+      : fs.remove(path, options)
+})
 
 const resultsRepository = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
@@ -96,7 +111,10 @@ const resultsRepository = Effect.gen(function*() {
       })
     )
     return Effect.flatMap(Publisher, (publisher) => publisher.publish({ record: recordOfRun(), packageDirectory })).pipe(
-      Effect.provide(Layer.provide(Publisher.layer, gh)),
+      Effect.provide(Layer.provide(
+        Publisher.layer,
+        Layer.mergeAll(gh, Layer.succeed(FileSystem.FileSystem, script.removalOfTheTemporaryDirectory === "refused" ? whoseRemovalOfATemporaryDirectoryIsRefused(fs) : fs))
+      )),
       Effect.match({
         onSuccess: (pullRequest) => ({ answer: pullRequest.pr_url, calls }),
         onFailure: (failure) => ({ answer: `${failure._tag}: ${failure.message}`, calls })
@@ -259,6 +277,18 @@ live("a failure before the clone is given whole; a failure from the clone on kee
     expect([early.answer, early.calls]).toEqual([`PublicationFailed: ${long}`, ["view"]])
     const late = yield* results.publishWith({ clone: Effect.fail(new CommandFailed({ message: long })) })
     expect([late.answer, late.calls]).toEqual([`PublicationFailed: ${"x".repeat(2989)} [REDACTED]`, ["view", "clone"]])
+  }))
+
+live("a temporary directory that cannot be removed replaces neither the pull request of a publication nor the failure of one: the directory stays", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const published = yield* results.publishWith({ removalOfTheTemporaryDirectory: "refused" })
+    expect(published.answer).toBe("https://github.com/owner/results/pull/1")
+    expect(yield* results.onBranch("report.md")).toBe("Report one\n")
+    expect(yield* results.leftInTemporary).toHaveLength(1)
+    const silent = yield* results.publishWith({ removalOfTheTemporaryDirectory: "refused", creation: { _tag: "AnsweredWithoutUrl" } })
+    expect(silent.answer).toBe("PublicationFailed: GitHub did not return a result PR URL; retry collection to look it up")
+    expect(yield* results.leftInTemporary).toHaveLength(2)
   }))
 
 live("an interrupted publication removes its temporary directory", () =>

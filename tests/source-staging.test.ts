@@ -1,7 +1,7 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
-import { join } from "node:path"
-import { Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect"
+import { basename, join } from "node:path"
+import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from "effect"
 import { Git } from "../src/git"
 import { SourceStaging, stagingOperations } from "../src/source"
 import { KillGrace, Subprocess } from "../src/subprocess"
@@ -149,6 +149,37 @@ live("a staging of inputs that was asked to stop after it removed the earlier in
     const stopped = yield* askedToStopWhileTheRenameIsHeld(staging.stageInputs({ inputs: [{ name: "other", path: join(root, "other.md") }], destination }), held)
     expect(stopped).toEqual({ stillWorks: true, wasInterrupted: true })
     expect([yield* fs.readDirectory(destination), yield* fs.readDirectory(join(root, "staging"))]).toEqual([["other"], ["reference"]])
+  }))
+
+const filesWhoseRemovalOfATemporaryCloneIsRefused = Effect.map(FileSystem.FileSystem, (fs): FileSystem.FileSystem => ({
+  ...fs,
+  remove: (path, options) =>
+    basename(path).startsWith(".ultrafuzz-source-")
+      ? Effect.fail(PlatformError.systemError({
+        _tag: "PermissionDenied",
+        module: "FileSystem",
+        method: "remove",
+        pathOrDescriptor: path,
+        cause: Object.assign(new Error(`EACCES: permission denied, rm '${path}'`), { code: "EACCES" })
+      }))
+      : fs.remove(path, options)
+}))
+
+live("a temporary clone that cannot be removed replaces neither the snapshot nor the refusal of one: the clone stays beside the result", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staging = yield* Effect.provideService(stagingOperations, FileSystem.FileSystem, yield* filesWhoseRemovalOfATemporaryCloneIsRefused)
+    const { root, repository, commit } = yield* repositoryWith({ "contract.sol": "contract A {}\n" })
+    const destination = join(root, "source")
+    const left = Effect.map(fs.readDirectory(destination), (names) => sorted(names.map((name) => name.startsWith(".ultrafuzz-source-") ? "a temporary clone" : name)))
+    expect(yield* staging.prepareSource({ repository, revision: undefined, destination })).toEqual({ archive: join(destination, "source.tar.gz"), commit, excluded: [] })
+    expect(yield* left).toEqual(["a temporary clone", "source.tar.gz", "workspace"])
+    yield* fs.symlink("../outside", join(repository, "leaves"))
+    yield* fixtureGit(["add", "."], repository)
+    yield* fixtureGit(["commit", "-m", "A link that leaves the tree"], repository)
+    const refused = yield* Effect.flip(staging.prepareSource({ repository, revision: undefined, destination }))
+    expect([refused._tag, refused.message]).toEqual(["SourceRefused", "Input symlink leaves escapes its tree, loops, or points into excluded metadata"])
+    expect(yield* left).toEqual(["a temporary clone", "a temporary clone", "source.tar.gz", "workspace"])
   }))
 
 const withUmask = (mask: number) =>

@@ -70,7 +70,7 @@ The walk knows whether it copies a fresh clone or a directory of the host.
 
 ### Where the result goes
 
-- The clone, the clean tree and the archive are made in a temporary directory inside the destination. The directory is removed on every path, also after an interruption.
+- The clone, the clean tree and the archive are made in a temporary directory inside the destination. The directory is removed on every path, also after an interruption. A removal that fails, or that does not end in 5 minutes, is given up: the directory stays, and the staging keeps its result or its failure. The engine hands on only the archive and the workspace, so a clone that stays does not reach the sandbox.
 - For the audited source, `workspace/` is put in place first and `source.tar.gz` second. The two steps are not one atomic step, but an interruption cannot fall between them.
 - The archive is written with `tar` as a gzip archive, in portable form, with the time stamp 0, and with entries relative to `.`. The worker unpacks it.
 - A dependency input gets `workspace/` only. Its checkout is staged as a reference input, with the link rules of a host directory.
@@ -109,4 +109,4 @@ From the clone on, a failure keeps the last 3000 characters of its sentence, wit
 
 ### Interruption
 
-The temporary checkout is removed on every path, also after an interruption. The engine runs a whole collection without interruption, so a publication that it started runs to its end. A publication that fails after an interruption was requested is not recorded, and the collection before it is not recorded either (`docs/internals/run-lifecycle.md`, "Collection and publication").
+The temporary checkout is removed on every path, also after an interruption. A removal that fails, or that does not end in 5 minutes, is given up: the checkout stays in the temporary directory of the system, and the publication keeps its pull request or its failure. The engine runs a whole collection without interruption, so a publication that it started runs to its end. A publication that fails after an interruption was requested is not recorded, and the collection before it is not recorded either (`docs/internals/run-lifecycle.md`, "Collection and publication").

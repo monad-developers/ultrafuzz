@@ -121,7 +121,7 @@ export const stagingOperations = Effect.gen(function*() {
   const temporaryDirectoryIn = (directory: string, prefix: string) =>
     Effect.acquireRelease(
       fs.makeTempDirectory({ directory, prefix }),
-      (path) => fs.remove(path, { recursive: true, force: true }).pipe(failInSystemWords, Effect.orDie, Effect.timeoutOption(TREE_REMOVAL_LIMIT))
+      (path) => fs.remove(path, { recursive: true, force: true }).pipe(Effect.timeoutOption(TREE_REMOVAL_LIMIT), Effect.ignore)
     )
 
   const refuseLinkThatLeavesOrLoops = Effect.fn("SourceStaging.refuseLinkThatLeavesOrLoops")(function*(link: {
