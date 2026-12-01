@@ -243,7 +243,7 @@ live("the output of a child that ends at once is never lost", () =>
     expect(late).toEqual({ stdout: "out\n", stderr: "err\n" })
   }))
 
-live("run keeps megabytes of both streams whole, and a character that two chunks share is decoded once", () =>
+live("run keeps megabytes of both streams whole, also 60,000 characters of four bytes each", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
     const result = yield* subprocess.run(["sh", "-c", "head -c 8000000 /dev/zero | tr '\\0' o; head -c 3000000 /dev/zero | tr '\\0' e >&2"])
@@ -251,6 +251,16 @@ live("run keeps megabytes of both streams whole, and a character that two chunks
     expect(result.stdout.replaceAll("o", "") + result.stderr.replaceAll("e", "")).toBe("")
     const wide = yield* subprocess.run(["sh", "-c", "i=0; while [ $i -lt 60000 ]; do printf '\\360\\237\\246\\212'; i=$((i+1)); done"])
     expect(wide.stdout).toBe("\u{1F98A}".repeat(60_000))
+  }))
+
+live("run decodes each stream as one text: a character whose bytes come in two chunks is one character, and a leading byte order mark is removed", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const firstHalfThenSecondHalf = "printf '\\360\\237'; sleep 0.3; printf '\\246\\212'"
+    const split = yield* subprocess.run(["sh", "-c", `${firstHalfThenSecondHalf}; { ${firstHalfThenSecondHalf}; } >&2`])
+    expect([split.stdout, split.stderr]).toEqual(["\u{1F98A}", "\u{1F98A}"])
+    const marked = yield* subprocess.run(["sh", "-c", "printf '\\357\\273\\277{}'; printf '\\357\\273\\277warning' >&2"])
+    expect([marked.stdout, marked.stderr]).toEqual(["{}", "warning"])
   }))
 
 live("with a tail limit run keeps only the last characters of each stream", () =>
@@ -482,6 +492,30 @@ live("a child that nobody reads is held back by the pipe instead of filling the 
     const bytes = yield* handle.stdout.pipe(Stream.runFold(() => 0, (total, chunk) => total + chunk.length))
     expect(bytes).toBe(67_108_864)
     expect(yield* handle.closed).toEqual({ _tag: "Exited", code: 0 })
+  }))
+
+live("both streams of a spawned child must be read at the same time: a reader of stdout alone waits for a child that first fills stderr", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const handle = yield* subprocess.spawn(["sh", "-c", "head -c 67108864 /dev/zero >&2; echo after"])
+    const stdoutAlone = yield* handle.stdout.pipe(Stream.decodeText(), Stream.mkString, Effect.timeoutOption("300 millis"))
+    expect(stdoutAlone).toEqual(Option.none())
+    const [stdout, bytesOfStderr] = yield* Effect.all([
+      handle.stdout.pipe(Stream.decodeText(), Stream.mkString),
+      handle.stderr.pipe(Stream.runFold(() => 0, (total, chunk) => total + chunk.length))
+    ], { concurrency: "unbounded" })
+    expect([stdout, bytesOfStderr]).toEqual(["after\n", 67_108_864])
+    expect(yield* handle.closed).toEqual({ _tag: "Exited", code: 0 })
+  }))
+
+live("each stream of a spawned child has one reader: a reader that stops early discards the output that was queued with what it took", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const handle = yield* subprocess.spawn(["sh", "-c", "printf first; sleep 0.2; printf second; sleep 0.2; printf third"])
+    yield* handle.closed
+    const taken = yield* handle.stdout.pipe(Stream.take(1), Stream.decodeText(), Stream.mkString)
+    const leftForASecondReader = yield* handle.stdout.pipe(Stream.decodeText(), Stream.mkString)
+    expect([taken, leftForASecondReader]).toEqual(["first", ""])
   }))
 
 live("closing the scope ends a child that is blocked on a pipe that nobody reads", () =>

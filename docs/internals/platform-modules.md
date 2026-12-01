@@ -7,8 +7,10 @@ Five modules in `src/` wrap the foreign APIs for child processes, lock files, fi
 The `Subprocess` service starts a child process through `node:child_process`.
 
 - The output listeners are attached in the same turn of the event loop as the spawn. Under Bun, a listener that is attached later, even directly after the `spawn` event, gets nothing from a child that has already ended. The output is kept in a queue until a reader takes it.
-- While the lead process runs, a reader that falls behind pauses the pipe. The child then waits in its write call, and the queue stays small.
-- When the lead process has ended, both pipes are read to their end without a pause, so `closed` does not wait for a reader. The rest of the output stays in the queue for a later reader. What a descendant still writes is kept in memory until a reader takes it or the scope closes.
+- While the lead process runs, a reader that falls behind pauses the pipe. The child then waits in its write call, and the queue stays small. So a caller of `spawn` reads both streams at the same time: a caller that reads one stream to its end first waits without end for a child that fills the other pipe before it writes to the first.
+- Each stream of a spawned child has one reader. A reader takes all that is queued in one piece. A reader that stops early discards the part of that piece that it did not use, and a second reader of the same stream does not get it.
+- When the lead process has ended, both pipes are read to their end without a pause, so `closed` does not wait for a reader. The output of a stream that nobody has read stays in the queue for its reader. What a descendant still writes is kept in memory until a reader takes it or the scope closes.
+- `run` reads both streams at the same time and decodes each one as one UTF-8 text. A character whose bytes arrive in two chunks is one character, and a leading byte order mark is removed. The streams of `spawn` are bytes, and the caller decodes them.
 - Without an environment in the options, a child gets the environment of this process. With one, it gets only those variables.
 - Without input, the stdin of a child is `/dev/null`, so a command that reads stdin sees its end at once.
 - A child leads its own process group unless the caller asks for the inherited group. A signal goes to the whole group, so descendants of the child get it too.
