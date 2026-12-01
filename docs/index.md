@@ -28,4 +28,4 @@ To judge and change this release:
 
 - [Security](security.md): credentials, limits and the other security notes.
 - [Status](status.md): what is tested, what is not done and what is not included.
-- [Development and tests](development.md): the checks, the two live tests and the CI workflows.
+- [Development and tests](development.md): the checks, the layout of the source with its internals pages, the two live tests and the CI workflows.
