@@ -27,6 +27,7 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 ## Launch
 
 - `launch` checks its options in a fixed order and stops at the first fault: repository, label, harness, profile, properties, executor name, executor table, type of `publish`, results repository, timeout, name of the key variable, value of the key variable, model. Such a launch fails with `LaunchRefused`, and no record exists.
+- `launch` takes a `LaunchRequest`, in which the harness, the executor, `publish` and the timeout have any type: the checks above type them. The command line builds its request from parsed options. `launchFromJson` is the entry for a body that nothing has checked, which is the body of a launch from the dashboard. It refuses a body that is not a `LaunchRequest` with `Invalid launch request` and gives every other body to `launch` ([Dashboard](dashboard.md)).
 - The record is written in the state `prepared` before anything is staged. From then on a failure is a `LaunchFailed`, and its sentence starts with `Run <id>:`.
 - The publication block records the results repository also when publication is off, so the record shows what was configured.
 - `prepare` runs before the source is cloned, so a host or image problem shows early.

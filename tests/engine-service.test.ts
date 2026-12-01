@@ -3,7 +3,7 @@ import { expect, setSystemTime, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
-import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, RecoveryRefused, statusFailureSentence, WaitGaveUp, type WatchEvent } from "../src/engine"
+import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, LaunchRefused, RecoveryRefused, statusFailureSentence, WaitGaveUp, type WatchEvent } from "../src/engine"
 import { type CancelAnswer, type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, type Observation, storedRunRecord, type Submission } from "../src/executor"
 import { Publisher } from "../src/publish"
 import { ForcedCollectionFailed, RunReconciler } from "../src/reconciler"
@@ -248,6 +248,24 @@ live("a launch that the executor settles as not started after an interruption wa
       Effect.provide(engineWith({ home, executors: ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executor)) })),
       Effect.provideService(HostEnvironment, environment)
     )
+  }))
+
+live("a launch from a JSON body runs the launch checks on a body of the right shape and refuses another shape with no record", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const executor = fake({ launch: async () => "runtime-1" })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const refused = yield* Effect.flip(engine.launchFromJson({ repository: "example", label: "json", effort: 5 }))
+      expect(refused).toBeInstanceOf(LaunchRefused)
+      expect(refused.message).toBe("Invalid launch request")
+      expect(yield* engine.list).toEqual([])
+      const unsupported = yield* Effect.flip(engine.launchFromJson({ repository: "example", label: "json", harness: "other" }))
+      expect(unsupported.message).toBe("Unsupported harness")
+      const run = yield* engine.launchFromJson({ repository: "example", label: "json", effort: null, unknown_key: 1 })
+      expect(run).toMatchObject({ label: "json", state: "running", harness: { name: "opencode", model: "provider/example" }, executor: { runtime_id: "runtime-1" } })
+      expect(run.harness.effort).toBeUndefined()
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
   }))
 
 live("an engine reads the configuration when it is built, and the API key from the environment at each launch", () =>

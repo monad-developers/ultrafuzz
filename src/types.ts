@@ -158,3 +158,29 @@ export const LaunchOptions = Schema.Struct({
   timeout_seconds: Schema.optional(Schema.Finite)
 })
 export type LaunchOptions = Types.DeepMutable<typeof LaunchOptions.Type>
+
+const absentOrNullOr = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema))
+
+const checkedByTheLaunch = Schema.optional(Schema.Unknown)
+
+export const LaunchRequest = Schema.Struct({
+  repository: absentOrNullOr(Schema.String),
+  label: absentOrNullOr(Schema.String),
+  audit_profile: absentOrNullOr(Schema.String),
+  executor: checkedByTheLaunch,
+  revision: absentOrNullOr(Schema.String),
+  publish: checkedByTheLaunch,
+  harness: checkedByTheLaunch,
+  model: absentOrNullOr(Schema.String),
+  effort: absentOrNullOr(Schema.String),
+  properties: absentOrNullOr(Schema.String),
+  key_env: absentOrNullOr(Schema.String),
+  inputs: absentOrNullOr(Schema.Array(Schema.Struct({
+    name: Schema.String,
+    path: absentOrNullOr(Schema.String),
+    repository: absentOrNullOr(Schema.String),
+    revision: absentOrNullOr(Schema.String)
+  }))),
+  timeout_seconds: checkedByTheLaunch
+})
+export type LaunchRequest = typeof LaunchRequest.Type

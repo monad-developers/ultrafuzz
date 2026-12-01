@@ -28,7 +28,7 @@ import {
 import type { StopSignal } from "./runtime"
 import { type InputToStage, SourceStaging } from "./source"
 import { isRunId, RunRegistry } from "./store"
-import { EXECUTORS, type ExecutorName, HARNESSES, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
+import { ExecutorName, EXECUTORS, Harness, LaunchRequest, type RunRecord, VERSION, type WorkerJob } from "./types"
 
 export const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
 
@@ -180,9 +180,16 @@ export const afterStatus = (
 
 const oldestFirst = (a: RunRecord, b: RunRecord): number => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
 
-const isLabel = (label: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label ?? "") && label !== "." && label !== ".."
+const isLabel = (label: string | null | undefined): label is string =>
+  /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label ?? "") && label !== "." && label !== ".."
 
 const namesAnEnvironmentVariable = (name: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+
+const isLaunchRequest = Schema.is(LaunchRequest)
+
+const isHarness = Schema.is(Harness)
+
+const isExecutorName = Schema.is(ExecutorName)
 
 const runIdAt = (now: DateTime.Utc, random: Uint8Array): string => {
   const stamp = DateTime.formatIso(now).replace(/[-:]/g, "")
@@ -237,7 +244,8 @@ export class Engine extends Context.Service<Engine, {
   readonly watch: (options?: WatchOptions) => Effect.Effect<Array<WatchRow>, WatchFailure>
   readonly cancel: (id: string) => Effect.Effect<RunRecord, CancelFailure>
   readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Array<RunRecord>, RecoverFailure>
-  readonly launch: (options: LaunchOptions) => Effect.Effect<RunRecord, LaunchFailure>
+  readonly launch: (request: LaunchRequest) => Effect.Effect<RunRecord, LaunchFailure>
+  readonly launchFromJson: (body: unknown) => Effect.Effect<RunRecord, LaunchFailure>
 }>()("ultrafuzz/Engine") {
   static readonly layerOverReconciler = Layer.effect(
     Engine,
@@ -255,8 +263,8 @@ export class Engine extends Context.Service<Engine, {
 
       const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 
-      const usableExecutor = (name: ExecutorName) => {
-        if (!EXECUTORS.includes(name)) return Result.fail(`--executor must be one of ${EXECUTORS.join(", ")}.`)
+      const usableExecutor = (name: unknown) => {
+        if (!isExecutorName(name)) return Result.fail(`--executor must be one of ${EXECUTORS.join(", ")}.`)
         const configured = configuredExecutor(config, name)
         return configured ? Result.succeed(configured) : Result.fail(`Executor ${name} is not configured. Add a [${name}] table to ultrafuzz.toml.`)
       }
@@ -307,7 +315,7 @@ export class Engine extends Context.Service<Engine, {
         return { name: "properties", path: report, source_run: previous.id }
       })
 
-      const inputsToStage = Effect.fn("Engine.inputsToStage")(function*(options: LaunchOptions, runDirectory: string) {
+      const inputsToStage = Effect.fn("Engine.inputsToStage")(function*(options: LaunchRequest, runDirectory: string) {
         const inputs: Array<InputToStage> = []
         if (options.properties) {
           inputs.push(isRunId(options.properties) ? yield* reportOfPropertiesRun(options.properties) : { name: "properties", path: resolve(options.properties) })
@@ -318,7 +326,7 @@ export class Engine extends Context.Service<Engine, {
           else if (input.repository) {
             const dependency = yield* sources.dependency({
               repository: input.repository,
-              revision: input.revision,
+              revision: input.revision ?? undefined,
               destination: join(runDirectory, `dependency-${inputs.length}`)
             })
             inputs.push({ name: input.name, path: dependency.checkout })
@@ -331,13 +339,13 @@ export class Engine extends Context.Service<Engine, {
         return inputs
       })
 
-      const launch = Effect.fn("Engine.launch")(function*(options: LaunchOptions) {
+      const launch = Effect.fn("Engine.launch")(function*(options: LaunchRequest) {
         const refused = (message: string) => new LaunchRefused({ message })
-        const repository = config.repositories[options.repository]
+        const repository = options.repository == null ? undefined : config.repositories[options.repository]
         if (!repository) return yield* refused(`Unknown repository ${options.repository}; add it to ultrafuzz.toml.`)
         if (!isLabel(options.label)) return yield* refused("--label is required; use letters, digits, dots, underscores or hyphens.")
         const harness = options.harness ?? config.defaults.harness
-        if (!HARNESSES.includes(harness)) return yield* refused("Unsupported harness")
+        if (!isHarness(harness)) return yield* refused("Unsupported harness")
         const profile = yield* catalog.load(options.audit_profile ?? config.defaults.audit_profile, harness)
         if (profile.requires_properties && !options.properties && !options.inputs?.some((input) => input.name === "properties")) {
           return yield* refused(`${profile.name} requires --properties <file | run-id>.`)
@@ -345,14 +353,15 @@ export class Engine extends Context.Service<Engine, {
         const usable = usableExecutor(options.executor ?? config.defaults.executor)
         if (Result.isFailure(usable)) return yield* refused(usable.failure)
         const executor = usable.success
-        if (options.publish !== undefined && typeof options.publish !== "boolean") return yield* refused("publish must be true or false.")
-        if (options.publish && !repository.results_repository) {
+        const publish = options.publish
+        if (publish !== undefined && typeof publish !== "boolean") return yield* refused("publish must be true or false.")
+        if (publish && !repository.results_repository) {
           return yield* refused(
             `--publish needs a results repository. Set results_repository under [repositories.${options.repository}] in ultrafuzz.toml, or launch without --publish to keep the report on this machine.`
           )
         }
         const requestedTimeoutSeconds = options.timeout_seconds ?? executor.settings.timeout_seconds
-        if (!Number.isInteger(requestedTimeoutSeconds) || requestedTimeoutSeconds < 3600 || requestedTimeoutSeconds > 24 * 3600) {
+        if (typeof requestedTimeoutSeconds !== "number" || !Number.isInteger(requestedTimeoutSeconds) || requestedTimeoutSeconds < 3600 || requestedTimeoutSeconds > 24 * 3600) {
           return yield* refused("Timeout must be between 3600 and 86400 seconds, including continuation and export time.")
         }
         const keyName = options.key_env ?? config.openrouter.key_env
@@ -388,7 +397,7 @@ export class Engine extends Context.Service<Engine, {
           executor: executorRecord({ executor, id, requestedTimeoutSeconds }),
           collection: { state: "pending", path: null, report: null },
           publication: {
-            state: options.publish ? "pending" : "disabled",
+            state: publish ? "pending" : "disabled",
             repository: repository.results_repository ?? null,
             branch: `ultrafuzz/${id}`,
             path: `attempts/${options.label}/runs/${id}`,
@@ -475,6 +484,11 @@ export class Engine extends Context.Service<Engine, {
         })
 
         return yield* stageAndSubmit.pipe(Effect.catch(recordFailedLaunch), Effect.catchDefect(recordFailedLaunch))
+      })
+
+      const launchFromJson = Effect.fn("Engine.launchFromJson")(function*(body: unknown) {
+        if (!isLaunchRequest(body)) return yield* new LaunchRefused({ message: "Invalid launch request" })
+        return yield* launch(body)
       })
 
       const wait = Effect.fn("Engine.wait")(function*(id: string, patience: WaitPatience = {}) {
@@ -642,7 +656,7 @@ export class Engine extends Context.Service<Engine, {
         return [...rows.values()].map(rowOf)
       })
 
-      return Engine.of({ list: registry.list, status: reconciler.status, collect: reconciler.collect, wait, watch, cancel, recover, launch })
+      return Engine.of({ list: registry.list, status: reconciler.status, collect: reconciler.collect, wait, watch, cancel, recover, launch, launchFromJson })
     })
   )
 

@@ -7,7 +7,7 @@ import { ProfileCatalog } from "./profiles"
 import { defectAsFailure, settled } from "./reconciler"
 import { FirstRetryDelayMs } from "./retry"
 import { InvalidRunId, isRunId } from "./store"
-import type { LaunchOptions, RunRecord } from "./types"
+import type { RunRecord } from "./types"
 
 export const ListPatienceMs = Context.Reference<number>("ultrafuzz/DashboardListPatienceMs", { defaultValue: () => 2000 })
 
@@ -100,8 +100,6 @@ const isSentByThePageOfThisServer = (request: Request, url: URL): boolean => {
     (!origin || origin === url.origin) &&
     (request.headers.get("content-type")?.startsWith("application/json") ?? false)
 }
-
-function leftToTheLaunchChecksOfTheEngine(_body: unknown): asserts _body is LaunchOptions {}
 
 const collectedReportPath = (home: string, id: string): string => join(home, "runs", id, "artifacts/raw/report.md")
 
@@ -198,9 +196,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
   const storedAfterPatience = Effect.andThen(Effect.sleep(listPatienceMs), Effect.map(engine.list, (records) => records.map(withRefreshError)))
 
   const launchWithCurrentConfig = Effect.fn("Dashboard.launchWithCurrentConfig")(function*(body: unknown) {
-    const current = yield* Engine
-    leftToTheLaunchChecksOfTheEngine(body)
-    return yield* current.launch(body)
+    return yield* (yield* Engine).launchFromJson(body)
   }, Effect.provide(Layer.fresh(Engine.layer)))
 
   const route = Effect.fn("Dashboard.route")(function*(request: Request, url: URL) {

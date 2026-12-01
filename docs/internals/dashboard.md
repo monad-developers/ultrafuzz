@@ -8,7 +8,7 @@ This page gives the rules of the dashboard server that no name in the code state
 
 The order of the checks is the contract: the host name, then the method and the origin, then the path. A failure of a route becomes an answer in one place. `RunNotFound` under `/api/runs/` is 404. Each other failure and each defect is 400. The body is `{ "error": <sentence> }`. There is no 500.
 
-The body of a launch request is given to the launch checks of the engine as it is. Those checks give the sentences that the page shows, for example `publish must be true or false.`
+The body of a launch request goes to `launchFromJson` of the engine. That entry first checks the JSON types of the body against the schema `LaunchRequest` (`src/types.ts`): the body is an object; `repository`, `label`, `audit_profile`, `revision`, `model`, `effort`, `properties` and `key_env` are strings; `inputs` is a list of objects with a string `name` and the strings `path`, `repository` and `revision`. A field that is absent or `null` passes, and so does a key that the schema does not name. Another body is refused with `Invalid launch request`, and no record is written. The schema leaves `harness`, `executor`, `publish` and `timeout_seconds` open, because the launch checks of the engine type them and give their own sentences, for example `publish must be true or false.` Those checks also give the sentence for a missing `repository` or `label`. The page sends strings and one boolean, so it never gets the refusal of the schema.
 
 A launch builds a fresh engine, because an engine reads the configuration when it is built and the page shows the configuration as it is now. The executors are those of the server.
 

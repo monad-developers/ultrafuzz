@@ -189,6 +189,63 @@ live("a launch from the dashboard uses the configuration as it is when the launc
     expect(yield* launch).toEqual({ status: 400, body: `{"error":"Set ULTRAFUZZ_DASHBOARD_SERVER_TEST_KEY to an OpenRouter API key."}` })
   }))
 
+const PAGE_FIELDS = { repository: "example", label: "one" }
+
+live("a launch request that is no object, or that has a value of another JSON type than the page sends, is refused before a run exists", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, post } = yield* dashboard({ environment: { [KEY]: "a-key-that-is-never-stored" } })
+    const runsBefore = yield* fs.readDirectory(join(home, "runs"))
+    const bodies = [
+      null,
+      "text",
+      [PAGE_FIELDS],
+      { ...PAGE_FIELDS, repository: ["example"] },
+      { ...PAGE_FIELDS, label: 5 },
+      { ...PAGE_FIELDS, audit_profile: 5 },
+      { ...PAGE_FIELDS, model: 5 },
+      { ...PAGE_FIELDS, effort: 5 },
+      { ...PAGE_FIELDS, key_env: [KEY] },
+      { ...PAGE_FIELDS, revision: 5 },
+      { ...PAGE_FIELDS, properties: 5 },
+      { ...PAGE_FIELDS, inputs: "x" },
+      { ...PAGE_FIELDS, inputs: [{ path: "/tmp" }] },
+      { ...PAGE_FIELDS, inputs: [{ name: "a", repository: 5 }] }
+    ]
+    for (const body of bodies) {
+      expect(yield* post("/api/runs", body)).toEqual({ status: 400, body: `{"error":"Invalid launch request"}` })
+    }
+    expect(yield* fs.readDirectory(join(home, "runs"))).toEqual(runsBefore)
+  }))
+
+live("a launch request keeps the sentences of the launch checks for a missing field and for the four fields that those checks type, and null is an absent field", () =>
+  Effect.gen(function*() {
+    const { post } = yield* dashboard()
+    const refusalOf = (body: unknown) => Effect.map(post("/api/runs", body), (answer) => answer.body)
+    expect(yield* refusalOf({})).toBe(`{"error":"Unknown repository undefined; add it to ultrafuzz.toml."}`)
+    expect(yield* refusalOf({ repository: "example" })).toBe(`{"error":"--label is required; use letters, digits, dots, underscores or hyphens."}`)
+    expect(yield* refusalOf({ ...PAGE_FIELDS, harness: 5 })).toBe(`{"error":"Unsupported harness"}`)
+    expect(yield* refusalOf({ ...PAGE_FIELDS, executor: 5 })).toBe(`{"error":"--executor must be one of docker, modal."}`)
+    expect(yield* refusalOf({ ...PAGE_FIELDS, publish: "on" })).toBe(`{"error":"publish must be true or false."}`)
+    expect(yield* refusalOf({ ...PAGE_FIELDS, timeout_seconds: "3600" })).toBe(
+      `{"error":"Timeout must be between 3600 and 86400 seconds, including continuation and export time."}`
+    )
+    const everyOptionalFieldNull = {
+      ...PAGE_FIELDS,
+      audit_profile: null,
+      executor: null,
+      revision: null,
+      harness: null,
+      model: null,
+      effort: null,
+      properties: null,
+      key_env: null,
+      inputs: null,
+      timeout_seconds: null
+    }
+    expect(yield* refusalOf(everyOptionalFieldNull)).toBe(`{"error":"Set ${KEY} to an OpenRouter API key."}`)
+  }))
+
 live("a registry that cannot be listed is an error of each list request and one line of each timed refresh, and the dashboard serves on", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
