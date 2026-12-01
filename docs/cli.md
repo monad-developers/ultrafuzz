@@ -4,7 +4,7 @@ This page lists every command and option of the Ultrafuzz command line. It also 
 
 ## Commands
 
-Run `bun dist/cli.js --help` for the same list.
+Run `bun dist/cli.js --help` for the same list. Run `bun dist/cli.js <command> --help` for the arguments and options of one command.
 
 | Command | Purpose |
 | --- | --- |
@@ -22,7 +22,7 @@ Run `bun dist/cli.js --help` for the same list.
 
 ## Options
 
-Global options: `--home <directory>`, `--json`, `--help`, `--version`.
+Global options: `--home <directory>`, `--json`, `--help` (or `-h`), `--version`, `--completions <shell>`. They are accepted before or after the command.
 
 | Command | Option | Meaning |
 | --- | --- | --- |
@@ -47,9 +47,19 @@ Global options: `--home <directory>`, `--json`, `--help`, `--version`.
 | `recover` | `--executor <name>` | The executor whose storage is read. |
 | `viewer` | `--port <number>` | The default is 3000. |
 
+A switch (`--json`, `--publish`, `--force`, `--once`) takes no value. The form `--once=false` is accepted and switches it off. An option that takes a value can be given once; only `--input` is repeatable. `--timeout`, `--interval` and `--port` take decimal digits only: `0x50`, `1e4` and `+5` are refused.
+
+`--completions <shell>` prints a completion script for `bash`, `zsh`, `fish`, `powershell`, `sh` or `pwsh`. The first lines of the script say how to install it. The script is printed as it is, also with `--json`.
+
+## Argument errors
+
+The command line refuses these before a command starts: an unknown command, an unknown option, an option of another command, an option without its value, a missing run ID and an extra positional argument. It prints one line, `Error: <text>`, on standard error, and the exit code is 1. The text names the argument, for example `Unrecognized flag: --force in command ultrafuzz watch`, `Missing required argument: id` or `Unknown subcommand "frobnicate" for "ultrafuzz"`. For an option that is close to a known one, the text continues with a suggestion on the next lines. No help text is printed with the error. With `--json` anywhere in the arguments, the error is one line with the schema `ultrafuzz.error.v2` on standard output, and standard error stays empty.
+
+`--help` and `--version` are answered first: a command line that has one of them prints the help or the version and exits with code 0, also when another argument is wrong.
+
 ## Output and exit codes
 
-With `--json`, each command prints one JSON object with a `schema` field. `watch` prints one such line for each change and one at the end. `wait`, `collect` and `watch` exit with code 1 when collection failed, or when a requested publication failed. A failed audit is not a failed command. `watch` has more exit codes: see [Watch many runs](watch.md).
+With `--json`, each command prints one JSON object with a `schema` field. `watch` prints one such line for each change and one at the end. `wait`, `collect` and `watch` exit with code 1 when collection failed, or when a requested publication failed. A failed audit is not a failed command. `watch` has more exit codes: see [Watch many runs](watch.md). Each command except `viewer` ends its process when it has printed its result, also when a request to the executor got no answer and is still open. `SIGINT` or `SIGTERM` interrupts a command other than `watch` and `viewer`: the exit code is 130 or 143, and a collection that is in work is completed first.
 
 `status`, `wait` and `watch` collect a run that has ended. A failed collection or publication is tried again on the next `status`, `wait` or `collect`, and in a later cycle of `watch`. Plain `collect` does nothing when the run is already collected and, if publication is on, published.
 

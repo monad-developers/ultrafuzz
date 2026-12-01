@@ -1,5 +1,5 @@
 # Dashboard
 
-The `viewer` command serves the dashboard. [Command line](cli.md#options) gives its port option.
+The `viewer` command serves the dashboard. [Command line](cli.md#options) gives its port option. It serves until `SIGINT` or `SIGTERM`. Then it stops listening, completes a collection that is in work, and ends.
 
 The dashboard lists the runs of all configured repositories. It can launch and cancel runs, and it links the local report. It listens only on `127.0.0.1`. While it runs, it refreshes each run that is not settled every 5 seconds, so it also collects and publishes. It does not try a failed collection or publication again at each refresh: the next attempts come after 2, 4, 8 and 16 minutes, and after five failures in a row it leaves the run alone until it is restarted. `collect <id>` and `status <id>` always try at once. The run list of the page does not wait for a collection: after 2 seconds it shows the stored records, and the refresh continues. If the status check of a run fails, for example in a shell without the credentials of the executor, the page shows `Status check failed` for that run with the cause, and the dashboard writes one line to standard error for each row of such failures.

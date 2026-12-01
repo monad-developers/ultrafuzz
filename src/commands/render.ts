@@ -1,0 +1,172 @@
+import type { WatchEvent, WatchRow } from "../engine"
+import { settled } from "../reconciler"
+import type { RunRecord } from "../types"
+
+const COLUMN_GAP = "  "
+
+const phaseLabel = (run: RunRecord): string => {
+  if (run.state === "finished") return `${run.status} (${run.end})`
+  return run.end === "cancelled" ? `${run.state} (stop requested)` : run.state
+}
+
+export const summaryLine = (run: RunRecord): string => [run.id, run.label, phaseLabel(run)].join(COLUMN_GAP)
+
+const localReportOrWhyThereIsNone = (run: RunRecord): string => {
+  if (run.collection.report) return run.collection.report
+  if (run.collection.state === "failed") return "collection failed"
+  return run.collection.state === "collected" ? "no report" : ""
+}
+
+export const listLine = (run: RunRecord): string =>
+  [summaryLine(run), localReportOrWhyThereIsNone(run), run.publication.pr_url ?? ""].filter(Boolean).join(COLUMN_GAP)
+
+const collectedLine = (run: RunRecord): ReadonlyArray<string> => {
+  if (run.collection.report) return [`Report: ${run.collection.report}`]
+  if (run.collection.state !== "collected") return []
+  return [run.collection.path ? `No report was produced. Collected evidence: ${run.collection.path}` : "The run did not start, so there is nothing to collect."]
+}
+
+const notPublishedAgainReason = (publication: RunRecord["publication"]): string | undefined =>
+  publication.state === "published" && publication.error ? publication.error : undefined
+
+export const runDetailLines = (run: RunRecord): string => {
+  const mergedBefore = notPublishedAgainReason(run.publication)
+  return [
+    summaryLine(run),
+    ...(run.error ? [`Error: ${run.error}`] : []),
+    ...collectedLine(run),
+    ...(run.collection.state === "failed" ? [`Collection failed: ${run.collection.error ?? "unknown error"}`] : []),
+    ...(run.publication.pr_url ? [`Results PR: ${run.publication.pr_url}`] : []),
+    ...(run.publication.state === "failed" ? [`Publication failed: ${run.publication.error ?? "unknown error"}`] : []),
+    ...(mergedBefore === undefined ? [] : [`Not published again: ${mergedBefore}`])
+  ].join("\n")
+}
+
+export const outcomeFields = (run: RunRecord) => ({
+  id: run.id,
+  state: run.state,
+  status: run.status,
+  end: run.end,
+  executor: run.executor.name,
+  collection: run.collection.state,
+  publication: run.publication.state,
+  package_path: run.collection.path,
+  report_path: run.collection.report,
+  pr_url: run.publication.pr_url
+})
+
+export const failsTheCommand = (run: RunRecord): boolean => run.collection.state === "failed" || run.publication.state === "failed"
+
+const watchRunIdentity = (run: RunRecord): string => [run.id, run.label, run.source.repository].join(COLUMN_GAP)
+
+export const watchRunFields = (run: RunRecord) => ({ ...outcomeFields(run), label: run.label, repository: run.source.repository })
+
+const failedStepError = (run: RunRecord): string | null => (run.collection.state === "failed" ? run.collection.error : run.publication.error) ?? null
+
+const collectedText = (run: RunRecord): string => {
+  if (run.collection.report) return `collected: ${run.collection.report}`
+  return run.collection.path ? `collected, no report. Evidence: ${run.collection.path}` : "did not start, nothing to collect"
+}
+
+interface WatchChange {
+  readonly type: "started" | "ended" | "collected" | "collection_failed" | "published" | "publication_failed" | "gave_up"
+  readonly text: string
+  readonly failure: { readonly attempt: number; readonly attempts: number; readonly error: string | null } | { readonly error: string } | Record<never, never>
+}
+
+const watchChange = (event: WatchEvent): WatchChange => {
+  const { run } = event
+  switch (event._tag) {
+    case "Started":
+      return { type: "started", text: "started", failure: {} }
+    case "Ended":
+      return { type: "ended", text: `ended (${run.end})`, failure: {} }
+    case "Collected":
+      return { type: "collected", text: collectedText(run), failure: {} }
+    case "Published":
+      return { type: "published", text: `published: ${run.publication.pr_url}`, failure: {} }
+    case "CollectionFailed":
+      return {
+        type: "collection_failed",
+        text: `collection failed (attempt ${event.attempt} of ${event.attempts}): ${run.collection.error ?? "unknown error"}`,
+        failure: { attempt: event.attempt, attempts: event.attempts, error: failedStepError(run) }
+      }
+    case "PublicationFailed":
+      return {
+        type: "publication_failed",
+        text: `publication failed (attempt ${event.attempt} of ${event.attempts}): ${run.publication.error ?? "unknown error"}`,
+        failure: { attempt: event.attempt, attempts: event.attempts, error: failedStepError(run) }
+      }
+    case "GaveUpAfterFailedAttempts":
+      return {
+        type: "gave_up",
+        text: `gave up after ${event.attempt} failed attempts; use collect to try again`,
+        failure: { attempt: event.attempt, attempts: event.attempts, error: failedStepError(run) }
+      }
+    case "GaveUpAfterFailedStatusChecks":
+      return {
+        type: "gave_up",
+        text: `gave up, the status check failed for too long: ${event.error}`,
+        failure: event.error ? { error: event.error } : {}
+      }
+    default:
+      return event satisfies never
+  }
+}
+
+export const watchEventResult = (event: WatchEvent, at: string) => {
+  const change = watchChange(event)
+  return {
+    command: "watch",
+    fields: { type: change.type, at, ...watchRunFields(event.run), ...change.failure },
+    text: `${watchRunIdentity(event.run)}${COLUMN_GAP}${change.text}`
+  }
+}
+
+const isWatchFailure = (row: WatchRow): boolean =>
+  row._tag === "Unusable" || row.gaveUp || row.run.collection.state === "failed" || row.run.publication.state === "failed"
+
+const failedStep = (row: Extract<WatchRow, { readonly _tag: "Watched" }>): string => {
+  if (row.run.collection.state === "failed") return "collection failed"
+  if (row.run.publication.state === "failed") return "publication failed"
+  return row.gaveUp ? "status check failed" : ""
+}
+
+const watchSummaryLine = (row: WatchRow): string =>
+  row._tag === "Unusable"
+    ? `${row.id}${COLUMN_GAP}unknown run`
+    : [watchRunIdentity(row.run), phaseLabel(row.run), failedStep(row), row.run.collection.report ?? "no report", row.run.publication.pr_url ?? ""]
+      .filter(Boolean)
+      .join(COLUMN_GAP)
+
+export const watchSummary = (rows: ReadonlyArray<WatchRow>, at: string) => {
+  const watched = rows.flatMap((row) => row._tag === "Watched" ? [row] : [])
+  const failed = rows.filter(isWatchFailure).length
+  const settledRuns = watched.filter((row) => settled(row.run)).length
+  const reports = watched.filter((row) => row.run.collection.report).length
+  const notSettled = rows.length - settledRuns - failed
+  return {
+    failed,
+    notSettled,
+    result: {
+      command: "watch",
+      fields: {
+        type: "summary",
+        at,
+        total: rows.length,
+        reports,
+        settled: settledRuns,
+        failed,
+        not_settled: notSettled,
+        runs: watched.map((row) => ({ ...watchRunFields(row.run), settled: settled(row.run), gave_up: row.gaveUp })),
+        unknown: rows.flatMap((row) => row._tag === "Unusable" ? [row.id] : [])
+      },
+      text: rows.length === 0
+        ? "No runs to watch."
+        : [
+          `Summary. Runs: ${rows.length}. With a report: ${reports}. Settled: ${settledRuns}. Watch failures: ${failed}. Not settled: ${notSettled}.`,
+          ...rows.map(watchSummaryLine)
+        ].join("\n")
+    }
+  }
+}
