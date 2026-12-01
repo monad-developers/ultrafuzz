@@ -1,8 +1,3 @@
-// Temporary workaround for OpenCode 1.19.x task completion on empty/truncated output.
-// Continue the same child at most twice, then fail explicitly. No tool-use policing.
-// Retire after upstream fixes are qualified with the shipped profile.
-// https://github.com/anomalyco/opencode/issues/52378
-// https://github.com/anomalyco/opencode/issues/59051
 const MAX_CONTINUATIONS = 2
 
 const CONTINUE_PROMPT =
@@ -26,10 +21,14 @@ function resultText(message) {
     .trim()
 }
 
+function reportedByOpenCode(message) {
+  return Boolean(message.info.error)
+}
+
 function problem(messages) {
   const message = assistants(messages).at(-1)
   if (!message) return "missing"
-  if (message.info.error) return null // OpenCode already reports model errors.
+  if (reportedByOpenCode(message)) return null
   if (message.info.finish === "length") return "length"
   if (!resultText(message)) return "empty"
   return null
@@ -42,8 +41,10 @@ const DETAILS = {
   missing: "has no assistant response",
 }
 
-// Single export: OpenCode registers every exported function, so a named export
-// beside `default` would run the guard twice.
+function requestOfOpenCode119Client(sessionID, body) {
+  return body === undefined ? { path: { id: sessionID } } : { path: { id: sessionID }, body }
+}
+
 export default async function UltrafuzzTaskGuard({ client }) {
   return {
     "tool.execute.after": async (input, output) => {
@@ -53,14 +54,13 @@ export default async function UltrafuzzTaskGuard({ client }) {
       const current = String(output.output ?? "")
       if (!/<task [^>]*state="completed">/.test(current)) return
 
-      // The 1.19.x plugin client uses path/body argument objects.
       const unwrap = (response, what) => {
         if (response?.error || !("data" in (response ?? {}))) {
           throw new Error(`Ultrafuzz task guard could not ${what} for session ${sessionID}: ${JSON.stringify(response?.error ?? response)}`)
         }
         return response.data
       }
-      const read = async () => unwrap(await client.session.messages({ path: { id: sessionID } }), "read messages") ?? []
+      const read = async () => unwrap(await client.session.messages(requestOfOpenCode119Client(sessionID)), "read messages") ?? []
       let messages = await read()
       let last = assistants(messages).at(-1)
       const continuations = []
@@ -70,15 +70,12 @@ export default async function UltrafuzzTaskGuard({ client }) {
         const model = user.model ?? output.metadata.model
         continuations.push(reason)
         const agent = user.agent ?? input.args?.subagent_type
-        unwrap(await client.session.prompt({
-          path: { id: sessionID },
-          body: {
-            ...(agent ? { agent } : {}),
-            ...(model?.providerID && model?.modelID ? { model: { providerID: model.providerID, modelID: model.modelID } } : {}),
-            ...(user.model?.variant ? { variant: user.model.variant } : {}),
-            parts: [{ type: "text", text: PROMPTS[reason] }],
-          },
-        }), "continue the subagent")
+        unwrap(await client.session.prompt(requestOfOpenCode119Client(sessionID, {
+          ...(agent ? { agent } : {}),
+          ...(model?.providerID && model?.modelID ? { model: { providerID: model.providerID, modelID: model.modelID } } : {}),
+          ...(user.model?.variant ? { variant: user.model.variant } : {}),
+          parts: [{ type: "text", text: PROMPTS[reason] }],
+        })), "continue the subagent")
         messages = await read()
         last = assistants(messages).at(-1)
         reason = problem(messages)
