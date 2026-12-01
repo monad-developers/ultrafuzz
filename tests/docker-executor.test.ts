@@ -1,10 +1,11 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { dirname, join } from "node:path"
-import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from "effect"
+import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, PlatformError, Sink } from "effect"
 import { TestConsole } from "effect/testing"
-import { Header } from "tar"
+import { create as createArchive, Header } from "tar"
 import { CleanupTimeLimit, dockerExecutor } from "../src/docker"
+import { unpackDockerCopy } from "../src/docker-archive"
 import { type DockerAnswer, DockerCli, DockerClientFailed, type DockerCliFailure, type DockerCommand, DockerCommandNotFound } from "../src/docker-cli"
 import { ExecutorFailure, LaunchNotStarted, LaunchUnconfirmed, PackageRoot } from "../src/executor"
 import type { RunRecord, WorkerJob } from "../src/types"
@@ -518,4 +519,29 @@ live("recover reads the stores in the order of the listing, skips lines that are
       `type=volume,source=ultrafuzz-${other},target=/run-data,readonly`,
       `type=volume,source=${NAME},target=/run-data,readonly`
     ])
+  }))
+
+live("a second name of a hard-linked file whose copy ends with a defect is left out, as a copy that fails: the other outputs are unpacked", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-docker-executor-test-" })
+    yield* fs.makeDirectory(join(home, "outputs/raw"), { recursive: true })
+    yield* fs.writeFileString(join(home, "outputs/raw/a-first-name.md"), "# Report\n")
+    yield* fs.link(join(home, "outputs/raw/a-first-name.md"), join(home, "outputs/raw/b-second-name.md"))
+    yield* fs.link(join(home, "outputs/raw/a-first-name.md"), join(home, "outputs/raw/c-third-name.md"))
+    const archive = join(home, "outputs.tar")
+    yield* Effect.promise(() => createArchive({ cwd: home, file: archive }, ["outputs"]))
+    const destination = join(home, "collected")
+    const copyThatEndsWithADefect = join(destination, "raw/b-second-name.md")
+    const files: FileSystem.FileSystem = {
+      ...fs,
+      sink: (path, options) =>
+        path === copyThatEndsWithADefect
+          ? Sink.unwrap(Effect.as(Effect.addFinalizer(() => Effect.die(new Error("EIO: i/o error, close"))), fs.sink(path, options)))
+          : fs.sink(path, options)
+    }
+    const omitted = yield* Effect.provideService(unpackDockerCopy({ archive, destination, copied: { _tag: "Directory", name: "outputs" } }), FileSystem.FileSystem, files)
+    expect(omitted).toEqual([{ path: "raw/b-second-name.md", reason: "hard link excluded; the original stays in the Docker volume" }])
+    expect(yield* fs.readFileString(join(destination, "raw/a-first-name.md"))).toBe("# Report\n")
+    expect(yield* fs.readFileString(join(destination, "raw/c-third-name.md"))).toBe("# Report\n")
   }))

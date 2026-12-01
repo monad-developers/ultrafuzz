@@ -115,7 +115,7 @@ export const unpackDockerCopy = Effect.fn("DockerArchive.unpackDockerCopy")(func
     yield* fs.makeDirectory(dirname(copy.to), { recursive: true })
     yield* Stream.run(fs.stream(copy.from), fs.sink(copy.to, { flag: EXCLUSIVE_CREATE, mode: FILE_MODE }))
     yield* fs.chmod(copy.to, FILE_MODE)
-  }, Effect.match({ onFailure: () => false, onSuccess: () => true }))
+  }, Effect.match({ onFailure: () => false, onSuccess: () => true }), Effect.catchDefect(() => Effect.succeed(false)))
 
   const copiesHardLinks = copied._tag === "Directory"
   const hardLinkCopyBytes = { left: copiesHardLinks && sorted.hardLinkEntries.length > 0 ? Number((yield* fs.stat(archive)).size) : 0 }

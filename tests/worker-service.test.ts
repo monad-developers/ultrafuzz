@@ -378,6 +378,19 @@ live("a close of worker.log that the system refuses does not keep the worker fro
     expect(yield* fs.readFileString(join(staged.raw, "worker.log"))).toContain(" The grace period ended before the worker finished. The worker exits now.\n")
   }), 20_000)
 
+live("a close of worker.log that the system refuses does not stop the worker that records a failed harness call: the completion record has the failure", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({ afterVersion: () => `cat >/dev/null\n${SESSION}\nexit 0` })
+    yield* fs.remove(join(staged.root, "prompt.txt"))
+    const log = join(staged.raw, "worker.log")
+    const record = yield* workerOn(staged, { files: whereTheCloseOfOneFileIsRefused(log) })
+    expect(record).toMatchObject({ state: "finished", status: "failed", end: "error", exit_code: null })
+    expect(record.error).toBe(`ENOENT: no such file or directory, open '${join(staged.root, "prompt.txt")}'`)
+    expect(yield* fs.readFileString(log)).toContain(` ${record.error}\n`)
+    expect(JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))).toEqual(record)
+  }), 20_000)
+
 live("a harness that the system cannot start is recorded as unavailable in the words of the system, and the worker completes", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
