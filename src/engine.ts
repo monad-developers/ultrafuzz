@@ -68,7 +68,7 @@ export const WatchLimits = Context.Reference<WatchLimitValues>("ultrafuzz/WatchL
   defaultValue: () => ({ statusFailurePatienceMs: 120 * MILLIS_PER_MINUTE, maxFailedAttemptsInARow: WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW })
 })
 
-export class EngineFailure extends Schema.TaggedError<EngineFailure>()("EngineFailure", { message: Schema.String }) {}
+class EngineFailure extends Schema.TaggedError<EngineFailure>()("EngineFailure", { message: Schema.String }) {}
 
 const failed = (message: string): EngineFailure => new EngineFailure({ message })
 

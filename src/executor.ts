@@ -76,7 +76,7 @@ export interface Executor {
   readonly recoverRecords: (request: { readonly config: Config; readonly id?: string | undefined }) => Effect.Effect<Array<RunRecord>, ExecutorFailure>
 }
 
-export type ExecutorLoader<R = never> = (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | ExecutorRefused, R>
+type ExecutorLoader<R = never> = (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | ExecutorRefused, R>
 
 export class ExecutorRegistry extends Context.Service<ExecutorRegistry, {
   readonly get: (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | ExecutorRefused>
@@ -106,7 +106,7 @@ export class ExecutorRegistry extends Context.Service<ExecutorRegistry, {
 
 type Settings<Name extends ExecutorName> = NonNullable<Config[Name]>
 
-export type ConfiguredExecutor =
+type ConfiguredExecutor =
   | { readonly name: "docker"; readonly settings: Settings<"docker"> }
   | { readonly name: "modal"; readonly settings: Settings<"modal"> }
 

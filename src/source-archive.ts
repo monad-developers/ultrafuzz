@@ -3,13 +3,13 @@ import { Effect, Schema } from "effect"
 import { x as extractTar } from "tar"
 import { sentenceOf } from "./thrown"
 
-export class SourceArchiveNotExtracted extends Schema.TaggedError<SourceArchiveNotExtracted>()("SourceArchiveNotExtracted", { cause: Schema.Defect() }) {
+class SourceArchiveNotExtracted extends Schema.TaggedError<SourceArchiveNotExtracted>()("SourceArchiveNotExtracted", { cause: Schema.Defect() }) {
   override get message() {
     return sentenceOf(this.cause)
   }
 }
 
-export interface Extraction {
+interface Extraction {
   readonly archive: string
   readonly into: string
   readonly cutoffEpochMs: number

@@ -108,7 +108,7 @@ const minutesLeftBeforeLost = (unknownSince: string, now: DateTime.Utc): number 
 const withCollectionReset = (record: RunRecord): RunRecord =>
   record.state === "finished" ? { ...record, collection: { ...NOTHING_COLLECTED } } : record
 
-export interface Reconciled {
+interface Reconciled {
   readonly record: RunRecord
   readonly notices: ReadonlyArray<string>
   readonly unknownWarning: "written" | "forgotten" | "unchanged"

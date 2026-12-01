@@ -54,7 +54,7 @@ export type Ending =
   | { readonly _tag: "Exited"; readonly code: number }
   | { readonly _tag: "Signaled"; readonly signal: NodeJS.Signals }
 
-export type Cutoff = "none" | "timed-out" | "output-limit-reached"
+type Cutoff = "none" | "timed-out" | "output-limit-reached"
 
 export const environmentOfThisProcessWith = (added: Readonly<Record<string, string>> | undefined): Record<string, string | undefined> => ({
   ...process.env,
@@ -63,7 +63,7 @@ export const environmentOfThisProcessWith = (added: Readonly<Record<string, stri
 
 export const exitCode = (ending: Ending): number | null => ending._tag === "Exited" ? ending.code : null
 
-export type SpawnOutput =
+type SpawnOutput =
   | { readonly _tag: "Piped" }
   | { readonly _tag: "ParentStderr" }
   | { readonly _tag: "File"; readonly file: string }
@@ -83,7 +83,7 @@ interface ProcessOptions {
   readonly group?: "own" | "inherited" | undefined
 }
 
-export interface SpawnOptions extends ProcessOptions {
+interface SpawnOptions extends ProcessOptions {
   readonly output?: SpawnOutput | undefined
 }
 
@@ -92,7 +92,7 @@ export interface RunOptions extends ProcessOptions {
   readonly timeout?: Duration.Input | undefined
 }
 
-export interface RunResult {
+interface RunResult {
   readonly stdout: string
   readonly stderr: string
   readonly ending: Ending

@@ -51,7 +51,7 @@ import { checked, type Continuation, Harness, type HarnessEnd, type RunRecord, t
 
 const MINUTE_MS = 60_000
 
-export interface WorkerLimitValues {
+interface WorkerLimitValues {
   readonly stopGrace: Duration.Duration
   readonly syncTimeout: Duration.Duration
   readonly exportYieldInterval: Duration.Duration
@@ -92,7 +92,7 @@ export interface Deadlines {
   readonly export: number
 }
 
-export class WorkerFailure extends Schema.TaggedError<WorkerFailure>()("WorkerFailure", { message: Schema.String }) {}
+class WorkerFailure extends Schema.TaggedError<WorkerFailure>()("WorkerFailure", { message: Schema.String }) {}
 
 const failed = (message: string): WorkerFailure => new WorkerFailure({ message })
 
@@ -245,7 +245,7 @@ const HIGH_SURROGATE = 0xd800
 
 const endsWithHighSurrogate = (text: string, length: number): boolean => length > 0 && (text.charCodeAt(length - 1) & HIGH_SURROGATE_MASK) === HIGH_SURROGATE
 
-export interface SafeCut {
+interface SafeCut {
   readonly ready: string
   readonly held: string
   readonly redactions: Option.Option<number>

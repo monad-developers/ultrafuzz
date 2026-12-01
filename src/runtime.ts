@@ -18,7 +18,7 @@ export class Stop extends Context.Service<Stop, {
   readonly claim: Effect.Effect<Deferred.Deferred<StopSignal>, never, Scope.Scope>
 }>()("ultrafuzz/Stop") {}
 
-export interface EntryPolicy {
+interface EntryPolicy {
   readonly repeatedSignal: "ends-the-process-after-two-seconds" | "is-ignored"
 }
 

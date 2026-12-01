@@ -92,7 +92,7 @@ const FileInput = Schema.Struct({ name: Schema.String, path: AbsolutePath })
 
 const RepositoryInput = Schema.Struct({ name: Schema.String, repository: Schema.String, revision: Schema.optional(Schema.String) })
 
-const InputRecord = InputFields.pipe(
+const LaunchInputRecord = InputFields.pipe(
   Schema.decodeTo(Schema.Union([FileInput, RepositoryInput]), {
     decode: SchemaGetter.passthrough({ strict: false }),
     encode: SchemaGetter.passthrough({ strict: false })
@@ -114,9 +114,9 @@ const NameEqualsPathOrJson = Schema.String.pipe(
   })
 )
 
-const decodeInputArgument = Schema.decodeUnknownEffect(NameEqualsPathOrJson.pipe(Schema.decodeTo(InputRecord)))
+const decodeInputArgument = Schema.decodeUnknownEffect(NameEqualsPathOrJson.pipe(Schema.decodeTo(LaunchInputRecord)))
 
-const decodeInputRecord = Schema.decodeUnknownEffect(InputRecord)
+const decodeInputRecord = Schema.decodeUnknownEffect(LaunchInputRecord)
 
 export const launchInput = Effect.fn("Arguments.launchInput")(function*(given: unknown) {
   const input: LaunchInput = yield* Effect.mapError(Predicate.isString(given) ? decodeInputArgument(given) : decodeInputRecord(given), inTheWordsOfItsCheck)

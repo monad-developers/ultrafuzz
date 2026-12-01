@@ -123,8 +123,7 @@ export const watchEventResult = (event: WatchEvent, at: string) => {
   }
 }
 
-const isWatchFailure = (row: WatchRow): boolean =>
-  row._tag === "Unusable" || row.gaveUp || row.run.collection.state === "failed" || row.run.publication.state === "failed"
+const isWatchFailure = (row: WatchRow): boolean => row._tag === "Unusable" || row.gaveUp || failsTheCommand(row.run)
 
 const failedStep = (row: Extract<WatchRow, { readonly _tag: "Watched" }>): string => {
   if (row.run.collection.state === "failed") return "collection failed"

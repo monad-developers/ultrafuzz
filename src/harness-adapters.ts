@@ -76,7 +76,7 @@ const usageOfCodexEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
   }
 }
 
-export interface CodexResponseUsage {
+interface CodexResponseUsage {
   readonly tokens: Usage
   readonly cachedInputTokens: number
 }
@@ -114,18 +114,18 @@ export const codexPricingModelMatches = (seen: {
   return seen.configs.every(namesOnlyTheSelectedModel) && seen.observed.every((model) => withoutProviderPrefix(model) === selected)
 }
 
-export interface HarnessSettings {
+interface HarnessSettings {
   readonly model: string
   readonly effort: string | undefined
 }
 
-export interface HarnessPlaces {
+interface HarnessPlaces {
   readonly nativeHome: string
   readonly configPath: string
   readonly workspace: string
 }
 
-export type SessionExport =
+type SessionExport =
   | { readonly _tag: "CopiedFromNativeHome"; readonly directory: string; readonly usage: "from-events" | "from-codex-rollouts" }
   | { readonly _tag: "ExportedFromOpenCodeDatabase" }
 
@@ -293,7 +293,7 @@ export const mergeConfig = (base: JsonObject, fragment: JsonObject): JsonObject 
   return merged
 }
 
-export class UnsupportedProfileEnvironmentEntry extends Schema.TaggedError<UnsupportedProfileEnvironmentEntry>()("UnsupportedProfileEnvironmentEntry", {
+class UnsupportedProfileEnvironmentEntry extends Schema.TaggedError<UnsupportedProfileEnvironmentEntry>()("UnsupportedProfileEnvironmentEntry", {
   key: Schema.String
 }) {
   override get message() {

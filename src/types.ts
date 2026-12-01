@@ -91,13 +91,11 @@ export const Publication = Schema.Struct({
   pr_url: Schema.NullOr(Schema.String),
   error: Schema.optional(Schema.String)
 })
-export type Publication = Types.DeepMutable<typeof Publication.Type>
 
-export const HostOwnedRunFields = Schema.Struct({
+const HostOwnedRunFields = Schema.Struct({
   unknown_since: Schema.optional(Schema.NullOr(Schema.String)),
   unrecorded: Schema.optional(Schema.Boolean)
 })
-export type HostOwnedRunFields = Types.DeepMutable<typeof HostOwnedRunFields.Type>
 
 export const RunRecord = Schema.Struct({
   schema: Schema.Literal("ultrafuzz.run.v2"),
@@ -140,31 +138,6 @@ export const WorkerJob = Schema.Struct({
 })
 export type WorkerJob = Types.DeepMutable<typeof WorkerJob.Type>
 
-export const LaunchInput = Schema.Struct({
-  name: Schema.String,
-  path: Schema.optional(Schema.String),
-  repository: Schema.optional(Schema.String),
-  revision: Schema.optional(Schema.String)
-})
-export type LaunchInput = Types.DeepMutable<typeof LaunchInput.Type>
-
-export const LaunchOptions = Schema.Struct({
-  repository: Schema.String,
-  label: Schema.String,
-  audit_profile: Schema.optional(Schema.String),
-  executor: Schema.optional(ExecutorName),
-  revision: Schema.optional(Schema.String),
-  publish: Schema.optional(Schema.Boolean),
-  harness: Schema.optional(Harness),
-  model: Schema.optional(Schema.String),
-  effort: Schema.optional(Schema.String),
-  properties: Schema.optional(Schema.String),
-  key_env: Schema.optional(Schema.String),
-  inputs: Schema.optional(Schema.Array(LaunchInput)),
-  timeout_seconds: Schema.optional(Schema.Finite)
-})
-export type LaunchOptions = Types.DeepMutable<typeof LaunchOptions.Type>
-
 const absentOrNullOr = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema))
 
 const checkedByTheLaunch = Schema.optional(Schema.Unknown)
@@ -190,3 +163,4 @@ export const LaunchRequest = Schema.Struct({
   timeout_seconds: checkedByTheLaunch
 })
 export type LaunchRequest = typeof LaunchRequest.Type
+export type LaunchInput = NonNullable<LaunchRequest["inputs"]>[number]

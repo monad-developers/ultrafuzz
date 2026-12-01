@@ -84,7 +84,7 @@ const collectedReportPath = (home: string, id: string): string => join(home, "ru
 const statusOfFailure = (failure: { readonly _tag: string }, path: string): number =>
   failure._tag === "RunNotFound" && path.startsWith("/api/runs/") ? 404 : 400
 
-const onePassForAllWhoAsk = Effect.fn("Dashboard.onePassForAllWhoAsk")(function*<A, E, R>(pass: Effect.Effect<A, E, R>, workInProgress: FiberSet.FiberSet) {
+const singleFlight = Effect.fn("Dashboard.singleFlight")(function*<A, E, R>(pass: Effect.Effect<A, E, R>, workInProgress: FiberSet.FiberSet) {
   const context = yield* Effect.context<R>()
   const inFlight: { pass: Deferred.Deferred<A, E> | undefined } = { pass: undefined }
   const startedOrJoined = Effect.suspend(() => {
@@ -143,7 +143,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
     return next
   })
 
-  const refreshedOrStoredWithItsFailure = Effect.fn("Dashboard.refreshedOrStoredWithItsFailure")(function*(stale: RunRecord) {
+  const refreshOrKeep = Effect.fn("Dashboard.refreshOrKeep")(function*(stale: RunRecord) {
     const checked = yield* Effect.result(defectAsFailure(refreshedUnlessItsPlanWaits(stale)))
     if (Result.isSuccess(checked)) {
       statusCheckFailureByRun.delete(stale.id)
@@ -164,12 +164,12 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
     const listed: Array<ListedRun> = []
     for (let first = 0; first < records.length; first += RUNS_REFRESHED_AT_ONCE) {
       const batch = records.slice(first, first + RUNS_REFRESHED_AT_ONCE)
-      listed.push(...(yield* Effect.forEach(batch, refreshedOrStoredWithItsFailure, { concurrency: "unbounded" })))
+      listed.push(...(yield* Effect.forEach(batch, refreshOrKeep, { concurrency: "unbounded" })))
     }
     return listed
   })
 
-  const refresh = yield* onePassForAllWhoAsk(refreshEachRun, workInProgress)
+  const refresh = yield* singleFlight(refreshEachRun, workInProgress)
 
   const storedAfterPatience = Effect.andThen(Effect.sleep(listPatienceMs), Effect.map(engine.list, (records) => records.map(withRefreshError)))
 

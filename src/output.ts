@@ -10,7 +10,7 @@ export class OutputFormatInUse extends Context.Service<OutputFormatInUse, Ref.Re
     Layer.effect(OutputFormatInUse, Ref.make<OutputFormat>(args.includes("--json") ? "json" : "text"))
 }
 
-export interface CommandResult {
+interface CommandResult {
   readonly command: string
   readonly fields: object
   readonly text: string
@@ -28,30 +28,12 @@ const emitFailure = Effect.fn("Output.emitFailure")(function*(sentence: string) 
   else yield* Console.error(`Error: ${sentence}`)
 })
 
-type Ending =
-  | { readonly _tag: "ExitCodeOfTheCommand"; readonly exit: ProcessExit }
-  | { readonly _tag: "HelpWasShown" }
-  | { readonly _tag: "Refused"; readonly sentence: string }
-
-const endingOf = (failure: unknown): Ending => {
-  if (failure instanceof ProcessExit) return { _tag: "ExitCodeOfTheCommand", exit: failure }
-  if (!CliError.isCliError(failure) || failure._tag !== "ShowHelp") return { _tag: "Refused", sentence: sentenceOf(failure) }
-  const first = failure.errors[0]
-  return first === undefined ? { _tag: "HelpWasShown" } : { _tag: "Refused", sentence: first.message }
-}
-
 export const failuresAsOutput = Effect.fn("Output.failuresAsOutput")(<A, E, R>(command: Effect.Effect<A, E, R>) =>
   Effect.catchCauseIf(Effect.asVoid(command), (cause) => !Cause.hasInterruptsOnly(cause), (cause) => {
-    const ending = endingOf(Cause.squash(cause))
-    switch (ending._tag) {
-      case "ExitCodeOfTheCommand":
-        return Effect.fail(ending.exit)
-      case "HelpWasShown":
-        return Effect.void
-      case "Refused":
-        return Effect.andThen(emitFailure(ending.sentence), Effect.fail(new ProcessExit({ code: FAILURE_EXIT_CODE })))
-      default:
-        return ending satisfies never
-    }
+    const failure = Cause.squash(cause)
+    if (failure instanceof ProcessExit) return Effect.fail(failure)
+    const sentence = CliError.isCliError(failure) && failure._tag === "ShowHelp" ? failure.errors[0]?.message : sentenceOf(failure)
+    if (sentence === undefined) return Effect.void
+    return Effect.andThen(emitFailure(sentence), Effect.fail(new ProcessExit({ code: FAILURE_EXIT_CODE })))
   })
 )

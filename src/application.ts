@@ -6,22 +6,17 @@ import { Git } from "./git"
 import { GitHubCli } from "./github"
 import { Publisher } from "./publish"
 import { Subprocess } from "./subprocess"
-import type { ExecutorName } from "./types"
 
 const loadedAtFirstUse = <Module>(load: () => Promise<Module>): Effect.Effect<Module, ExecutorFailure> =>
   Effect.tryPromise({ try: load, catch: (cause) => new ExecutorFailure({ cause }) })
 
-const dockerExecutorOfThisMachine = Effect.flatMap(loadedAtFirstUse(() => import("./docker")), (docker) => docker.dockerExecutor)
-
-const modalExecutorOfThisMachine = Effect.flatMap(loadedAtFirstUse(() => import("./modal")), (modal) =>
-  Effect.mapError(Effect.provide(modal.makeModalExecutor, modal.ModalSdk.layer), (cause) => new ExecutorFailure({ cause })))
-
-const executorOfThisMachine = {
-  docker: dockerExecutorOfThisMachine,
-  modal: modalExecutorOfThisMachine
-} satisfies Record<ExecutorName, unknown>
-
-const executorsOfThisMachine = ExecutorRegistry.loadedOnceBy((name) => executorOfThisMachine[name])
+const executorsOfThisMachine = ExecutorRegistry.loadedOnceBy((name) =>
+  ({
+    docker: Effect.flatMap(loadedAtFirstUse(() => import("./docker")), (docker) => docker.dockerExecutor),
+    modal: Effect.flatMap(loadedAtFirstUse(() => import("./modal")), (modal) =>
+      Effect.mapError(Effect.provide(modal.makeModalExecutor, modal.ModalSdk.layer), (cause) => new ExecutorFailure({ cause })))
+  })[name]
+)
 
 const hostTools = Layer.provideMerge(Layer.mergeAll(DockerCli.layer, Git.layer, GitHubCli.layer), Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
 
