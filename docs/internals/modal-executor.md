@@ -43,8 +43,8 @@ The module holds every time value as a Duration and converts where a foreign int
 ## Requests that never settle
 
 - Two calls of the SDK have no time limit of their own and wait for ever when the sandbox ends under them: the look at a file in a running sandbox (`stat` runs a command without a limit, lines 75799 to 75805, and the wait for a command without a deadline retries for ever, line 74692) and the copy of a file out of a sandbox. The module gives each one a limit, and it gives a limit to the stop of a helper.
-- A limit cannot cancel the request. When the limit ends, the request is counted with `unansweredRequest` of `src/executor.ts`. When the promise of the SDK settles later, the count goes down again. A copy that ends late has written its part file, and the part is removed then. The count and the removal happen outside the operation, so the operation returns at its limit.
-- The command line reads the count to end a process that an open request would keep alive.
+- A limit cannot cancel the request. When the limit ends, the operation goes on without the answer, and the request stays open. A copy that ends late has written its part file, and the part is removed then. The removal happens outside the operation, so the operation returns at its limit.
+- An open request cannot keep a command alive: the entry runner ends the process when the output of the command is written ([Platform modules](platform-modules.md)).
 - A look that fails or passes its limit counts as "no file". A sandbox is never stopped because of such a look.
 
 ## Launch
@@ -71,7 +71,7 @@ The order is: client and credentials, app, image, staged runtime, check of the s
 
 - A helper is a resource with a scope. Its release stops it and then detaches the handle, on every path, also after an interruption.
 - A helper that wrote to the Volume is stopped with a wait for its end. A helper with a read-only mount is stopped without a wait.
-- The release has a limit: 15 minutes for the stop with a wait, 2 minutes for the stop without one. A stop that passes its limit is counted as an open request.
+- The release has a limit: 15 minutes for the stop with a wait, 2 minutes for the stop without one. A stop that passes its limit stays an open request.
 - A stop that fails or passes its limit writes one line to stderr and does not change the result of the operation: the first error stays the error, and a result stays the result. Modal ends the helper after its lifetime in any case, because its command is `sleep` and its timeout is the same time.
 - A helper command has a time limit in every call. Without one the SDK waits for ever when the helper ends under the command.
 

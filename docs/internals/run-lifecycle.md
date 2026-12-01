@@ -22,7 +22,6 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 - Every executor mounts the store of a run at `/run-data` in the runtime. The worker command first copies the staged runtime to `/opt/ultrafuzz` and runs it from there, so the worker never runs from a mount that the run can write.
 - The executor block of a new record holds the settings of the configuration and the handles that are known before the launch. Its `timeout_seconds` is the time that the run gets on that executor, which on Modal is 86,100 seconds at most. The prompt, the plan of the worker and the deadline all use the value of the record, so they agree. The container and the volume of a Docker run have the name `ultrafuzz-<run-id>`: Docker names share one namespace of the host, so they carry a prefix. A Modal Volume has the run ID as its name.
 - The deadline of the worker starts when the executor starts the worker, after the image build and the upload. The executor writes it to the job in the store. The deadline in the staged `job.json` is a first value from the engine.
-- `src/executor.ts` counts the requests to a platform that got no answer in their time limit and are still open. Such a request can keep the process alive after a command has printed its result, and the command line ends the process itself when the count is not zero.
 
 ## Launch
 

@@ -79,20 +79,6 @@ export class StoredRecordInvalid extends Schema.TaggedError<StoredRecordInvalid>
   }
 }
 
-const openPlatformRequests = { count: 0 }
-
-export function unansweredRequest(): () => void {
-  const request = { open: true }
-  openPlatformRequests.count++
-  return () => {
-    if (!request.open) return
-    request.open = false
-    openPlatformRequests.count--
-  }
-}
-
-export const unansweredRequests = (): number => openPlatformRequests.count
-
 export interface Submission {
   readonly record: RunRecord
   readonly stagingDirectory: string

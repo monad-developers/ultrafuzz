@@ -242,10 +242,10 @@ test("a run whose pull request was merged before a later collection stays publis
 test("the real command line ends a command that an open request holds, with its output whole", async () => {
   // The record is larger than a pipe takes at once, so an exit that does not wait for the output cuts it.
   const home = await workspace(), text = "long error text ".repeat(20_000); await settledRun(home, { error: text });
-  // This file is loaded before the command line. It opens one request and keeps the process alive for some time, as a
-  // call without an answer can. A process that is not ended before that time ends with code 99.
+  // This file is loaded before the command line. It keeps the process alive for some time, as a call without an
+  // answer can. A process that is not ended before that time ends with code 99.
   const hold = join(home, "hold.ts"), entry = new URL("../src/cli.ts", import.meta.url).pathname;
-  await writeFile(hold, `import { unansweredRequest } from ${JSON.stringify(new URL("../src/executor.ts", import.meta.url).pathname)};\nunansweredRequest();\nsetTimeout(() => process.exit(99), 15_000);\n`);
+  await writeFile(hold, "setTimeout(() => process.exit(99), 15_000);\n");
   const command = (...args: string[]) => [process.execPath, "--preload", hold, entry, ...args, "--home", home];
   // `list` prints its result into the pipe of a shell and ends by itself. The shell gives the exit code of the command.
   const list = Bun.spawn(["bash", "-c", '"$@" | cat; exit "${PIPESTATUS[0]}"', "bash", ...command("list", "--json")], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });

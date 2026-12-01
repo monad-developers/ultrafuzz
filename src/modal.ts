@@ -23,7 +23,6 @@ import {
   type StoredRecordNotJson,
   storedRunRecord,
   type Submission,
-  unansweredRequest,
   WORKER_COMMAND,
   WorkerBundleMissing
 } from "./executor"
@@ -489,10 +488,6 @@ export const makeModalExecutor = Effect.gen(function*() {
     })
     const inTime = yield* Effect.timeoutOption(Effect.promise(() => settled), ask.limit)
     if (Option.isSome(inTime)) return Option.some(yield* Effect.fromResult(inTime.value))
-    yield* Effect.sync(() => {
-      const answered = unansweredRequest()
-      void settled.then(answered)
-    })
     if (ask.afterLateAnswer !== undefined) yield* Effect.forkDetach(Effect.andThen(Effect.promise(() => settled), ask.afterLateAnswer))
     return Option.none<A>()
   })

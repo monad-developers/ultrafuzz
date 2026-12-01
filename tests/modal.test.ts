@@ -13,7 +13,7 @@ import * as TestTime from "./support/time";
 import { ProcessConsole } from "../src/console";
 import { initWorkspace } from "./support/workspace";
 import { engineOverPromiseExecutors as createEngine } from "./support/engine";
-import { LaunchNotStarted, WORKER_COMMAND, unansweredRequests } from "../src/executor";
+import { LaunchNotStarted, WORKER_COMMAND } from "../src/executor";
 import { readRun } from "./support/workspace";
 import type { Config } from "../src/config";
 import type { RunRecord, WorkerJob } from "../src/types";
@@ -780,22 +780,19 @@ describe("observe", () => {
     const hanging = new FakeModal();
     hanging.store(id, { "complete.json": finished() });
     const hung = hanging.worker();
-    const pending: Array<(error: Error) => void> = [], open = unansweredRequests();
+    const pending: Array<(error: Error) => void> = [];
     hung.box.filesystem.stat = () => new Promise((_answer, fail) => { pending.push(fail); });
     const started = Date.now();
     expect(await modalExecutor({ connect: () => hanging.client, packageRoot: packageRoot(), settings: { fileLookTimeout: Duration.millis(50) } }).observe({ ...hung.run, end: "cancelled" })).toEqual({ code: null, runtime_id: hung.box.sandboxId, complete: null });
     expect(Date.now() - started).toBeLessThan(5000);
     expect(hung.box.terminated).toEqual([]);
-    // The two looks, for the record and for the marker of the cancellation, are still open. They are counted, so a
-    // command that has printed its result can end the process. A look that ends later is not counted any more.
+    // The two looks, for the record and for the marker of the cancellation, are still open. A look that fails later
+    // changes nothing.
     expect(pending).toHaveLength(2);
-    expect(unansweredRequests()).toBe(open + 2);
     pending.shift()!(new Error("The sandbox has ended."));
     await Bun.sleep(1);
-    expect(unansweredRequests()).toBe(open + 1);
     pending.shift()!(new Error("The sandbox has ended."));
     await Bun.sleep(1);
-    expect(unansweredRequests()).toBe(open);
 
     // A worker that has just written its record gets the time to exit by itself.
     const ending = world();
@@ -1159,7 +1156,7 @@ describe("observe", () => {
       reader.terminate = async () => { reader.terminated.push({ wait: false }); await new Promise<void>(done => { answer = done; }); return undefined; };
       return helper;
     };
-    const contract = await executor.contract(), open = unansweredRequests();
+    const contract = await executor.contract();
     let seen: unknown;
     const printed = await notices(async () => {
       // The clock of the test moves by two minutes each time the executor waits for two minutes.
@@ -1170,10 +1167,8 @@ describe("observe", () => {
     expect(seen).toEqual({ _tag: "Completed", record: finished(), runtimeId: box.sandboxId });
     expect(printed).toBe("Could not stop Modal helper sandbox sb-2; Modal ends it within 30 minutes. The stop request was not answered in 2 minutes.\n");
     expectReader(modal.helpers()[0]!);
-    expect(unansweredRequests()).toBe(open + 1);
     answer();
     await Bun.sleep(1);
-    expect(unansweredRequests()).toBe(open);
   });
 });
 
@@ -1365,7 +1360,7 @@ describe("download", () => {
     expectReader(slow.modal.helpers()[0]!);
 
     // The SDK sets no limit for a copy, and it waits for ever when the helper ends under it. The copy has a limit of its own.
-    const modal = new FakeModal(), open = unansweredRequests();
+    const modal = new FakeModal();
     modal.store(id, outputs);
     let arrive!: () => void;
     modal.copyWait = new Promise(done => { arrive = done; });
@@ -1376,12 +1371,8 @@ describe("download", () => {
     // The helper is stopped, and nothing of the copy is left beside the destination.
     expectReader(modal.helpers()[0]!);
     expect(listing(directory)).toEqual(["collected/"]);
-    // The request is still open. It is counted, so a command that has printed its result can end the process.
-    expect(unansweredRequests()).toBe(open + 1);
-    // The copy ends after all and writes its part. The part is removed again, and the request is not counted any more.
+    // The request is still open. The copy ends after all and writes its part. The part is removed again.
     arrive();
-    for (let turn = 0; turn < 50 && unansweredRequests() > open; turn++) await Bun.sleep(5);
-    expect(unansweredRequests()).toBe(open);
     await Bun.sleep(20);
     expect(listing(directory)).toEqual(["collected/"]);
     // What an earlier collection left when its process ended in a copy is removed by the next collection of the run.
@@ -1391,22 +1382,16 @@ describe("download", () => {
     modal.copyWait = undefined;
     await modalExecutor({ connect: () => modal.client, packageRoot: packageRoot() }).download(record({ state: "finished" }), destination);
     expect(listing(directory).filter(path => !path.startsWith("collected/"))).toEqual(["run.json"]);
-    // A copy that ends in its time is not counted.
-    const quick = world();
-    quick.modal.store(id, outputs);
-    await quick.executor.download(record({ state: "finished" }), join(scratch(), "collected"));
-    expect(unansweredRequests()).toBe(open);
   });
 
   test("each collection has its own part file: a late copy of an earlier collection does not change a later collection", async () => {
-    const modal = new FakeModal(), open = unansweredRequests();
+    const modal = new FakeModal();
     const store = modal.store(id, outputs);
     // The copy of the first collection does not end in its time. Its request stays open.
     let arriveFirst!: () => void;
     modal.copyWait = new Promise(done => { arriveFirst = done; });
     const directory = scratch(), destination = join(directory, "collected");
     await expect(modalExecutor({ connect: () => modal.client, packageRoot: packageRoot(), settings: { fileLookTimeout: Duration.millis(50), copyTimeout: Duration.millis(60) } }).download(record({ state: "finished" }), destination)).rejects.toThrow(`The outputs of run ${id} were not copied in 0 minutes.`);
-    expect(unansweredRequests()).toBe(open + 1);
     // The outputs change, so the archive of the second collection is not the archive of the first one.
     writeFileSync(join(store, "outputs/raw/report.md"), "# Second report\n");
     modal.commit(id);
@@ -1421,8 +1406,6 @@ describe("download", () => {
     arriveSecond(); arriveFirst();
     expect(await second).toEqual([]);
     expect(readFileSync(join(destination, "raw/report.md"), "utf8")).toBe("# Second report\n");
-    for (let turn = 0; turn < 50 && unansweredRequests() > open; turn++) await Bun.sleep(5);
-    expect(unansweredRequests()).toBe(open);
     await Bun.sleep(20);
     // No part of the two collections is left beside the destination.
     expect(listing(directory).filter(path => !path.startsWith("collected/"))).toEqual([]);
