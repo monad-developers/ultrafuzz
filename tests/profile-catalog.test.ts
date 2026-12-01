@@ -52,7 +52,7 @@ const goldenPrompts = [
   ["v2/stateful-fuzzing", "67f6271b47e1d5d351c2b61415d93473a80569cec0be25aa6c08d3fbeec1bdd1", "73205152222d64c2e7875175d8ef7ab36b40ec008b53bca1262f65d34cc59652"]
 ] as const
 
-live("each bundled profile has the digest that release 0.2.0 records for it", () =>
+live("each bundled profile has its frozen digest", () =>
   Effect.gen(function*() {
     const catalog = yield* catalogAt(bundledProfiles)
     const staging = yield* temporaryDirectory
@@ -78,7 +78,7 @@ live("the digest covers the path, the size and the bytes of each file, directory
     expect([...order].sort()).not.toEqual(order)
   }))
 
-live("the prompt of each bundled profile is the text that release 0.2.0 renders, with a scope and without one", () =>
+live("the prompt of each bundled profile is its frozen text, with a scope and without one", () =>
   Effect.gen(function*() {
     const catalog = yield* catalogAt(bundledProfiles)
     const rendered: Array<readonly [string, string, string]> = []

@@ -22,13 +22,22 @@ const allowedComments: ReadonlyArray<{ readonly pattern: RegExp; readonly roots:
   { pattern: /^\/\/ @ts-expect-error: \S/, roots: ["tests"] }
 ]
 
+const ISSUE_LINK = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+/
+
+const EXEMPTION_LIST = "lintExemptTestFilesFromBeforeTheEffectMigration"
+
+const EXEMPTIBLE = /^tests\/[^/]+\.test\.ts$/
+
 const consoleFreeRoots: ReadonlyArray<string> = ["src"]
 
 const globalObjects: ReadonlyArray<string> = ["globalThis", "global", "window", "self"]
 
 const sourceFiles = new Bun.Glob("**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}")
 
-const Manifest = Schema.fromJsonString(Schema.Struct({ lintPaths: Schema.Array(Schema.String) }))
+const Manifest = Schema.fromJsonString(Schema.Struct({
+  lintPaths: Schema.Array(Schema.String),
+  [EXEMPTION_LIST]: Schema.optional(Schema.Array(Schema.String))
+}))
 
 const root = process.cwd()
 const json = process.argv.includes("--json")
@@ -40,7 +49,10 @@ const unlisted = named.length === 0 && Option.isNone(listed)
 const targets = named.length > 0 ? named : Option.match(listed, { onNone: () => [], onSome: (manifest) => manifest.lintPaths })
 const missing = targets.filter((target) => !existsSync(resolve(root, target)))
 
-const files = targets
+const exempt = named.length > 0 ? [] : Option.match(listed, { onNone: () => [], onSome: (manifest) => manifest[EXEMPTION_LIST] ?? [] })
+const exemptFiles = new Set(exempt.filter((path) => EXEMPTIBLE.test(path)).map((path) => resolve(root, path)))
+
+const listedFiles = targets
   .filter((target) => !missing.includes(target))
   .flatMap((target) =>
     statSync(resolve(root, target)).isDirectory()
@@ -48,6 +60,9 @@ const files = targets
       : [resolve(root, target)]
   )
   .sort()
+
+const files = listedFiles.filter((file) => !exemptFiles.has(file))
+const skipped = listedFiles.length - files.length
 
 const isConstAssertion = (type: ts.TypeNode): boolean =>
   ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && type.typeName.text === "const"
@@ -109,10 +124,12 @@ const check = (file: string): ReadonlyArray<Violation> => {
 
   const span = (node: ts.Node): Span => ({ start: node.getStart(source), end: node.end })
 
-  const comments = (ranges: ReadonlyArray<ts.CommentRange> | undefined): void => {
-    for (const range of ranges ?? []) {
+  const comments = (block: ReadonlyArray<ts.CommentRange> = []): void => {
+    const holdsAnIssueLink = block.some((range) => ISSUE_LINK.test(text.slice(range.pos, range.end)))
+    for (const range of block) {
       if (seenComments.has(range.pos)) continue
       seenComments.add(range.pos)
+      if (holdsAnIssueLink) continue
       const comment = text.slice(range.pos, range.end)
       if (allowedComments.some((entry) => entry.pattern.test(comment) && entry.roots.some(inRoot))) continue
       report("no-comment", { start: range.pos, end: range.end })
@@ -148,7 +165,18 @@ const check = (file: string): ReadonlyArray<Violation> => {
 }
 
 const violations = files.flatMap(check)
-const unchecked = missing.length > 0 || files.length === 0
+
+const wrongExemption = (path: string): Option.Option<string> => {
+  if (!EXEMPTIBLE.test(path)) return Option.some("is not a test file directly in tests")
+  if (!existsSync(resolve(root, path))) return Option.some("does not exist")
+  if (!listedFiles.includes(resolve(root, path))) return Option.some("is not on the lintPaths list")
+  return check(resolve(root, path)).length === 0 ? Option.some("has no violation") : Option.none()
+}
+
+const wrongExemptions = exempt.flatMap((path) =>
+  Option.match(wrongExemption(path), { onNone: () => [], onSome: (reason) => [`lint: ${path} is on the ${EXEMPTION_LIST} list but ${reason}`] })
+)
+const unchecked = missing.length > 0 || files.length === 0 || wrongExemptions.length > 0
 
 if (json) {
   process.stdout.write(`${JSON.stringify(violations)}\n`)
@@ -161,6 +189,8 @@ if (json) {
   const summary = [...counts].map(([rule, count]) => ` ${rule}=${count}`).join("")
   process.stderr.write(`lint: ${files.length} files, ${violations.length} violations${summary}\n`)
 }
+if (skipped > 0) process.stderr.write(`lint: ${skipped} files are on the ${EXEMPTION_LIST} list and were not checked\n`)
+for (const line of wrongExemptions) process.stderr.write(`${line}\n`)
 for (const target of missing) process.stderr.write(`lint: ${target} does not exist\n`)
 if (unlisted) process.stderr.write("lint: package.json has no lintPaths list\n")
 if (files.length === 0) process.stderr.write("lint: no file was checked\n")

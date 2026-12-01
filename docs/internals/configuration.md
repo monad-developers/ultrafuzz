@@ -12,7 +12,7 @@ A workspace is one directory with the configuration file, the profile catalog an
 - `init` makes the workspace directory, `runs` and `prompts` with mode 0700. A directory that exists keeps its mode.
 - `init` installs the bundled profiles into `prompts`. It adds what is missing and changes nothing that exists. So a file that the user edited is kept, and a file that is new in the package is added, also inside a profile that the user edited.
 - Whether an entry exists is decided without following a symbolic link. An entry of any kind at the place of a bundled file or link is kept, and nothing is written through a link, also when the target of the link does not exist.
-- A bundled directory needs a real directory at its place, or nothing. A file or a symbolic link there makes `init` fail with `ProfileInstallBlocked`, and nothing is installed through the link. A directory at the place of a bundled file or link fails in the same way. The rule holds for `prompts` itself. The message is the sentence of the recursive copy of release 0.2.0, because the command line prints it.
+- A bundled directory needs a real directory at its place, or nothing. A file or a symbolic link there makes `init` fail with `ProfileInstallBlocked`, and nothing is installed through the link. A directory at the place of a bundled file or link fails in the same way. The rule holds for `prompts` itself. The message is frozen, because the command line prints it and a script can hold it. It is the sentence of the recursive copy (`cp`) of the runtime.
 - A new file and a new directory get the mode that they have in the package. A symbolic link of the package is installed as a link to the full path of its target. Files that tools leave in the package ([Profile catalog](profiles.md)) are not installed.
 - `init` writes the configuration template with mode 0600, and only when no `ultrafuzz.toml` exists. An existing file is never changed.
 - Two inits of one workspace at the same time both succeed.
@@ -23,7 +23,7 @@ A workspace is one directory with the configuration file, the profile catalog an
 - The file is parsed as TOML. A syntax fault is reported in the words of the TOML parser.
 - The parsed document is decoded with a Schema. A key that the schema does not have is a fault: a typing error in a key must not be ignored, because `modle = "..."` would start a run with another model.
 - A file with a fault is refused with one sentence for one fault: `Config <table>.<key> must be <rule>.`, `Unknown config <table> field: <keys>`, `Invalid repository alias: <alias>` or `Config has no [<executor>] table, ...`.
-- Of several faults, the one that release 0.2.0 checked first is reported. Scripts and stored run records hold these sentences, so a file with two faults must keep its sentence. The Schema reports the faults of the whole file in its own order, and `CHECK_ORDER_OF_RELEASE_0_2_0` in `src/config.ts` puts them in the order of the release.
+- Of several faults, one is reported, and which one is frozen. Scripts and stored run records hold these sentences, so a file with two faults must keep its sentence. The Schema reports the faults of the whole file in its own order, and `FROZEN_CHECK_ORDER` in `src/config.ts` puts them in the frozen order.
 - The order is:
   1. The unknown keys of the root.
   2. `defaults` is a table, then `openrouter` is a table.

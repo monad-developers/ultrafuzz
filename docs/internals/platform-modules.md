@@ -42,7 +42,7 @@ The `Subprocess` service starts a child process through `node:child_process`.
 The code reads and writes files through the `FileSystem` service of Effect, with the layer of `@effect/platform-bun`.
 
 - A failure of that service is a `PlatformError`. Its message is a sentence of Effect, and the error of the system is its cause.
-- `failInSystemWords` turns a `PlatformError` into a `FileSystemFailure`. Its message is the sentence of the system, for example `EACCES: permission denied, scandir '<path>'`, and its `code` is the code of the system. These are the sentence and the code of release 0.1.
+- `failInSystemWords` turns a `PlatformError` into a `FileSystemFailure`. Its message is the sentence of the system, for example `EACCES: permission denied, scandir '<path>'`, and its `code` is the code of the system. So a user reads the words of the system, and a caller can read its code.
 - `isMissing` is true for a path that does not exist, and `ifPresent` gives no value for such a path. A module decides with them, before the conversion, what a missing file means for it.
 
 ## Process output: `src/console.ts`

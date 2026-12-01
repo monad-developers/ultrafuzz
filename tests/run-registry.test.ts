@@ -148,7 +148,7 @@ const stored = Effect.fn("stored")(function*(home: string, value: unknown) {
   yield* fs.writeFileString(join(runDirectory(home), "run.json"), JSON.stringify(value))
 })
 
-live("a record with only the properties that release 0.2.0 checked is read, listed, written and updated, and it gets no other property", () =>
+live("a record with only the properties that the registry checks is read, listed, written and updated, and it gets no other property", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const home = yield* temporaryDirectory
@@ -164,7 +164,7 @@ live("a record with only the properties that release 0.2.0 checked is read, list
     expect(yield* fs.readFileString(join(runDirectory(home), "run.json"))).toBe(`${JSON.stringify({ ...onlyTheCheckedProperties, label: "renamed" }, null, 2)}\n`)
   }))
 
-live("a property that release 0.2.0 did not check can have any value, as the effort of a launch from the dashboard can", () =>
+live("a property that the registry does not check can have any value, as the effort of a launch from the dashboard can", () =>
   Effect.gen(function*() {
     const home = yield* temporaryDirectory
     const runs = yield* registryAt(home)
@@ -187,7 +187,7 @@ live("a property that release 0.2.0 did not check can have any value, as the eff
     expect<unknown>(yield* runs.update(ID, (current) => current)).toEqual(unchecked)
   }))
 
-live("a record with a fault in a property that release 0.2.0 checked is refused", () =>
+live("a record with a fault in a property that the registry checks is refused", () =>
   Effect.gen(function*() {
     const home = yield* temporaryDirectory
     const runs = yield* registryAt(home)
@@ -283,7 +283,7 @@ const heldByAnotherProcess = Effect.fn("heldByAnotherProcess")(function*(file: s
   return { release: Effect.andThen(fs.writeFileString(releaseMarker, ""), holder.closed) }
 })
 
-withChildren("an update gives up after about a second while another process holds the registry lock as release 0.2.0 takes it, and goes through after the release", () =>
+withChildren("an update gives up after about a second while another process holds the registry lock through the lock library itself, and goes through after the release", () =>
   Effect.gen(function*() {
     const home = yield* temporaryDirectory
     const runs = yield* registryAt(home)

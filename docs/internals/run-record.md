@@ -9,7 +9,7 @@ A run record is the JSON object in `runs/<id>/run.json`. Its schema name is `ult
 - The schema `RunRecord` describes the record that this version writes, and the type `RunRecord` in the code comes from it. In the schema every number is finite, because JSON has no form for `NaN`: a `NaN` in memory would be written as `null`.
 - An optional field of the schema can be absent, and in memory it can hold `undefined`. A launch builds the record with `scope: undefined` for a repository without a scope. JSON drops such a key.
 - The schema is read-only, and the type `RunRecord` is mutable, because the engine and the worker assign to the fields of a record.
-- The run registry does not check a stored record against the whole schema. It checks the properties that release 0.2.0 checked and trusts the rest ([Run registry](run-registry.md)). So the type `RunRecord` says more about a record from the registry than the registry checked: a property outside the check can be absent or can have another type. A record that was changed in memory gets the same check again when the registry writes it.
+- The run registry does not check a stored record against the whole schema. It checks a fixed set of properties and trusts the rest ([Run registry](run-registry.md)). So the type `RunRecord` says more about a record from the registry than the registry checked: a property outside the check can be absent or can have another type. A record that was changed in memory gets the same check again when the registry writes it.
 
 ## Fields
 

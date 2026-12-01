@@ -148,14 +148,14 @@ const tree = (root: string): Effect.Effect<ReadonlyArray<string>, PlatformError.
     return found
   })
 
-live("a configuration file loads to the same value, with its keys in the same order, as in release 0.2.0", () =>
+live("a configuration file loads to its frozen value, with its keys in the frozen order", () =>
   Effect.gen(function*() {
     for (const [toml, config] of loaded) {
       expect([toml, JSON.stringify(yield* loadedFrom(toml))]).toEqual([toml, config])
     }
   }))
 
-live("a configuration file with one fault is refused with the sentence of release 0.2.0", () =>
+live("a configuration file with one fault is refused with its frozen sentence", () =>
   Effect.gen(function*() {
     for (const [toml, sentence] of refused) {
       expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])
@@ -203,7 +203,7 @@ live("init keeps the mode of a workspace directory that exists", () =>
     expect(yield* mode(home)).toBe("755")
   }))
 
-live("the configuration template is the text of release 0.2.0", () =>
+live("the configuration template is its frozen text", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const home = join(yield* temporaryDirectory, "home")
@@ -439,7 +439,7 @@ const inCheckOrder: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [badModel + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."]
 ]
 
-live("of several faults in one file, the one that release 0.2.0 checked first is reported", () =>
+live("of several faults in one file, the one that comes first in the frozen check order is reported", () =>
   Effect.gen(function*() {
     for (const [toml, sentence] of inCheckOrder) {
       expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])

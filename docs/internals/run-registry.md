@@ -16,7 +16,7 @@ The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` h
 ## The check of a record
 
 - The registry checks a record on every read, write and update. A record passes when all of these are true: `id` is the ID of the run; `schema` is `ultrafuzz.run.v2`; `state` and `status` each have one of their values; `label` and `created_at` are strings; `source.repository` is a string; `publication` and `usage` are there with any value but `null`, `false`, `0` and the empty string; `executor.name` is `docker` or `modal`; `executor.volume_name` is a string; `collection.state` has one of its values.
-- The registry checks no other property. This is the check of release 0.2.0. The whole schema `RunRecord` would refuse records that release 0.2.0 reads and writes: a record of an earlier version that does not have a field which came later, and the record of a launch from the dashboard whose request has a value of another type, for example a number as `effort`.
+- The registry checks no other property, and this set is frozen. The whole schema `RunRecord` would refuse records that workspaces hold: a record of an earlier version that does not have a field which came later, and the record of a launch from the dashboard whose request has a value of another type, for example a number as `effort`.
 
 ## Writes
 

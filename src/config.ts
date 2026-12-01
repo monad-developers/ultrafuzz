@@ -219,7 +219,7 @@ const CHECKED_AFTER_REPOSITORIES = ["openrouter.key_env"]
 
 const CHECKED_AFTER_PROFILE_CATALOG = ["defaults.model", "defaults.effort", "defaults.audit_profile", "modal.app", "modal.environment"]
 
-const CHECK_ORDER_OF_RELEASE_0_2_0 = [
+const FROZEN_CHECK_ORDER = [
   CHECKED_BEFORE_REPOSITORIES,
   CHECKED_FOR_EACH_REPOSITORY_IN_FILE_ORDER,
   CHECKED_AFTER_REPOSITORIES,
@@ -241,13 +241,13 @@ const placeOf = (fault: SchemaFault): string =>
     .join(".")
 
 const positionOf = (place: string, among: { readonly repository: number; readonly emitted: number }): CheckPosition => {
-  const phase = CHECK_ORDER_OF_RELEASE_0_2_0.findIndex((places) => places.includes(place))
-  const places = CHECK_ORDER_OF_RELEASE_0_2_0[phase]
-  if (places === undefined) return [CHECK_ORDER_OF_RELEASE_0_2_0.length, 0, 0, among.emitted]
+  const phase = FROZEN_CHECK_ORDER.findIndex((places) => places.includes(place))
+  const places = FROZEN_CHECK_ORDER[phase]
+  if (places === undefined) return [FROZEN_CHECK_ORDER.length, 0, 0, among.emitted]
   return [phase, places === CHECKED_FOR_EACH_REPOSITORY_IN_FILE_ORDER ? among.repository : 0, places.indexOf(place), among.emitted]
 }
 
-const isCheckedAfterProfileCatalog = (fault: Fault): boolean => fault.checked[0] >= CHECK_ORDER_OF_RELEASE_0_2_0.indexOf(CHECKED_AFTER_PROFILE_CATALOG)
+const isCheckedAfterProfileCatalog = (fault: Fault): boolean => fault.checked[0] >= FROZEN_CHECK_ORDER.indexOf(CHECKED_AFTER_PROFILE_CATALOG)
 
 const inCheckOrder = Order.mapInput(Order.Tuple([Order.Number, Order.Number, Order.Number, Order.Number]), (fault: Fault) => fault.checked)
 

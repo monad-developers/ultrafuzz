@@ -110,7 +110,7 @@ live("no comment in a file can switch a rule off", () =>
     ])
   }))
 
-live("the one allowed comment is an explained @ts-expect-error in tests", () =>
+live("an explained @ts-expect-error is an allowed comment in tests, and nowhere else", () =>
   Effect.gen(function*() {
     const lines = [
       "// @ts-expect-error: the brand rejects a plain string",
@@ -123,6 +123,25 @@ live("the one allowed comment is an explained @ts-expect-error in tests", () =>
       at({ rule: "no-comment", file: "src/negative.ts", line: 1, text: "// @ts-expect-error: the brand rejects a plain string" }),
       at({ rule: "no-comment", file: "src/negative.ts", line: 3, text: "// @ts-expect-error" }),
       at({ rule: "no-comment", file: "tests/negative.ts", line: 3, text: "// @ts-expect-error" })
+    ])
+  }))
+
+live("a block of comments that holds an issue link is allowed, and a comment without one beside it is not", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "plugins/guard.js": [
+        "// Temporary workaround for a defect of a tool.",
+        "// https://github.com/example/tool/issues/52378",
+        "export const MAX = 2",
+        "// A comment without a link.",
+        "export const answer = 42 // https://github.com/example/tool/pull/7",
+        "/* https://example.invalid/issues/1 is no issue link */",
+        "export const other = 1"
+      ]
+    }, ["plugins"])
+    expect(violations).toEqual([
+      at({ rule: "no-comment", file: "plugins/guard.js", line: 4, text: "// A comment without a link." }),
+      at({ rule: "no-comment", file: "plugins/guard.js", line: 6, text: "/* https://example.invalid/issues/1 is no issue link */" })
     ])
   }))
 
@@ -281,4 +300,41 @@ live("a run that could not check what it was asked to check fails", () =>
     const unlisted = yield* lint({ ...clean, "package.json": [JSON.stringify({ name: "fixture" })] }, [])
     expect(unlisted.ending).toEqual({ _tag: "Exited", code: 1 })
     expect(unlisted.stderr).toContain("lint: package.json has no lintPaths list\n")
+  }))
+
+live("a test file on the exemption list of package.json is not checked, and an entry that is wrong fails the run", () =>
+  Effect.gen(function*() {
+    const list = "lintExemptTestFilesFromBeforeTheEffectMigration"
+    const manifest = (exempt: ReadonlyArray<string>) => [JSON.stringify({ name: "fixture", lintPaths: ["src", "tests"], [list]: exempt })]
+    const files = {
+      "src/clean.ts": ["export const answer = 42"],
+      "tests/old.test.ts": ["export const old = 3 as unknown"],
+      "tests/new.test.ts": ["export const fresh = 4"],
+      "tests/support/helper.ts": ["export const helper = 5 as unknown"]
+    }
+    const exempted = yield* lint({ ...files, "package.json": manifest(["tests/old.test.ts"]) }, [])
+    expect(exempted.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(exempted.stderr.split("\n")).toEqual([
+      "tests/support/helper.ts:1:23 no-type-assertion 5 as unknown",
+      "lint: 3 files, 1 violations no-type-assertion=1",
+      `lint: 1 files are on the ${list} list and were not checked`,
+      ""
+    ])
+    const named = yield* lint({ ...files, "package.json": manifest(["tests/old.test.ts"]) }, ["tests/old.test.ts"])
+    expect(named.summary).toBe("lint: 1 files, 1 violations no-type-assertion=1")
+    const wrong = yield* lint({
+      ...files,
+      "tests/support/helper.ts": ["export const helper = 5"],
+      "package.json": manifest(["tests/old.test.ts", "tests/new.test.ts", "tests/gone.test.ts", "tests/support/helper.ts", "src/clean.ts"])
+    }, [])
+    expect(wrong.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(wrong.stderr.split("\n")).toEqual([
+      "lint: 2 files, 0 violations",
+      `lint: 2 files are on the ${list} list and were not checked`,
+      `lint: tests/new.test.ts is on the ${list} list but has no violation`,
+      `lint: tests/gone.test.ts is on the ${list} list but does not exist`,
+      `lint: tests/support/helper.ts is on the ${list} list but is not a test file directly in tests`,
+      `lint: src/clean.ts is on the ${list} list but is not a test file directly in tests`,
+      ""
+    ])
   }))
