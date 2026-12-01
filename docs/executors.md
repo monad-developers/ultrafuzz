@@ -1,0 +1,94 @@
+# Executors
+
+This page describes the two executors, Docker and Modal: what a run uses on each, what stays there afterwards and how to remove it.
+
+A run keeps the executor that it was launched on. `status`, `wait`, `collect` and `cancel` use the executor in the run record.
+
+## Docker (default)
+
+Each run has one detached container and one named volume. Both are named `ultrafuzz-<run-id>` and carry the label `ultrafuzz.run=<run-id>`. The volume is the only mount of the container. The container gets no host directory and no Docker socket, and it is not privileged. Its network is not restricted.
+
+Read these points before you use it:
+
+- **The key is readable through Docker.** The OpenRouter key is in the environment of the container. Anyone who can use Docker on that machine can read it, for example with `docker inspect`. It stays there after the run ended, until you remove the container. Use a key with a spending limit.
+- **Nothing is deleted automatically.** The container, the volume, the worker image and the local files of every run stay until you remove them. The one exception is a launch that failed before its container started: its container and its volume are removed, and the run is recorded as failed with nothing to collect.
+- **The first image build takes a long time.** Without `image` under `[docker]`, the first launch builds the package Dockerfile as `ultrafuzz-worker:<hash>`. Later launches use that image again. With `image` set, that image is used as it is, and it is pulled when it is absent.
+- **A run does not survive the host.** The container continues when the command line exits. It does not continue after a host restart or a stop of the Docker daemon. `recover` rebuilds local records from retained volumes. It does not continue an audit.
+
+List what Ultrafuzz left in Docker:
+
+```sh
+docker ps -a --filter label=ultrafuzz.run
+docker ps -a --filter label=ultrafuzz.reader   # Reader containers that a stopped command left.
+docker volume ls --filter label=ultrafuzz.run
+docker image ls --filter label=ultrafuzz.dockerfile
+```
+
+List and remove the container and the volume of one run. Replace `RUN_ID`.
+
+```sh
+docker ps -a --filter label=ultrafuzz.run=RUN_ID
+docker volume ls --filter label=ultrafuzz.run=RUN_ID
+docker rm ultrafuzz-RUN_ID          # The container, with its copy of the key.
+docker ps -aq --filter label=ultrafuzz.reader=RUN_ID | xargs -r docker rm   # Reader containers of the run, if any.
+docker volume rm ultrafuzz-RUN_ID   # The outputs of the run in Docker. Collect first.
+```
+
+Remove the container before the volume. `docker rm` refuses a container that is still running. After a run has ended you can remove its container and keep its volume: `status`, `collect` and `recover` then read the volume through a short-lived container that is never started. This needs the worker image. Such a reader container is named `ultrafuzz-reader-<run-id>-<random>` and carries the label `ultrafuzz.reader=<run-id>`, not `ultrafuzz.run`. The command removes it when it ends. A command that is stopped with Ctrl-C or killed can leave one behind, and it then keeps the volume in use: remove it before the volume. The local files of a run are in `~/.ultrafuzz/runs/<run-id>/`.
+
+A custom image must provide `sh`, `mkdir`, `cp`, `touch`, `sync`, a GNU-style `timeout`, `bun` and the harness. The container is created with `--init`, so the Docker host must provide `docker-init`.
+
+## Modal
+
+Select Modal with `executor = "modal"` under `[defaults]`, or with `--executor modal` for one run. The host needs Modal credentials and a `[modal]` table. It needs no Docker.
+
+**What is tested.** The live test with a stub harness (`bun run test:modal`, see [Development and tests](development.md)) passes on a real Modal account. Five real runs with OpenCode have completed on Modal: three of `v2/pareto`, one of `v2/property-specification-collaborative` and one of `v2/stateful-fuzzing`. `ultrafuzz watch` collected each report. Those runs used a worker from an earlier commit of this release.
+
+**Credentials.** Ultrafuzz uses the Modal client library. The library reads `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` from the environment. Without them it reads the profile file `~/.modal.toml`, which `modal token new` of the Modal command line writes. `MODAL_ENVIRONMENT` selects the Modal environment. `environment` in the `[modal]` table, when set, is used instead of it. A launch checks for credentials before it builds the image and before it clones the source. The credentials stay on the host.
+
+**Configuration.**
+
+```toml
+[modal]
+app = "ultrafuzz"
+cpu = 4
+memory_mib = 8192
+timeout_seconds = 21600 # 3600 to 86400. A run on Modal gets 86100 at most.
+# environment = "main"
+# image = "im-..." # Optional: a Modal image ID or a registry image.
+```
+
+- `app` is the Modal app that holds the sandboxes. It is created when it does not exist.
+- `cpu` is the number of CPU cores of the worker sandbox. Modal counts and bills them as physical cores. `memory_mib` is its memory. Each value is the reservation and also the limit, so a run cannot use more. Measured: a sandbox with `cpu = 8` and `memory_mib = 65536` shows 8 processors and about 64 GiB.
+- `timeout_seconds` covers the same stages as on Docker: source setup in the worker, the harness, the continuation and the export. Modal ends every sandbox after 24 hours at most, and the worker needs 300 seconds after its deadline to write its completion record. So a run on Modal gets 86,100 seconds at most. A larger value, from the configuration or from `--timeout`, is lowered to 86100, and the run record shows the value that was used.
+
+**First launch.** Run `bun run build` first: the worker bundle is uploaded with each run. Without `image`, Modal builds the worker image from the package Dockerfile: the base image of the `FROM` line and the `ARG`, `ENV`, `RUN`, `USER` and `WORKDIR` lines. `COPY`, `CMD` and `ENTRYPOINT` lines are left out, because Modal has no build context. `launch` prints one line and then waits for the build. The build output is on the page of the app in the Modal dashboard. The first build took about 4 minutes. Later launches use the same image again. A change of one of these lines builds the whole image again. With `image` set, that image is used as it is.
+
+```sh
+export MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... # or: modal token new
+export OPENROUTER_API_KEY=...
+bun run build
+bun dist/cli.js launch example --label first-run --executor modal
+bun dist/cli.js wait RUN_ID
+```
+
+**What a run uses.** Each run has one worker sandbox and one Modal Volume. Both are named with the run ID. The Volume is mounted at `/run-data`. The sandbox continues when the command line exits. Short helper sandboxes (`debian:bookworm-slim`, 0.25 CPU, 256 MiB, 30 minutes at most) upload the run inputs at launch and read the Volume for `recover`, and for `status` and `wait` after the worker ended. The helper that packs and copies the outputs for a collection has 6 hours at most, because the time of a collection grows with the outputs. It is stopped when the collection ends. `status` and `wait` also start one when a launch has no sandbox yet (once a minute at most) and when Modal does not know the sandbox of a run. When a worker has just ended and its completion record is not visible, the helper looks again for up to 25 seconds. For a run that has already ended without a completion record, each later `status <id>` starts one helper for one look, as long as the Volume exists.
+
+**A request without an answer.** While a worker runs, a status check looks for the completion record through the worker sandbox. If Modal does not answer such a look in 30 seconds, the command continues without it. The copy of the outputs in a collection has a limit too (see [Result package](results.md)). In both cases the request stays open and can keep the process alive. So `status`, `collect`, `wait` and `watch` end the process themselves when they have printed their result, with their usual exit code. The dashboard is a server and continues. This case has not been seen on a real Modal account.
+
+**What stays on Modal.** One Volume for each run, the app, and the image. Ultrafuzz does not delete them. The one exception is a launch that failed before its worker sandbox started: its Volume is deleted, and the run is recorded as failed with nothing to collect. The Volume is kept when the request for the worker sandbox ended with a connection error, because Modal can have accepted it. Delete such a Volume by hand when no sandbox with the run ID exists.
+
+**The Volume is sensitive.** The OpenRouter key enters the sandbox only as a Modal secret, and Ultrafuzz redacts it from the collected outputs. The Volume also holds the harness state (its home directory and its session database) and the workspace. These are not redacted. The harness and its tools have the key in their environment, so a file there can contain it. Delete the Volume after you collected the run.
+
+List and delete what is retained, with the Modal command line. Replace `RUN_ID`. Add `--env NAME` when you do not use the default environment.
+
+```sh
+modal volume list            # One Volume for each retained run. Its name is the run ID.
+modal volume delete RUN_ID   # The outputs, the harness state and the workspace of the run. Collect first.
+modal app list               # The app. Its page in the dashboard lists the sandboxes.
+modal app stop ultrafuzz     # Ends the app and every sandbox in it, also runs that are not finished.
+```
+
+Use `cancel` to stop one run. The local files of a run are in `~/.ultrafuzz/runs/<run-id>/`.
+
+**Recover.** `recover RUN_ID --executor modal` reads the Volume of that run. `recover --executor modal` without an ID reads every Volume of the environment that is named like a run ID, one after the other, each through a helper sandbox. It also finds runs that were launched from another machine in the same environment. With many retained Volumes it takes a long time. Delete the Volumes of collected runs, or use a separate Modal environment.
