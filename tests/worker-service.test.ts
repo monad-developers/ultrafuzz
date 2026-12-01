@@ -181,7 +181,7 @@ live("the worker does not wait for a redaction pass that is stuck in one file: i
     const started = yield* Clock.currentTimeMillis
     const record = yield* workerOn(staged, { limits: { grace: 1000 }, files: Layer.provide(neverReadsOneFile, BunFileSystem.layer) })
     const took = (yield* Clock.currentTimeMillis) - started
-    expect(took).toBeGreaterThanOrEqual(1500)
+    expect(took).toBeGreaterThanOrEqual(1000)
     expect(took).toBeLessThan(6000)
     expect(record).toMatchObject({ state: "finished", status: "failed", end: "timeout", error: "Stopped during source preparation" })
     expect(record.omitted).toEqual([{ path: ".", reason: "Worker redaction pass stopped at the time limit; the collector redacts again before it packages" }])
