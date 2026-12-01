@@ -143,6 +143,25 @@ test("after the arguments are parsed, the --json flag decides and not the raw ar
   expect(await cli("status", "x", "--json=true", "--home", home)).toEqual(refusalAsJson("Invalid run ID: x"))
 })
 
+test("an argument error is JSON also when the only --json of the raw arguments comes after --", async () => {
+  const home = await workspace()
+  for (const command of ["init", "list", "profiles", "viewer"]) {
+    expect([command, await cli(command, "--home", home, "--", "--json")]).toEqual([command, refusalAsJson(`Unexpected positional argument: "--json"`)])
+  }
+  expect(await cli("status", "a", "--home", home, "--", "--json")).toEqual(refusalAsJson(`Unexpected positional argument: "--json"`))
+  expect(JSON.parse((await cli("--version", "--", "--json")).out)).toEqual({ schema: "ultrafuzz.version.v2", version: expect.any(String) })
+})
+
+test("an empty argument is an argument: a command without arguments refuses it, and it is not a missing run ID", async () => {
+  const home = await workspace()
+  for (const command of ["init", "list", "profiles", "viewer"]) {
+    expect([command, await cli(command, "", "--home", home)]).toEqual([command, refusal(`Unexpected positional argument: ""`)])
+  }
+  for (const command of ["status", "wait", "collect", "cancel"]) {
+    expect([command, await cli(command, "", "--home", home)]).toEqual([command, refusal("Invalid run ID: ")])
+  }
+})
+
 test("--interval, --port and --timeout take decimal digits only", async () => {
   const home = await workspace()
   for (const written of ["0x10", "1e1", " 60 ", "+60", "60.0", "60.", "0b111100", "0", "-5", "1.5", "soon", ""]) {

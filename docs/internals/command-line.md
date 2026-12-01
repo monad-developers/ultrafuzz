@@ -26,7 +26,7 @@ The parser gives text. The handler decodes it with the Schemas of `src/commands/
 
 `emit` in `src/output.ts` prints every result: the text for a person, or one JSON line whose first field is the schema of the command. `failuresAsOutput` is the one place that turns a failure or a defect into a line: `Error: <text>` on standard error, or one line with the schema `ultrafuzz.error.v2` on standard output. Then the exit code is 1.
 
-The format is guessed from the raw arguments before they are parsed, because the parser itself can fail. When the arguments are parsed, the value of `--json` replaces the guess. The two differ for `watch -- --json`, where `--json` is a run ID.
+The format is guessed from the raw arguments before they are parsed, because the parser itself can fail. When the arguments are parsed, the value of `--json` replaces the guess. The two differ for `watch -- --json`, where `--json` is a run ID. The guess reads all raw arguments, also those after `--`: `list -- --json` is refused as JSON.
 
 `effect/cli` prints the help of a command with each wrong argument. The presenter of the tree prints nothing for that event, so a wrong argument is one line. With `--json`, nothing but JSON lines reaches standard output. The only exception is the script of `--completions`.
 
