@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
-import { environmentSecrets, redactText } from "./artifacts"
+import { environmentSecrets, redactText } from "./redaction"
 import { type ExecutorFailure, ExecutorRegistry, type Observation, type OmittedOutput, type UnknownExecutor } from "./executor"
 import { failInSystemWords, type FileSystemFailure, isFile as isFileOnDisk, isNonemptyFile as isNonemptyFileOnDisk } from "./files"
 import { WorkspaceHome } from "./home"

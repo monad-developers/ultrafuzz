@@ -1,11 +1,9 @@
-import { Effect, FileSystem, Schema } from "effect"
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { Effect, FileSystem } from "effect"
 import { join } from "node:path"
-import { prepareArtifacts, redactDirectory } from "../../src/artifacts"
+import { packageOutputs } from "../../src/artifacts"
+import { redactDirectory as redactDirectoryInEffect } from "../../src/redaction"
 import type { RunRecord } from "../../src/types"
-
-export class PackageRefused extends Schema.TaggedError<PackageRefused>()("PackageRefused", { message: Schema.String, cause: Schema.Defect() }) {}
-
-const refused = (cause: unknown) => new PackageRefused({ message: cause instanceof Error ? cause.message : String(cause), cause })
 
 export const finishedRecord = (): RunRecord => ({
   schema: "ultrafuzz.run.v2",
@@ -50,12 +48,17 @@ export const packaged = Effect.fn("packaged")((request: {
   readonly record?: RunRecord
   readonly secrets?: ReadonlyArray<string>
 }) =>
-  Effect.tryPromise({
-    try: () => prepareArtifacts(request.source, request.destination, request.record ?? finishedRecord(), [...(request.secrets ?? [])]),
-    catch: refused
-  })
+  packageOutputs({ collected: request.source, artifacts: request.destination, record: request.record ?? finishedRecord(), secrets: request.secrets ?? [] })
 )
 
 export const redactedInPlace = Effect.fn("redactedInPlace")((root: string, secrets: ReadonlyArray<string>) =>
-  Effect.tryPromise({ try: () => redactDirectory(root, [...secrets]), catch: refused })
+  redactDirectoryInEffect({ root, secrets, stopBeforeNextFile: Effect.succeed(false) })
 )
+
+const onDisk = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> => Effect.runPromise(Effect.provide(effect, BunFileSystem.layer))
+
+export const prepareArtifacts = (source: string, destination: string, record: RunRecord, secrets: ReadonlyArray<string> = []) =>
+  onDisk(packageOutputs({ collected: source, artifacts: destination, record, secrets }))
+
+export const redactDirectory = (root: string, secrets: ReadonlyArray<string> = [], stop: () => boolean = () => false): Promise<number> =>
+  onDisk(redactDirectoryInEffect({ root, secrets, stopBeforeNextFile: Effect.sync(stop) }))

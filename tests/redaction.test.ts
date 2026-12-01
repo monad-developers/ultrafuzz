@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { Effect, FileSystem } from "effect"
-import { redactText } from "../src/artifacts"
+import { redactText } from "../src/redaction"
 import { collectedOutputs, redactedInPlace } from "./support/artifacts"
 import * as it from "./support/effect"
 

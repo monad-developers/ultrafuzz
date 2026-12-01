@@ -1,7 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { join, resolve } from "node:path"
 import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Result, Schema } from "effect"
-import { redactText } from "./artifacts"
+import { redactText } from "./redaction"
 import { Workspace } from "./config"
 import {
   configuredExecutor,

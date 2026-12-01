@@ -5,7 +5,10 @@ import { StringDecoder } from "node:string_decoder";
 import { dirname, join, resolve, relative } from "node:path";
 import { x as extractTar } from "tar";
 import { stringify as yaml } from "yaml";
-import { redactDirectory, redactText } from "./artifacts";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { Effect } from "effect";
+import { FileSystemFailure } from "./files";
+import { redactDirectory as redactDirectoryInEffect, redactText } from "./redaction";
 import { captureCommand, copyDirectory, exportSessions, files, harnessCommand, harnessUser, isObject, prepareHarness, sessionFromEvent, usageFromEvents, type HarnessContext } from "./harnesses";
 import type { RunRecord, WorkerJob } from "./types";
 
@@ -59,6 +62,9 @@ async function before<T>(cutoff: number, work: Promise<T>): Promise<T | null> {
   try { return await Promise.race([work, new Promise<null>((done) => { timer = setTimeout(() => done(null), Math.max(0, cutoff - Date.now())); })]); }
   finally { clearTimeout(timer); }
 }
+const redactDirectory = (root: string, secrets: string[], stop: () => boolean): Promise<number> =>
+  Effect.runPromise(Effect.provide(redactDirectoryInEffect({ root, secrets, stopBeforeNextFile: Effect.sync(stop) }), BunFileSystem.layer))
+    .catch((failure) => { throw failure instanceof FileSystemFailure ? failure.cause : failure; });
 const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 export function nonemptyReport(path: string): boolean {
   try { const stat = lstatSync(path); return stat.isFile() && stat.size > 0 && readFileSync(path, "utf8").trim().length > 0; } catch { return false; }

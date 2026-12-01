@@ -1,6 +1,6 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Clock, Deferred, Duration, Effect, Layer, Logger, ManagedRuntime, Predicate, Result, Schema } from "effect"
-import { prepareArtifacts } from "./artifacts"
+import { ArtifactPackager } from "./artifacts"
 import { type Config, Workspace } from "./config"
 import { ProcessConsole } from "./console"
 import { Engine, SourceStaging, SourceStagingFailed, type WatchEvent as WatchEventCase, type WatchRow as WatchRowCase, type WatchSelection } from "./engine"
@@ -152,16 +152,7 @@ export function storedRecord(text: string): RunRecord {
   throw parsed.failure instanceof StoredRecordNotJson ? parsed.failure.cause : parsed.failure
 }
 
-const outputPackageOfPromiseCode: Layer.Layer<OutputPackage> = Layer.succeed(
-  OutputPackage,
-  OutputPackage.of({
-    prepare: (request) =>
-      Effect.tryPromise({
-        try: () => prepareArtifacts(request.collected, request.artifacts, request.record, [...request.secrets]),
-        catch: (cause) => new PackagingFailed({ cause })
-      })
-  })
-)
+const outputPackageOfPromiseCode: Layer.Layer<OutputPackage> = Layer.provide(ArtifactPackager, BunFileSystem.layer)
 
 const staged = <A>(call: () => Promise<A>): Effect.Effect<A, SourceStagingFailed> =>
   Effect.tryPromise({ try: call, catch: (cause) => new SourceStagingFailed({ cause }) })

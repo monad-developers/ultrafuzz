@@ -4,7 +4,7 @@ import { join, dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { Database } from "bun:sqlite";
-import { redactText } from "./artifacts";
+import { redactText } from "./redaction";
 import type { Harness, Usage, WorkerJob } from "./types";
 
 type ObjectValue = Record<string, any>;
