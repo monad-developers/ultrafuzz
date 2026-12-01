@@ -24,6 +24,8 @@ const allowedComments: ReadonlyArray<{ readonly pattern: RegExp; readonly roots:
 
 const ISSUE_LINK = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+/
 
+const rootsWhereACommentBlockWithAnIssueLinkIsAllowed: ReadonlyArray<string> = ["plugins"]
+
 const EXEMPTION_LIST = "lintExemptTestFilesFromBeforeTheEffectMigration"
 
 const EXEMPTIBLE = /^tests\/[^/]+\.test\.ts$/
@@ -125,11 +127,12 @@ const check = (file: string): ReadonlyArray<Violation> => {
   const span = (node: ts.Node): Span => ({ start: node.getStart(source), end: node.end })
 
   const comments = (block: ReadonlyArray<ts.CommentRange> = []): void => {
-    const holdsAnIssueLink = block.some((range) => ISSUE_LINK.test(text.slice(range.pos, range.end)))
+    const isAllowedForItsIssueLink = rootsWhereACommentBlockWithAnIssueLinkIsAllowed.some(inRoot) &&
+      block.some((range) => ISSUE_LINK.test(text.slice(range.pos, range.end)))
     for (const range of block) {
       if (seenComments.has(range.pos)) continue
       seenComments.add(range.pos)
-      if (holdsAnIssueLink) continue
+      if (isAllowedForItsIssueLink) continue
       const comment = text.slice(range.pos, range.end)
       if (allowedComments.some((entry) => entry.pattern.test(comment) && entry.roots.some(inRoot))) continue
       report("no-comment", { start: range.pos, end: range.end })

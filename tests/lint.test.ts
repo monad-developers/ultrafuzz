@@ -126,7 +126,7 @@ live("an explained @ts-expect-error is an allowed comment in tests, and nowhere 
     ])
   }))
 
-live("a block of comments that holds an issue link is allowed, and a comment without one beside it is not", () =>
+live("in a plugin, a block of comments that holds an issue link is allowed, and a comment without one beside it is not", () =>
   Effect.gen(function*() {
     const violations = yield* found({
       "plugins/guard.js": [
@@ -143,6 +143,22 @@ live("a block of comments that holds an issue link is allowed, and a comment wit
       at({ rule: "no-comment", file: "plugins/guard.js", line: 4, text: "// A comment without a link." }),
       at({ rule: "no-comment", file: "plugins/guard.js", line: 6, text: "/* https://example.invalid/issues/1 is no issue link */" })
     ])
+  }))
+
+live("outside the plugins, a block of comments is refused also when it holds an issue link", () =>
+  Effect.gen(function*() {
+    const lines = [
+      "// Any words at all can stand here.",
+      "// https://github.com/example/tool/issues/1",
+      "export const answer = 42 // https://github.com/example/tool/pull/7"
+    ]
+    const roots = ["scripts", "src", "tests", "web"]
+    const violations = yield* found(Object.fromEntries(roots.map((root) => [`${root}/linked.js`, lines])), roots)
+    expect(violations).toEqual(roots.flatMap((root) => [
+      at({ rule: "no-comment", file: `${root}/linked.js`, line: 1, text: "// Any words at all can stand here." }),
+      at({ rule: "no-comment", file: `${root}/linked.js`, line: 2, text: "// https://github.com/example/tool/issues/1" }),
+      at({ rule: "no-comment", file: `${root}/linked.js`, line: 3, text: "// https://github.com/example/tool/pull/7" })
+    ]))
   }))
 
 live("every type assertion is reported except as const", () =>

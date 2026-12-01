@@ -25,7 +25,7 @@ Two lists in `package.json` belong to the lint, and one to the Effect diagnostic
 - `lintExemptTestFilesFromBeforeTheEffectMigration` names 15 test files that the lint does not check. They are older than the move of the source to Effect, and their assertion lines hold non-null assertions and type assertions. An entry fails the lint when its file does not exist, is not a test file directly in `tests/`, or has no violation left. So the list can only shrink.
 - `effectDiagnosticsBaseline` names diagnostics of the Effect language service that are accepted. It is empty. Each entry would accept one diagnostic of one rule in one file, and an entry whose diagnostic is gone fails the step.
 
-The lint allows two kinds of comment. One is `// @ts-expect-error: <reason>` in `tests/`. The other is a block of comments that holds a link to a GitHub issue or pull request; the header of `plugins/ultrafuzz-task-guard.js` is the only one. The source has no other comment. A reason that no name in the code can carry is on a page under `docs/internals/`. To change how strict an Effect diagnostic is, change its severity in the `plugins` block of `tsconfig.json`.
+The lint allows two kinds of comment. One is `// @ts-expect-error: <reason>` in `tests/`. The other is a block of comments in `plugins/` that holds a link to a GitHub issue or pull request; the header of `plugins/ultrafuzz-task-guard.js` is the only one. Such a block is refused in every other directory. The source has no other comment. A reason that no name in the code can carry is on a page under `docs/internals/`. To change how strict an Effect diagnostic is, change its severity in the `plugins` block of `tsconfig.json`.
 
 ## Layout of the source
 
