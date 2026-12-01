@@ -47,7 +47,7 @@ Global options: `--home <directory>`, `--json`, `--help` (or `-h`), `--version`,
 | `recover` | `--executor <name>` | The executor whose storage is read. |
 | `viewer` | `--port <number>` | The default is 3000. |
 
-A switch (`--json`, `--publish`, `--force`, `--once`) takes no value. The form `--once=false` is accepted and switches it off. An option that takes a value can be given once; only `--input` is repeatable. `--timeout`, `--interval` and `--port` take decimal digits only: `0x50`, `1e4` and `+5` are refused.
+A switch (`--json`, `--publish`, `--force`, `--once`) takes no value. The form `--once=false` is accepted and switches it off. An option that is given again takes its last value; only `--input` collects every value. `--timeout`, `--interval` and `--port` take decimal digits only: `0x50`, `1e4` and `+5` are refused.
 
 `--completions <shell>` prints a completion script for `bash`, `zsh`, `fish`, `powershell`, `sh` or `pwsh`. The first lines of the script say how to install it. The script is printed as it is, also with `--json`.
 
