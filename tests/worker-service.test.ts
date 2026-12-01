@@ -2,7 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Database } from "bun:sqlite"
 import { expect } from "bun:test"
 import { dirname, join, resolve } from "node:path"
-import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option } from "effect"
+import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError } from "effect"
 import { adapterOf, usageFromEvents } from "../src/harness-adapters"
 import { harnessCommand } from "../src/harnesses"
 import { Stop, type StopSignal } from "../src/runtime"
@@ -23,10 +23,32 @@ const untilThere = Effect.fn("untilThere")(function*(path: string) {
   while (!(yield* fs.exists(path))) yield* Effect.sleep(10)
 })
 
-live("the limits of the worker are five minutes of grace, twenty seconds for each sync and a look at the marker every 200 milliseconds of export", () =>
+const isRunning = (pid: number): boolean => {
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const harnessProcess = Effect.fn("harnessProcess")(function*(raw: string) {
+  const fs = yield* FileSystem.FileSystem
+  return Number(yield* fs.readFileString(join(raw, "harness.pid")))
+})
+
+const refusedForLackOfSpace = (method: string): PlatformError.PlatformError =>
+  PlatformError.systemError({
+    _tag: "Unknown",
+    module: "FileSystem",
+    method,
+    cause: Object.assign(new Error(`ENOSPC: no space left on device, ${method}`), { code: "ENOSPC" })
+  })
+
+live("the limits of the worker are five minutes of grace, twenty seconds for each sync, a look at the marker every 200 milliseconds of export and a heartbeat every ten seconds", () =>
   Effect.gen(function*() {
     const limits = yield* WorkerLimits
-    expect([Duration.toMillis(limits.stopGrace), Duration.toMillis(limits.syncTimeout), Duration.toMillis(limits.exportYieldInterval)]).toEqual([300_000, 20_000, 200])
+    expect([limits.stopGrace, limits.syncTimeout, limits.exportYieldInterval, limits.heartbeatInterval].map(Duration.toMillis)).toEqual([300_000, 20_000, 200, 10_000])
   }))
 
 live("the text that is written is all but the end that could start the key, and never half a character", () =>
@@ -144,6 +166,61 @@ live("a stop request is a value: the worker stops the harness, exports and write
     expect(exits).toEqual([])
     expect(JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))).toEqual(record)
     expect((yield* fs.readFileString(staged.syncCalls)).trim().split("\n")).toEqual([`-f ${staged.root}`, staged.root, `-f ${staged.root}`, staged.root])
+  }), 20_000)
+
+live("a heartbeat write that the system refuses ends the worker in the words of the system: the harness is stopped and there is no completion record", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({
+      afterVersion: ({ root, raw }) =>
+        `cat >/dev/null\n${SESSION}\necho $$ > '${raw}/harness.pid'\nuntil mkdir '${root}/run.json' 2>/dev/null; do rm -f '${root}/run.json'; done\nsleep 30`
+    })
+    const started = yield* Clock.currentTimeMillis
+    const failure = yield* Effect.flip(workerOn(staged, { limits: { heartbeat: 100 } }))
+    const took = (yield* Clock.currentTimeMillis) - started
+    const record = join(staged.root, "run.json")
+    const temporary = String(failure.message.match(/rename '([^']+)'/)?.[1])
+    expect(temporary.startsWith(`${record}.${process.pid}.`) && temporary.endsWith(".tmp")).toBe(true)
+    expect(failure.message).toBe(`EISDIR: illegal operation on a directory, rename '${temporary}' -> '${record}'`)
+    expect(took).toBeLessThan(10_000)
+    expect(isRunning(yield* harnessProcess(staged.raw))).toBe(false)
+    expect(yield* fs.exists(join(staged.root, "complete.json"))).toBe(false)
+    expect(yield* fs.exists(staged.syncCalls)).toBe(false)
+  }), 20_000)
+
+live("a heartbeat write that is in flight when the harness ends, and that the system then refuses, ends the worker in the same way", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({
+      afterVersion: ({ raw }) => `cat >/dev/null\n${SESSION}\necho $$ > '${raw}/harness.pid'\n: > '${raw}/ready'\nsleep 0.5\necho '# Report' > '${raw}/report.md'`
+    })
+    const record = join(staged.root, "run.json")
+    const nextWrite: { is: "passed-on" | "held-then-refused" } = { is: "passed-on" }
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const heldThenRefused = Effect.suspend(() => {
+      nextWrite.is = "passed-on"
+      return Effect.andThen(Deferred.succeed(entered, undefined), Effect.andThen(Deferred.await(release), Effect.fail(refusedForLackOfSpace("rename"))))
+    })
+    const holdsTheRecordWrite = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (files) => ({
+        ...files,
+        rename: (from: string, to: string) => to === record && nextWrite.is === "held-then-refused" ? heldThenRefused : files.rename(from, to)
+      }))
+    )
+    const worker = yield* Effect.forkChild(workerOn(staged, { limits: { heartbeat: 50 }, files: Layer.provide(holdsTheRecordWrite, BunFileSystem.layer) }))
+    yield* untilThere(join(staged.raw, "ready"))
+    nextWrite.is = "held-then-refused"
+    yield* Deferred.await(entered)
+    const harness = yield* harnessProcess(staged.raw)
+    while (isRunning(harness)) yield* Effect.sleep(10)
+    yield* Effect.sleep(300)
+    yield* Deferred.succeed(release, undefined)
+    const failure = yield* Effect.flip(Fiber.join(worker))
+    expect(failure.message).toBe("ENOSPC: no space left on device, rename")
+    expect(yield* fs.exists(join(staged.root, "complete.json"))).toBe(false)
+    expect(yield* fs.exists(staged.syncCalls)).toBe(false)
   }), 20_000)
 
 live("a character that the export command writes in two parts is one character in the session file", () =>

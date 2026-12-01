@@ -106,6 +106,7 @@ export interface TestLimits {
   readonly sync?: number
   readonly exit?: (code: number) => void
   readonly breath?: number
+  readonly heartbeat?: number
 }
 
 const limitsOf = (limits: TestLimits): Layer.Layer<never> =>
@@ -115,6 +116,7 @@ const limitsOf = (limits: TestLimits): Layer.Layer<never> =>
       stopGrace: limits.grace === undefined ? defaults.stopGrace : Duration.millis(limits.grace),
       syncTimeout: limits.sync === undefined ? defaults.syncTimeout : Duration.millis(limits.sync),
       exportYieldInterval: limits.breath === undefined ? defaults.exportYieldInterval : Duration.millis(limits.breath),
+      heartbeatInterval: limits.heartbeat === undefined ? defaults.heartbeatInterval : Duration.millis(limits.heartbeat),
       exitAfterGrace: limits.exit ?? defaults.exitAfterGrace
     }))
   )

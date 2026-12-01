@@ -15,7 +15,7 @@ The worker is the program that runs inside the sandbox of a run. `scripts/build.
 - The entry reads `--root` from the arguments. Without the flag, or without a value after it, the root is `/run-data`.
 - The first write is `worker.pid` in the root, with the process ID. Then the worker reads `job.json`.
 - A worker that completes prints one line to standard output, `{"id":"<run ID>","status":"<status>"}`, and exits with code 0. The exit is explicit, so no work that was left behind keeps the process alive.
-- A worker that cannot write `worker.pid`, cannot read `job.json`, or fails in one of its last writes prints the sentence of the failure to standard error and exits with code 1. It writes no `complete.json`. The hosts tell a run that ended in this way by the missing file.
+- A worker that cannot write `worker.pid`, cannot read `job.json`, fails in a heartbeat write, or fails in one of its last writes prints the sentence of the failure to standard error and exits with code 1. It writes no `complete.json`. The hosts tell a run that ended in this way by the missing file.
 - Every other failure is recorded: the worker writes `complete.json` with the sentence in `error` and exits with code 0.
 
 ## The check of the job
@@ -66,6 +66,7 @@ The worker is the program that runs inside the sandbox of a run. `scripts/build.
 
 - `run.json` and `complete.json` are written as `JSON.stringify(value, null, 2)` and one newline, to a temporary file with mode 0600 and a name of its own, `<file>.<process ID>.<number>.tmp`, and then renamed. One semaphore lets one write run at a time, and a write with its rename cannot be interrupted.
 - The heartbeat writes `run.json` every 10 seconds with a new `last_observed_at`. It ends before the export starts, and the worker waits for a write that is in flight. Nothing but the last steps then writes a record.
+- A heartbeat write that fails ends the worker. The worker stops the harness, exports nothing, writes no `complete.json`, prints the sentence of the system and exits with code 1. A run whose store takes no more writes therefore ends within one heartbeat interval. It does not go on until its deadline with a `run.json` that is no longer true.
 - The last steps are in this order: redact the record text, shorten a record above 1 MiB, write `usage.yml` and `run.yml`, write `run.json`, run `sync -f <root>` and `sync <root>`, write `complete.json`, and run both sync commands again. `sync -f` flushes the file system of a Docker volume, and `sync <mount point>` is the commit of a Modal version 2 Volume. The completion record is visible only after the store was synchronized.
 - A sync that fails or reaches its 20 seconds is logged and nothing more. A busy disk must not cost the completion record.
 - The record that `runWorker` returns is the object that `complete.json` was written from.
@@ -74,7 +75,7 @@ The worker is the program that runs inside the sandbox of a run. `scripts/build.
 
 ## Limits and environment
 
-- `WorkerLimits` is a `Context.Reference` with the stop grace (5 minutes), the time for each sync command (20 seconds), the interval at which the workspace export looks for the marker of a stop request (200 milliseconds), and the function that ends the process after the grace period. Tests replace it.
+- `WorkerLimits` is a `Context.Reference` with the stop grace (5 minutes), the time for each sync command (20 seconds), the interval at which the workspace export looks for the marker of a stop request (200 milliseconds), the interval of the heartbeat (10 seconds), and the function that ends the process after the grace period. Tests replace it.
 - `WorkerEnvironment` is a `Context.Reference` whose default is the environment of the process. The worker reads `OPENROUTER_API_KEY` and `PATH` from it.
 
 ## The harness home

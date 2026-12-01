@@ -35,6 +35,7 @@ export interface WorkerLimitValues {
   readonly stopGrace: Duration.Duration
   readonly syncTimeout: Duration.Duration
   readonly exportYieldInterval: Duration.Duration
+  readonly heartbeatInterval: Duration.Duration
   readonly exitAfterGrace: (code: number) => void
 }
 
@@ -43,13 +44,13 @@ export const WorkerLimits = Context.Reference<WorkerLimitValues>("ultrafuzz/Work
     stopGrace: Duration.minutes(5),
     syncTimeout: Duration.seconds(20),
     exportYieldInterval: Duration.millis(200),
+    heartbeatInterval: Duration.seconds(10),
     exitAfterGrace: (code) => {
       process.exit(code)
     }
   })
 })
 
-const HEARTBEAT_MS = 10_000
 const VERSION_CHECK_LIMIT_MS = 10_000
 const STOP_OR_CUTOFF_LOOK_MS = 200
 const KILL_AFTER_UNHEEDED_TERMINATE_MS = 5_000
@@ -438,14 +439,17 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   yield* Effect.forkScoped(Effect.andThen(Deferred.await(stopSignal), requestStop))
   if (yield* stopMarkerExists) yield* requestStop
 
+  const heartbeatFailure = yield* Deferred.make<never, FileSystemFailure>()
   const heartbeat = Effect.gen(function*() {
     if (yield* stopMarkerExists) yield* requestStop
     record.last_observed_at = yield* nowIso
     yield* saveRecord
+  }).pipe(Effect.tapCause((cause) => Deferred.failCause(heartbeatFailure, cause)), Effect.uninterruptible)
+  const beating = yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(limits.heartbeatInterval), heartbeat)))
+  const endHeartbeatUnlessOneFailed = Effect.gen(function*() {
+    yield* Fiber.interrupt(beating)
+    if (yield* Deferred.isDone(heartbeatFailure)) return yield* Deferred.await(heartbeatFailure)
   })
-  const beating = yield* Effect.forkScoped(
-    Effect.forever(Effect.andThen(Effect.sleep(HEARTBEAT_MS), Effect.catchCause(heartbeat, (cause) => Console.error(sentenceOf(Cause.squash(cause))))))
-  )
 
   const invoke = Effect.fn("Worker.invoke")(function*(call: {
     readonly context: HarnessContext
@@ -718,7 +722,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   })
 
   const exportRedactAndComplete = Effect.gen(function*() {
-    yield* Fiber.interrupt(beating)
+    yield* endHeartbeatUnlessOneFailed
     record.usage = usageFromEvents(record.harness.name, events)
     const planned = reached.plan?.export ?? (yield* Clock.currentTimeMillis) + EXPORT_TIME_WITHOUT_A_PLAN_MS
     const currentExportDeadline = (): number =>
@@ -744,7 +748,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* publishCompletionRecord
   })
 
-  yield* Effect.catchCause(firstCallAndOneContinuation, recordAsFailed)
+  yield* Effect.raceFirst(Effect.catchCause(firstCallAndOneContinuation, recordAsFailed), Deferred.await(heartbeatFailure))
   yield* exportRedactAndComplete
   return record
 }, Effect.scoped)
