@@ -1,0 +1,141 @@
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
+import { dirname, join } from "node:path"
+import { DateTime, Effect, FileSystem, Schema } from "effect"
+import { c as createTar } from "tar"
+import type { Harness, RunRecord, WorkerJob } from "../../src/types"
+import { runWorker } from "../../src/worker"
+
+export const FIXTURE_KEY = "test-secret-never-publish"
+
+const EXECUTABLES = { "claude-code": "claude", opencode: "opencode", codex: "codex" } as const satisfies Record<Harness, string>
+
+export interface StagedRun {
+  readonly root: string
+  readonly job: WorkerJob
+  readonly raw: string
+  readonly bin: string
+  readonly syncCalls: string
+}
+
+export interface StagingPlan {
+  readonly harness?: Harness
+  readonly afterVersion: (place: { readonly root: string; readonly raw: string }) => string
+  readonly sources?: Readonly<Record<string, string>>
+}
+
+const recordOf = (harness: Harness): RunRecord => ({
+  schema: "ultrafuzz.run.v2",
+  id: "20261103-120000-abcd1234",
+  label: "test",
+  ultrafuzz_version: "0.2.0",
+  source: { repository: "https://example.com/source", commit: "abc" },
+  profile: { name: "v2/test", sha256: "" },
+  harness: { name: harness, model: "openrouter/vendor/model" },
+  state: "prepared",
+  status: "pending",
+  end: null,
+  exit_code: null,
+  created_at: "2026-11-03T12:00:00.000Z",
+  started_at: null,
+  finished_at: null,
+  last_observed_at: null,
+  session_id: null,
+  continuation: null,
+  inputs: [],
+  omitted: [],
+  usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unavailable" },
+  executor: { name: "docker", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, container_name: "ultrafuzz-test", volume_name: "ultrafuzz-test", runtime_id: null },
+  collection: { state: "pending", path: null, report: null },
+  publication: { state: "disabled", repository: null, branch: "ultrafuzz/test", path: "attempts/test/runs/test", pr_url: null }
+})
+
+export const stagedJob = Effect.fn("stagedJob")(function*(harness: Harness = "opencode") {
+  const fs = yield* FileSystem.FileSystem
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-worker-test-" })
+  yield* fs.chmod(root, 0o755)
+  const job: WorkerJob = {
+    deadline_at: DateTime.formatIso(DateTime.add(yield* DateTime.now, { hours: 1 })),
+    workspace: join(root, "workspace"),
+    output_dir: join(root, "outputs"),
+    profile_dir: join(root, "profile"),
+    reference_dir: join(root, "reference"),
+    prompt_path: join(root, "prompt.txt"),
+    record: recordOf(harness)
+  }
+  for (const directory of [job.workspace, job.profile_dir, job.reference_dir, job.output_dir]) yield* fs.makeDirectory(directory, { recursive: true })
+  yield* fs.writeFileString(job.prompt_path, "Inspect source and write a report.")
+  yield* fs.writeFileString(join(job.profile_dir, "prompt.mdx"), "Inspect source.")
+  return { root, job, raw: join(job.output_dir, "raw") }
+})
+
+const writeSources = (directory: string, sources: Readonly<Record<string, string>>): ReadonlyArray<string> => {
+  for (const [name, text] of Object.entries(sources)) {
+    mkdirSync(dirname(join(directory, name)), { recursive: true })
+    writeFileSync(join(directory, name), text)
+  }
+  return [...new Set(Object.keys(sources).map((name) => name.split("/")[0] ?? name))]
+}
+
+export const stagedRun = Effect.fn("stagedRun")(function*(plan: StagingPlan) {
+  const harness = plan.harness ?? "opencode"
+  const fs = yield* FileSystem.FileSystem
+  const { root, job, raw } = yield* stagedJob(harness)
+  const source = join(root, "source")
+  const bin = join(root, "bin")
+  const syncCalls = join(root, "sync-calls.txt")
+  yield* fs.makeDirectory(source)
+  yield* fs.makeDirectory(bin)
+  const top = writeSources(source, { "source.sol": "// source", ...plan.sources })
+  yield* Effect.promise(() => createTar({ gzip: true, cwd: source, file: join(root, "source.tar.gz") }, [...top]))
+  const script = `#!/usr/bin/env bash\nif [ "$1" = "--version" ]; then echo '1.19.3'; exit 0; fi\n${plan.afterVersion({ root, raw })}\n`
+  yield* fs.writeFileString(join(bin, EXECUTABLES[harness]), script)
+  yield* fs.writeFileString(join(bin, "sync"), `#!/bin/sh\necho "$*" >> '${syncCalls}'\n`)
+  for (const name of [EXECUTABLES[harness], "sync"]) chmodSync(join(bin, name), 0o755)
+  yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))
+  const staged: StagedRun = { root, job, raw, bin, syncCalls }
+  return staged
+})
+
+export interface TestLimits {
+  readonly grace?: number
+  readonly sync?: number
+  readonly exit?: (code: number) => void
+  readonly breath?: number
+}
+
+interface EnvironmentBefore {
+  readonly path: string | undefined
+  readonly key: string | undefined
+}
+
+const setWorkerEnvironment = (bin: string): EnvironmentBefore => {
+  const before = { path: process.env["PATH"], key: process.env["OPENROUTER_API_KEY"] }
+  process.env["PATH"] = `${bin}:/usr/bin:/bin`
+  process.env["OPENROUTER_API_KEY"] = FIXTURE_KEY
+  return before
+}
+
+const restoreEnvironment = (before: EnvironmentBefore): void => {
+  if (before.path === undefined) delete process.env["PATH"]
+  else process.env["PATH"] = before.path
+  if (before.key === undefined) delete process.env["OPENROUTER_API_KEY"]
+  else process.env["OPENROUTER_API_KEY"] = before.key
+}
+
+const workerEnvironment = (bin: string) =>
+  Effect.acquireRelease(Effect.sync(() => setWorkerEnvironment(bin)), (before) => Effect.sync(() => restoreEnvironment(before)))
+
+export class WorkerEnded extends Schema.TaggedError<WorkerEnded>()("WorkerEnded", { message: Schema.String, cause: Schema.Defect() }) {}
+
+export const workerOn = Effect.fn("workerOn")(function*(staged: Pick<StagedRun, "root" | "bin">, limits: TestLimits = {}) {
+  yield* workerEnvironment(staged.bin)
+  return yield* Effect.tryPromise({
+    try: () => runWorker(staged.root, limits),
+    catch: (cause) => new WorkerEnded({ message: cause instanceof Error ? cause.message : String(cause), cause })
+  })
+}, Effect.scoped)
+
+export const preparedHarness = Effect.fn("preparedHarness")(function*(staged: { readonly root: string; readonly job: WorkerJob }, key: string) {
+  const { prepareHarness } = yield* Effect.promise(() => import("../../src/harnesses"))
+  return yield* Effect.sync(() => prepareHarness(staged.root, staged.job, key))
+})
