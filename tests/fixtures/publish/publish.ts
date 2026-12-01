@@ -1,17 +1,15 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { Effect, Layer, Predicate } from "effect"
+import { Effect, Layer } from "effect"
 import { Git } from "../../../src/git"
 import { GitHubCli } from "../../../src/github"
 import { type PublicationFailed, Publisher, type ResultsMerged } from "../../../src/publish"
 import { Subprocess } from "../../../src/subprocess"
-import type { RunRecord } from "../../../src/types"
+import { isTrustedAsRecordToPublish } from "../../support/publication"
 
 const [recordFile = "", packageDirectory = ""] = process.argv.slice(2)
 
-const isTrustedAsRunRecord = (stored: unknown): stored is RunRecord => Predicate.isObject(stored)
-
 const stored: unknown = await Bun.file(recordFile).json()
-if (!isTrustedAsRunRecord(stored)) throw new TypeError(`${recordFile} does not hold a record.`)
+if (!isTrustedAsRecordToPublish(stored)) throw new TypeError(`${recordFile} does not hold what the publisher reads of a record.`)
 
 const hostTools = Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), Layer.provide(GitHubCli.layer, Subprocess.layer), BunFileSystem.layer)
 

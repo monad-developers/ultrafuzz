@@ -10,6 +10,7 @@ import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
 import { withEnvironment } from "./support/host-tools"
+import { isTrustedAsRecordToPublish } from "./support/publication"
 
 const ID = "20261103-120000-aabbccdd"
 const BRANCH = `ultrafuzz/${ID}`
@@ -17,11 +18,9 @@ const RUN_DIRECTORY = `attempts/baseline/runs/${ID}`
 
 const live = it.liveLayer(Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), Subprocess.layer, BunFileSystem.layer))
 
-const isTrustedAsRunRecord = (record: object): record is RunRecord => "publication" in record
-
 const recordOfRun = (): RunRecord => {
   const record = { id: ID, label: "baseline", publication: { state: "pending", repository: "owner/results", branch: BRANCH, path: RUN_DIRECTORY, pr_url: null } }
-  if (!isTrustedAsRunRecord(record)) throw new TypeError("The record of the test has no publication.")
+  if (!isTrustedAsRecordToPublish(record)) throw new TypeError("The record of the test lacks what the publisher reads.")
   return record
 }
 
@@ -32,11 +31,11 @@ const fixtureGit = Effect.fn("fixtureGit")(function*(args: ReadonlyArray<string>
   return result.stdout
 })
 
-const pull = (number: number, status: PullRequest["status"] = "open"): PullRequest => ({
+const pull = (number: number, status: PullRequest["status"] = "open", baseBranch = "main"): PullRequest => ({
   number,
   url: `https://github.com/owner/results/pull/${number}`,
   status,
-  baseBranch: "main"
+  baseBranch
 })
 
 interface Script {
@@ -172,6 +171,60 @@ live("a merged pull request with other files than the package fails as ResultsMe
     ])
     expect(mergedResultsDiffer({ id: ID, pr_url: pull(7).url })).toMatchObject({ _tag: "ResultsMerged", name: "ResultsMerged", pr_url: pull(7).url })
     expect(mergedResultsDiffer({ id: ID }).pr_url).toBeUndefined()
+  }))
+
+const remoteRefusesEachPushSaying = Effect.fn("remoteRefusesEachPushSaying")(function*(root: string, sentence: string) {
+  const fs = yield* FileSystem.FileSystem
+  const hook = join(root, "remote.git/hooks/pre-receive")
+  yield* fs.writeFileString(hook, `#!/bin/sh\necho '${sentence}' >&2\nexit 1\n`)
+  yield* fs.chmod(hook, 0o755)
+})
+
+live("a push that is refused in the words of a competing push is tried three times in all and then fails with what git said", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    yield* remoteRefusesEachPushSaying(results.root, "non-fast-forward")
+    const refused = yield* results.publishWith()
+    expect(refused.answer).toStartWith("PublicationFailed: Result publication push failed: ")
+    expect(refused.answer).toContain("remote: non-fast-forward")
+    expect(refused.calls).toEqual(["view", "clone", "list", "list", "list"])
+    expect(yield* results.leftInTemporary).toEqual([])
+  }))
+
+live("a push that is refused in other words is not tried again", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    yield* remoteRefusesEachPushSaying(results.root, "the disk of the remote is full")
+    const refused = yield* results.publishWith()
+    expect(refused.answer).toStartWith("PublicationFailed: Result publication push failed: ")
+    expect(refused.answer).toContain("remote: the disk of the remote is full")
+    expect(refused.calls).toEqual(["view", "clone", "list"])
+  }))
+
+live("a merged pull request is compared with the branch that it was merged into, which need not be the default branch", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const remote = join(results.root, "remote.git")
+    yield* results.publishWith()
+    yield* fixtureGit(["branch", "release", BRANCH], remote)
+    const sameFilesOnRelease = yield* results.publishWith({ pullsAtEachLookup: [[pull(7, "merged", "release")]] })
+    expect([sameFilesOnRelease.answer, sameFilesOnRelease.calls]).toEqual(["https://github.com/owner/results/pull/7", ["view", "clone", "list"]])
+  }))
+
+live("a pull request whose branch is gone from the remote is built on the head that GitHub keeps for the request", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    const remote = join(results.root, "remote.git")
+    yield* results.publishWith()
+    const headOfTheRequest = (yield* fixtureGit(["rev-parse", BRANCH], remote)).trim()
+    yield* fixtureGit(["update-ref", "refs/pull/5/head", headOfTheRequest], remote)
+    yield* fixtureGit(["update-ref", "-d", `refs/heads/${BRANCH}`], remote)
+    yield* fs.writeFileString(join(results.packageDirectory, "report.md"), "Report two\n")
+    const published = yield* results.publishWith({ pullsAtEachLookup: [[pull(5)]] })
+    expect([published.answer, published.calls]).toEqual(["https://github.com/owner/results/pull/5", ["view", "clone", "list", "list"]])
+    expect((yield* fixtureGit(["rev-parse", `${BRANCH}^`], remote)).trim()).toBe(headOfTheRequest)
+    expect(yield* results.onBranch("report.md")).toBe("Report two\n")
   }))
 
 live("a link in the results repository at the place of a file of the package is refused, and nothing is written through it", () =>
