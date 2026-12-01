@@ -1,10 +1,10 @@
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Result } from "effect"
+import { Cause, Effect, Exit, Fiber, Layer, Result } from "effect"
 import { CliOutput, Command, type HelpDoc } from "effect/cli"
 import { commandLine, commandTree, parserServices } from "../../src/command-line"
 import { launchInput } from "../../src/commands/arguments"
 import { OutputFormatInUse } from "../../src/output"
 import { FirstRetryDelayMs } from "../../src/retry"
-import { ProcessExit, Stop, type StopSignal } from "../../src/runtime"
+import { makeStop, ProcessExit, type StopSignal } from "../../src/runtime"
 import { type LaunchInput, VERSION } from "../../src/types"
 import { type ExecutorSource, platformOf, type Publisher } from "./platform-fakes"
 import * as TestTime from "./time"
@@ -35,25 +35,6 @@ const intervalOf = (args: ReadonlyArray<string>): number => {
 }
 
 const servesUntilASignal = (out: string): boolean => out.startsWith("Dashboard: ") || out.includes("\"schema\":\"ultrafuzz.viewer.v2\"")
-
-const stopRequests = () => {
-  const claimed: { request: Deferred.Deferred<StopSignal> | undefined } = { request: undefined }
-  const claim = Effect.acquireRelease(
-    Effect.sync(() => {
-      const request = Deferred.makeUnsafe<StopSignal>()
-      claimed.request = request
-      return request
-    }),
-    () =>
-      Effect.sync(() => {
-        claimed.request = undefined
-      })
-  )
-  return {
-    layer: Layer.succeed(Stop, Stop.of({ claim })),
-    deliver: (signal: StopSignal): boolean => claimed.request !== undefined && Deferred.doneUnsafe(claimed.request, Effect.succeed(signal))
-  }
-}
 
 const withPausesOfTheTest = <A, E, R>(program: Effect.Effect<A, E, R>, pauses: { readonly every: number; readonly sleep: Timing["sleep"] }) => {
   const { every, sleep } = pauses
@@ -96,7 +77,7 @@ const captureOfProcessStreams = (onStandardOutput: (out: string) => void) => {
 }
 
 export const commandLineOutcome = async (args: ReadonlyArray<string>, fakes: CommandLineFakes): Promise<Outcome> => {
-  const stop = stopRequests()
+  const stop = makeStop()
   const serving = Promise.withResolvers<"serving">()
   const streams = captureOfProcessStreams((out) => {
     if (servesUntilASignal(out)) serving.resolve("serving")
@@ -141,7 +122,7 @@ const helpDocOf = async (path: ReadonlyArray<string>): Promise<HelpDoc.HelpDoc> 
         if (event._tag === "Help") shown.push(event.helpDoc)
       })
   })
-  const services = Layer.mergeAll(platformOf({ executors: neverLoaded }), stopRequests().layer, recorder, parserServices, OutputFormatInUse.guessedFromRawArguments([]))
+  const services = Layer.mergeAll(platformOf({ executors: neverLoaded }), makeStop().layer, recorder, parserServices, OutputFormatInUse.guessedFromRawArguments([]))
   await Effect.runPromise(Effect.provide(Command.runWith(commandTree, { version: VERSION })([...path, "--help"]), services))
   const [doc] = shown
   if (doc === undefined) throw new Error(`The command tree showed no help for ${path.join(" ")}.`)

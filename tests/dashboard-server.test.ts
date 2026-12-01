@@ -1,8 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
-import { join } from "node:path"
-import { Effect, Exit, Fiber, FileSystem, Scope } from "effect"
+import { join, resolve } from "node:path"
+import { Clock, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Scope, Stream } from "effect"
 import { HostEnvironment } from "../src/engine"
+import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import { type DashboardOfTest, dashboardServing } from "./support/dashboard"
@@ -11,6 +12,9 @@ import type { Executor } from "./support/platform-fakes"
 import { registryAt, temporaryDirectory, workspaceAt } from "./support/workspace"
 
 const live = liveLayer(BunFileSystem.layer)
+const withChildren = liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
+
+const HOLDER = resolve(import.meta.dir, "fixtures/registry/holder.ts")
 
 const RUN = "20261103-130000-11223344"
 
@@ -85,6 +89,7 @@ interface DashboardOfThisFile extends Omit<DashboardOfTest, "home" | "port" | "e
   readonly executor?: Executor
   readonly config?: string
   readonly environment?: Readonly<Record<string, string>>
+  readonly clock?: Clock.Clock
 }
 
 const outcomeOf = (request: () => Promise<Response>) =>
@@ -96,7 +101,7 @@ const outcomeOf = (request: () => Promise<Response>) =>
   )
 
 const dashboard = Effect.fn("dashboard")(function*(options: DashboardOfThisFile = {}) {
-  const { config = CONFIG, environment = {}, ...served } = options
+  const { clock, config = CONFIG, environment = {}, ...served } = options
   const fs = yield* FileSystem.FileSystem
   const home = yield* temporaryDirectory
   yield* (yield* workspaceAt(home)).init
@@ -105,7 +110,10 @@ const dashboard = Effect.fn("dashboard")(function*(options: DashboardOfThisFile 
   const untilItIsStopped = yield* Scope.make()
   const stop = Scope.close(untilItIsStopped, Exit.void)
   yield* Effect.addFinalizer(() => stop)
-  const serving = Effect.provideService(Scope.provide(dashboardServing({ executor: noExecutor, ...served, home, port }), untilItIsStopped), HostEnvironment, environment)
+  const serving = Scope.provide(dashboardServing({ executor: noExecutor, ...served, home, port }), untilItIsStopped).pipe(
+    Effect.provideService(HostEnvironment, environment),
+    Effect.provideService(Clock.Clock, clock ?? (yield* Clock.Clock))
+  )
   const started = yield* processOutput(serving)
   const address = `http://127.0.0.1:${port}`
   const answerOf = (request: () => Promise<Response>) =>
@@ -157,6 +165,28 @@ const sourceRepository = Effect.gen(function*() {
   yield* git(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
   return source
 })
+
+const heldByAnotherProcess = Effect.fn("heldByAnotherProcess")(function*(file: string) {
+  const fs = yield* FileSystem.FileSystem
+  const subprocess = yield* Subprocess
+  const releaseMarker = join(yield* temporaryDirectory, "release")
+  const holder = yield* subprocess.spawn([process.execPath, HOLDER, file, releaseMarker])
+  const said = yield* holder.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead)
+  expect(said).toEqual(Option.some("held"))
+  return { release: Effect.andThen(fs.writeFileString(releaseMarker, ""), holder.closed) }
+})
+
+const PAUSES_ARE_SHORTER_BY = 25
+
+const clockWithShorterPauses = Effect.map(Clock.Clock, (real): Clock.Clock => ({
+  currentTimeMillisUnsafe: () => real.currentTimeMillisUnsafe(),
+  currentTimeMillis: real.currentTimeMillis,
+  currentTimeNanosUnsafe: () => real.currentTimeNanosUnsafe(),
+  currentTimeNanos: real.currentTimeNanos,
+  monotonicTimeNanosUnsafe: () => real.monotonicTimeNanosUnsafe(),
+  monotonicTimeNanos: real.monotonicTimeNanos,
+  sleep: (duration) => real.sleep(Duration.millis(Duration.toMillis(duration) / PAUSES_ARE_SHORTER_BY))
+}))
 
 live("a launch from the dashboard uses the configuration as it is when the launch is requested", () =>
   Effect.gen(function*() {
@@ -349,3 +379,27 @@ live("a client that leaves during the status check of a run does not stop the co
     const record = yield* runs.read(RUN)
     expect([record.state, record.collection.state, calls]).toEqual(["finished", "failed", ["download"]])
   }))
+
+withChildren("a run whose operation lock another process holds is listed as it is stored, with no mark and no line, and is checked after the release", () =>
+  Effect.gen(function*() {
+    const calls: Array<string> = []
+    const executor: Executor = {
+      ...noExecutor,
+      observe: async () => {
+        calls.push("observe")
+        return { code: null, complete: null }
+      }
+    }
+    const { home, get } = yield* dashboard({ executor, listPatienceMs: 600_000, clock: yield* clockWithShorterPauses })
+    yield* (yield* registryAt(home)).write(running(RUN))
+    const holder = yield* heldByAnotherProcess(join(home, "runs", RUN, "operation"))
+    const whileHeld = yield* processOutput(get("/api/runs"))
+    expect(whileHeld.value.status).toBe(200)
+    expect(whileHeld.value.body).not.toContain("refresh_error")
+    expect(whileHeld.value.body).toContain(`"last_observed_at":null`)
+    expect([whileHeld.err, calls]).toEqual(["", []])
+    expect(yield* holder.release).toEqual({ _tag: "Exited", code: 0 })
+    const afterRelease = yield* get("/api/runs")
+    expect(afterRelease.body).not.toContain(`"last_observed_at":null`)
+    expect(calls).toEqual(["observe"])
+  }), 30_000)

@@ -22,7 +22,7 @@ export interface EntryPolicy {
 
 const REPEAT_ENDS_PROCESS_AFTER_MILLIS = 2000
 
-const makeStop = () => {
+export const makeStop = () => {
   const slot: { claimed: Deferred.Deferred<StopSignal> | undefined } = { claimed: undefined }
   const claim = Effect.acquireRelease(
     Effect.tap(Deferred.make<StopSignal>(), (deferred) =>
