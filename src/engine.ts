@@ -444,25 +444,23 @@ export class Engine extends Context.Service<Engine, {
               : { ...draft, state: "launching", started_at: handedOverAt })
           if (launching.state === "finished") return launching
           handOver.reachedExecutor = true
-          return yield* Effect.uninterruptibleMask((restore) =>
-            Effect.gen(function*() {
-              const runtimeId = yield* restore(platform.launch({ record: launching, stagingDirectory, apiKey }))
-              const acceptedAt = yield* nowIso
-              const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
-                ...current,
-                state: "running",
-                status: "pending",
-                end: current.end === "cancelled" ? "cancelled" : null,
-                exit_code: null,
-                started_at: acceptedAt,
-                finished_at: null,
-                collection: { state: "pending", path: null, report: null },
-                executor: { ...current.executor, runtime_id: runtimeId }
-              }))
-              if (running.end === "cancelled") yield* platform.cancel(running)
-              return running
-            })
-          )
+          return yield* Effect.uninterruptible(Effect.gen(function*() {
+            const runtimeId = yield* platform.launch({ record: launching, stagingDirectory, apiKey })
+            const acceptedAt = yield* nowIso
+            const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
+              ...current,
+              state: "running",
+              status: "pending",
+              end: current.end === "cancelled" ? "cancelled" : null,
+              exit_code: null,
+              started_at: acceptedAt,
+              finished_at: null,
+              collection: { state: "pending", path: null, report: null },
+              executor: { ...current.executor, runtime_id: runtimeId }
+            }))
+            if (running.end === "cancelled") yield* platform.cancel(running)
+            return running
+          }))
         }).pipe(failInSystemWords)
 
         const recordFailedLaunch = Effect.fn("Engine.recordFailedLaunch")(function*(failure: unknown) {

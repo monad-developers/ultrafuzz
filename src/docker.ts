@@ -581,28 +581,33 @@ export const dockerExecutor = Effect.gen(function*() {
 
   const launch = Effect.fn("Docker.launch")(function*(submission: Submission) {
     const { apiKey, record } = submission
-    const docker = yield* unconfirmed(Effect.fromResult(handlesOf(record)))
     const stagingDirectory = resolve(submission.stagingDirectory)
-    const image = yield* beforeAnythingIsCreated(failInSystemWords(Effect.gen(function*() {
-      yield* requireHostCapacity(docker)
-      const usable = yield* usableImage(docker.image)
-      yield* onDisk(stageRuntime({ stagingDirectory, packageRoot }))
-      yield* admitInputsReadableByTheHarnessUser(stagingDirectory, stagingDirectory)
-      return usable
-    })))
-    const privateStartDirectory = yield* unconfirmed(failInSystemWords(privateDirectory("ultrafuzz-start-")))
 
-    const nothingLeftOrUnconfirmed = <E>(failure: E) =>
+    const nothingLeftOrUnconfirmed = (docker: DockerRecord) => <E>(failure: E) =>
       Effect.uninterruptible(Effect.flatMap(
         removeWhatNeverRan({ docker, run: record.id }),
         (left): Effect.Effect<never, LaunchNotStarted | LaunchUnconfirmed> =>
           left === "nothing-left" ? Effect.fail(new LaunchNotStarted({ cause: failure })) : Effect.fail(new LaunchUnconfirmed({ cause: failure }))
       ))
 
-    yield* Effect.catch(
-      stdoutOrFail({ args: ["volume", "create", "--label", `${RUN_ID_LABEL}=${record.id}`, "--label", `${RECORD_SCHEMA_LABEL}=${RECORD_SCHEMA}`, docker.volume_name] }),
-      nothingLeftOrUnconfirmed
-    )
+    const untilTheCallThatCreatesTheContainer = Effect.gen(function*() {
+      const docker = yield* unconfirmed(Effect.fromResult(handlesOf(record)))
+      const image = yield* beforeAnythingIsCreated(failInSystemWords(Effect.gen(function*() {
+        yield* requireHostCapacity(docker)
+        const usable = yield* usableImage(docker.image)
+        yield* onDisk(stageRuntime({ stagingDirectory, packageRoot }))
+        yield* admitInputsReadableByTheHarnessUser(stagingDirectory, stagingDirectory)
+        return usable
+      })))
+      const privateStartDirectory = yield* unconfirmed(failInSystemWords(privateDirectory("ultrafuzz-start-")))
+      yield* Effect.catch(
+        stdoutOrFail({ args: ["volume", "create", "--label", `${RUN_ID_LABEL}=${record.id}`, "--label", `${RECORD_SCHEMA_LABEL}=${RECORD_SCHEMA}`, docker.volume_name] }),
+        nothingLeftOrUnconfirmed(docker)
+      )
+      return { docker, image, privateStartDirectory }
+    })
+
+    const { docker, image, privateStartDirectory } = yield* Effect.interruptible(untilTheCallThatCreatesTheContainer)
     const fromTheCallThatCreatesTheContainer = Effect.gen(function*() {
       const answer = yield* stdoutOrFail({
         args: createArguments({ id: record.id, docker, image }),
@@ -611,7 +616,7 @@ export const dockerExecutor = Effect.gen(function*() {
       yield* fillStoreThenStart({ docker, stagingDirectory, privateStartDirectory })
       return runtimeIdOf({ answer, containerName: docker.container_name })
     })
-    return yield* Effect.uninterruptible(Effect.catch(fromTheCallThatCreatesTheContainer, nothingLeftOrUnconfirmed))
+    return yield* Effect.uninterruptible(Effect.catch(fromTheCallThatCreatesTheContainer, nothingLeftOrUnconfirmed(docker)))
   }, Effect.scoped)
 
   const completionRecord = Effect.fn("Docker.completionRecord")(function*(place: {

@@ -1568,6 +1568,61 @@ describe("interruption", () => {
     expect(modal.lookups).toEqual([]);
     expect(modal.deleted).toEqual([]);
   });
+
+  /** Start a launch as the engine does: the caller allows no interruption and records the sandbox ID that it gets. */
+  async function launchingForTheEngine(executor: ReturnType<typeof world>["executor"], staging: string) {
+    const contract = await executor.contract();
+    const handedBack: Array<string> = [];
+    const launch = contract.launch({ record: record(), stagingDirectory: staging, apiKey: key });
+    const thenRecorded = Effect.uninterruptible(Effect.tap(launch, sandboxId => Effect.sync(() => handedBack.push(sandboxId))));
+    return { fiber: Effect.runFork(Effect.provide(thenRecorded, ProcessConsole)), handedBack };
+  }
+
+  test("a caller that allows no interruption, as the engine, gets the sandbox ID of a worker request that was asked to stop", async () => {
+    const { modal, executor } = world();
+    const create = modal.sandboxes.create;
+    let requested!: () => void, answer!: () => void;
+    const workerRequested = new Promise<void>(done => { requested = done; }), answered = new Promise<void>(done => { answer = done; });
+    modal.sandboxes.create = async (app, image, params) => { if (params.name) { requested(); await answered; } return create(app, image, params); };
+    let handedBack: Array<string> = [];
+    await notices(async () => {
+      const launch = await launchingForTheEngine(executor, staged());
+      handedBack = launch.handedBack;
+      await workerRequested;
+      const interruption = Effect.runPromise(Fiber.interrupt(launch.fiber));
+      await Bun.sleep(50);
+      expect(handedBack).toEqual([]);
+      answer();
+      await interruption;
+    });
+    expect(modal.workers()).toHaveLength(1);
+    expect(handedBack).toEqual([modal.workers()[0]!.sandboxId]);
+  });
+
+  test("an interruption while the helper fills the store ends the launch also for a caller that allows no interruption", async () => {
+    const { modal, executor } = world(), staging = staged();
+    const create = modal.sandboxes.create;
+    let started!: () => void;
+    const unpacking = new Promise<void>(done => { started = done; });
+    modal.sandboxes.create = async (app, image, params) => {
+      const helper = await create(app, image, params);
+      modal.boxes.at(-1)!.exec = async command => { modal.boxes.at(-1)!.execs.push(command); started(); return { wait: () => new Promise<number>(() => {}), stderr: { readText: async () => "" } }; };
+      return helper;
+    };
+    let handedBack: Array<string> = [];
+    await notices(async () => {
+      const launch = await launchingForTheEngine(executor, staging);
+      handedBack = launch.handedBack;
+      await unpacking;
+      await Effect.runPromise(Fiber.interrupt(launch.fiber));
+    });
+    expect(handedBack).toEqual([]);
+    expect(modal.helpers()[0]!.terminated).toEqual([{ wait: true }]);
+    expect(existsSync(`${staging}.tar`)).toBe(false);
+    expect(modal.workers()).toEqual([]);
+    expect(modal.secretEntries).toEqual([]);
+    expect(modal.deleted).toEqual([]);
+  });
 });
 
 describe("recover", () => {

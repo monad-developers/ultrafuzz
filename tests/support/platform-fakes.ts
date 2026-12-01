@@ -43,10 +43,10 @@ const asked = <A>(call: () => Promise<A>): Effect.Effect<A, ExecutorFailure> =>
 export const contractOf = (executor: Executor): ExecutorContract => ({
   prepare: (record) => asked(async () => executor.prepare?.(record)),
   launch: ({ record, stagingDirectory, apiKey }) =>
-    Effect.tryPromise({
+    Effect.interruptible(Effect.tryPromise({
       try: () => executor.launch(record, stagingDirectory, apiKey),
       catch: (cause) => cause instanceof LaunchNotStarted ? cause : new LaunchUnconfirmed({ cause })
-    }),
+    })),
   observe: (record) => Effect.map(asked(() => executor.observe(record)), caseOf),
   downloadOutputs: ({ record, destination }) => asked(() => executor.download(record, destination)),
   cancel: (record) => Effect.map(asked(() => executor.cancel(record)), (known) => known ? "stop-requested" : "runtime-unknown"),

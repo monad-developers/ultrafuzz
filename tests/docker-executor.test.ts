@@ -193,6 +193,33 @@ live("an interruption before the container is created ends the launch at once, a
     expect(docker.verbs).toEqual(["info", "image inspect", "volume create"])
   }))
 
+live("a caller that allows no interruption, as the engine, gets the container ID of a launch that was asked to stop while the store was filled", () =>
+  Effect.gen(function*() {
+    const upload = yield* latch
+    const docker = dockerThatAnswers({ cp: upload.holds(exited()) })
+    const handedBack: Array<string> = []
+    const launchThenRecord = Effect.uninterruptible(Effect.tap(launchOn(docker), (runtimeId) => Effect.sync(() => handedBack.push(runtimeId))))
+    const interrupted = yield* interruptedWhile(launchThenRecord, upload)
+    expect(interrupted.stillWorks).toBe(true)
+    expect(docker.verbs.slice(-4)).toEqual(["create", "cp", "cp", "start"])
+    expect(handedBack).toEqual([CONTAINER_ID])
+    expect(Exit.hasInterrupts(interrupted.exit)).toBe(true)
+  }))
+
+live("an interruption before the container is created ends the launch at once also for a caller that allows no interruption", () =>
+  Effect.gen(function*() {
+    const volume = yield* latch
+    const docker = dockerThatAnswers({ "volume create": volume.holds(exited()) })
+    const handedBack: Array<string> = []
+    const launchThenRecord = Effect.uninterruptible(Effect.tap(launchOn(docker), (runtimeId) => Effect.sync(() => handedBack.push(runtimeId))))
+    const fiber = yield* Effect.forkChild(launchThenRecord)
+    yield* volume.reached
+    const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)))
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(docker.verbs).toEqual(["info", "image inspect", "volume create"])
+    expect(handedBack).toEqual([])
+  }))
+
 live("a launch that fails after a request to interrupt is still settled: the container that never started and its volume are removed", () =>
   Effect.gen(function*() {
     const upload = yield* latch

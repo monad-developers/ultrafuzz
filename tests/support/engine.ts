@@ -67,10 +67,10 @@ const asked = <A>(call: () => Promise<A> | A): Effect.Effect<A, ExecutorFailure>
 export const executorOf = (fake: FakeExecutor): Executor => ({
   prepare: (record) => asked(() => fake.prepare(record)),
   launch: (submission) =>
-    Effect.tryPromise({
+    Effect.interruptible(Effect.tryPromise({
       try: async () => fake.launch(submission),
       catch: (cause) => cause instanceof LaunchNotStarted ? cause : new LaunchUnconfirmed({ cause })
-    }),
+    })),
   observe: (record) => asked(() => fake.observe(record)),
   downloadOutputs: (request) => asked(() => fake.downloadOutputs(request)),
   cancel: (record) => asked(() => fake.cancel(record)),

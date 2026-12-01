@@ -4,7 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
 import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, RecoveryRefused, statusFailureSentence, WaitGaveUp, type WatchEvent } from "../src/engine"
-import { type CancelAnswer, ExecutorFailure, ExecutorRegistry, type Observation, storedRunRecord, type Submission } from "../src/executor"
+import { type CancelAnswer, type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, type Observation, storedRunRecord, type Submission } from "../src/executor"
 import { Publisher } from "../src/publish"
 import { ForcedCollectionFailed, RunReconciler } from "../src/reconciler"
 import { RunBusy, RunRegistry } from "../src/store"
@@ -164,6 +164,90 @@ live("an interruption while the executor is asked to launch leaves the run for s
       forwarded.release()
       yield* Fiber.join(interruption)
     }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+  }))
+
+const executorThatLaunches = (launch: Executor["launch"]): Executor => ({ ...executorOf(fake({})), launch })
+
+live("an interruption while the executor is past the point where the platform has the run waits for the runtime ID, and the record is running with it", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const platform = { asked: false, started: false }
+    const executor = executorThatLaunches(() =>
+      Effect.uninterruptible(Effect.gen(function*() {
+        platform.asked = true
+        yield* Effect.sleep(300)
+        platform.started = true
+        return "container-started"
+      })))
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const launch = yield* Effect.forkChild(engine.launch({ repository: "example", label: "accepted" }))
+      yield* untilTrue(() => platform.asked)
+      const exit = yield* Fiber.interrupt(launch).pipe(Effect.andThen(Fiber.await(launch)))
+      expect(Exit.hasInterrupts(exit)).toBe(true)
+      expect(platform.started).toBe(true)
+      const [stored] = yield* engine.list
+      expect(stored).toMatchObject({ label: "accepted", state: "running", end: null, executor: { runtime_id: "container-started" } })
+      expect(stored?.error).toBeUndefined()
+    }).pipe(
+      Effect.provide(engineWith({ home, executors: ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executor)) })),
+      Effect.provideService(HostEnvironment, environment)
+    )
+  }))
+
+live("an interruption while the executor is in the part that it marks as interruptible ends the launch, and the record stays launching", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const platform = { asked: false, started: false }
+    const answerThatNeverComes = yield* Deferred.make<void>()
+    const executor = executorThatLaunches(() =>
+      Effect.gen(function*() {
+        platform.asked = true
+        yield* Effect.interruptible(Deferred.await(answerThatNeverComes))
+        platform.started = true
+        return "container-started"
+      }))
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const launch = yield* Effect.forkChild(engine.launch({ repository: "example", label: "cut" }))
+      yield* untilTrue(() => platform.asked)
+      const exit = yield* Fiber.interrupt(launch).pipe(Effect.andThen(Fiber.await(launch)))
+      expect(Exit.hasInterrupts(exit)).toBe(true)
+      expect(platform.started).toBe(false)
+      const [stored] = yield* engine.list
+      expect(stored).toMatchObject({ label: "cut", state: "launching", end: null, executor: { runtime_id: null } })
+      expect(stored?.error).toBeUndefined()
+    }).pipe(
+      Effect.provide(engineWith({ home, executors: ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executor)) })),
+      Effect.provideService(HostEnvironment, environment)
+    )
+  }))
+
+live("a launch that the executor settles as not started after an interruption was requested leaves the record launching, without the error", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const platform = { asked: false, settled: false }
+    const executor = executorThatLaunches(() =>
+      Effect.uninterruptible(Effect.gen(function*() {
+        platform.asked = true
+        yield* Effect.sleep(300)
+        platform.settled = true
+        return yield* new LaunchNotStarted({ cause: new Error("docker start failed (exit 125)") })
+      })))
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const launch = yield* Effect.forkChild(engine.launch({ repository: "example", label: "settled" }))
+      yield* untilTrue(() => platform.asked)
+      const exit = yield* Fiber.interrupt(launch).pipe(Effect.andThen(Fiber.await(launch)))
+      expect(Exit.hasInterrupts(exit)).toBe(true)
+      expect(platform.settled).toBe(true)
+      const [stored] = yield* engine.list
+      expect(stored).toMatchObject({ label: "settled", state: "launching", end: null, executor: { runtime_id: null } })
+      expect(stored?.error).toBeUndefined()
+    }).pipe(
+      Effect.provide(engineWith({ home, executors: ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executor)) })),
+      Effect.provideService(HostEnvironment, environment)
+    )
   }))
 
 live("an engine reads the configuration when it is built, and the API key from the environment at each launch", () =>

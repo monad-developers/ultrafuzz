@@ -63,7 +63,7 @@ The order is: client and credentials, app, image, staged runtime, check of the s
 - "A sandbox with the name of the run can exist" means every answer to the lookup by name except `NotFoundError`: a sandbox was found, or the lookup failed. The Volume is also counted as kept when its removal fails.
 - After an unanswered worker request Modal can have accepted the sandbox, and a lookup by name can be too early to show it. So the Volume is kept without a lookup.
 - `LaunchNotStarted` lets the engine end the run at once. `LaunchUnconfirmed` keeps the run open.
-- The steps from the secret to the worker sandbox cannot be interrupted. An interruption that arrives there waits for the answer of Modal. The launch then ends as interrupted and returns no sandbox ID; the next status finds the sandbox by the name of the run. An interruption before that point stops the helper and keeps the Volume.
+- The steps from the secret to the worker sandbox cannot be interrupted. An interruption that arrives there waits for the answer of Modal. The sandbox ID then reaches the engine, which writes it to the record before the interruption takes effect. The executor marks the steps before the secret as interruptible, also for the engine, which allows no interruption while it asks: an interruption there stops the helper and keeps the Volume. The removal of the Volume after a refused worker request can be interrupted too.
 - The key of the model goes to Modal as a secret of the sandbox request only.
 - The limits of the worker sandbox equal its reservations, so the audit cannot use, and be billed for, more than the configured size.
 

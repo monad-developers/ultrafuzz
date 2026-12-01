@@ -858,7 +858,10 @@ export const makeModalExecutor = Effect.gen(function*() {
       yield* refuseUnsafeInputsAndSetModes(staging, staging)
       return { client, app, image }
     })
-    const { app, client, image } = yield* Effect.mapError(beforeAnythingIsCreated, (failure) => new LaunchNotStarted({ cause: thrownValueOrOwnFailure(failure) }))
+    const { app, client, image } = yield* Effect.mapError(
+      Effect.interruptible(beforeAnythingIsCreated),
+      (failure) => new LaunchNotStarted({ cause: thrownValueOrOwnFailure(failure) })
+    )
 
     const fillStore = Effect.gen(function*() {
       const store = yield* asked(() => client.volumes.fromName(config.volume_name, { ...environmentOf(config), createIfMissing: true, version: 2 }))
@@ -872,7 +875,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     }).pipe(Effect.scoped)
 
     const submitted: Effect.Effect<string, FailedSubmission<ModalFailure>> = Effect.gen(function*() {
-      const store = yield* Effect.mapError(fillStore, stoppedBeforeWorkerRequest)
+      const store = yield* Effect.mapError(Effect.interruptible(fillStore), stoppedBeforeWorkerRequest)
       return yield* Effect.uninterruptible(Effect.gen(function*() {
         const secret = yield* Effect.mapError(asked(() => client.secrets.fromObject({ OPENROUTER_API_KEY: submission.apiKey })), stoppedBeforeWorkerRequest)
         const worker = yield* Effect.mapError(
@@ -903,7 +906,10 @@ export const makeModalExecutor = Effect.gen(function*() {
         case "keep":
           return Effect.fail(failedLaunchOf("kept", cause))
         case "remove-unless-sandbox-may-exist":
-          return Effect.flatMap(removeStoreUnlessSandboxMayExist({ client, config, id: record.id }), (left) => Effect.fail(failedLaunchOf(left, cause)))
+          return Effect.flatMap(
+            Effect.interruptible(removeStoreUnlessSandboxMayExist({ client, config, id: record.id })),
+            (left) => Effect.fail(failedLaunchOf(left, cause))
+          )
         default:
           return store satisfies never
       }
