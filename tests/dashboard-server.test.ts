@@ -265,6 +265,62 @@ live("a registry that cannot be listed is an error of each list request and one 
     expect(yield* get("/api/runs")).toEqual({ status: 200, body: `{"runs":[]}` })
   }))
 
+live("a refresh pass that ends with a defect is an error of the list request and one line of each timed refresh, and the dashboard serves on", () =>
+  Effect.gen(function*() {
+    const { get } = yield* dashboard({
+      refreshPeriodMs: 40,
+      engineOf: (engine) => ({ ...engine, list: Effect.die(new Error("a defect in the pass")) })
+    })
+    const refused = yield* processOutput(Effect.gen(function*() {
+      const answer = yield* get("/api/runs")
+      yield* Effect.sleep("200 millis")
+      return answer
+    }))
+    expect(refused.value).toEqual({ status: 400, body: `{"error":"a defect in the pass"}` })
+    expect(new Set(refused.err.split("\n"))).toEqual(new Set(["Ultrafuzz dashboard could not refresh the run registry.", ""]))
+    expect((yield* get("/api/bootstrap")).status).toBe(200)
+  }))
+
+const withACollectionThatThrowsAtItsFirstRead = (record: RunRecord): RunRecord => {
+  const reads = { count: 0 }
+  return {
+    ...record,
+    get collection(): RunRecord["collection"] {
+      if (reads.count++ === 0) throw new Error("a defect in the step of one run")
+      return record.collection
+    }
+  }
+}
+
+live("a defect in the step of one run before its status check marks that run alone, and the other run of the pass is still checked", () =>
+  Effect.gen(function*() {
+    const other = "20261103-140000-55667788"
+    const observed: Array<string> = []
+    const executor: Executor = {
+      ...noExecutor,
+      observe: async (record) => {
+        observed.push(record.id)
+        return { code: null, runtime_id: "container-1", complete: null }
+      }
+    }
+    const { home, get } = yield* dashboard({
+      executor,
+      engineOf: (engine) => ({
+        ...engine,
+        list: Effect.map(engine.list, (records) => records.map((record) => record.id === RUN ? withACollectionThatThrowsAtItsFirstRead(record) : record))
+      })
+    })
+    const registry = yield* registryAt(home)
+    yield* registry.write(endedAndNotCollected(RUN))
+    yield* registry.write(running(other))
+    const listed = yield* processOutput(get("/api/runs"))
+    expect(listed.value.status).toBe(200)
+    expect(listed.value.body).toContain(`"refresh_error":"Run ${RUN}: the status check failed (a defect in the step of one run)."`)
+    expect(listed.value.body.split(`"refresh_error"`).length).toBe(2)
+    expect(observed).toEqual([other])
+    expect(listed.err).toBe(`Run ${RUN}: the status check failed (a defect in the step of one run). The dashboard shows the stored record and tries again at each refresh.\n`)
+  }))
+
 live("a request to the API is not cut by the idle time limit of the server, so a list that waits for its patience still answers", () =>
   Effect.gen(function*() {
     const store = Promise.withResolvers<void>()

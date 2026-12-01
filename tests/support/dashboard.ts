@@ -7,16 +7,19 @@ import { ProfileCatalog } from "../../src/profiles"
 import { RunBusy, RunRegistry } from "../../src/store"
 import { type Executor, hasSystemCode, platformOf } from "./platform-fakes"
 
-const engineWhoseLockIsBusyWhenTheFakeSaysSo = Layer.effect(
-  Engine,
-  Effect.map(Engine, (engine) =>
-    Engine.of({
-      ...engine,
-      status: (id) =>
-        Effect.catchTag(engine.status(id), "ExecutorFailure", (failure) =>
-          Effect.fail(hasSystemCode(failure.cause, "ELOCKED") ? new RunBusy({ id, lock: "operation" }) : failure))
-    }))
-).pipe(Layer.provide(Engine.layer))
+type EngineOfTest = (engine: Engine["Service"]) => Engine["Service"]
+
+const engineWhoseLockIsBusyWhenTheFakeSaysSo = (changed: EngineOfTest) =>
+  Layer.effect(
+    Engine,
+    Effect.map(Engine, (engine) =>
+      changed(Engine.of({
+        ...engine,
+        status: (id) =>
+          Effect.catchTag(engine.status(id), "ExecutorFailure", (failure) =>
+            Effect.fail(hasSystemCode(failure.cause, "ELOCKED") ? new RunBusy({ id, lock: "operation" }) : failure))
+      })))
+  ).pipe(Layer.provide(Engine.layer))
 
 export interface DashboardOfTest {
   readonly home: string
@@ -25,6 +28,7 @@ export interface DashboardOfTest {
   readonly listPatienceMs?: number | undefined
   readonly refreshPeriodMs?: number | undefined
   readonly staticRequestIdleTimeoutSeconds?: number | undefined
+  readonly engineOf?: EngineOfTest | undefined
 }
 
 const pausesOf = (options: DashboardOfTest) =>
@@ -39,7 +43,8 @@ const pausesOf = (options: DashboardOfTest) =>
 export const dashboardServing = Effect.fn("dashboardServing")(function*(options: DashboardOfTest) {
   const workspace = Layer.provideMerge(Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer), WorkspaceHome.at(options.home))
   const platform = platformOf({ executors: async () => options.executor })
-  const services = Layer.provideMerge(engineWhoseLockIsBusyWhenTheFakeSaysSo, Layer.provideMerge(workspace, Layer.merge(platform, pausesOf(options))))
+  const engine = engineWhoseLockIsBusyWhenTheFakeSaysSo(options.engineOf ?? ((unchanged) => unchanged))
+  const services = Layer.provideMerge(engine, Layer.provideMerge(workspace, Layer.merge(platform, pausesOf(options))))
   yield* Effect.provideContext(serve(options.port), yield* Layer.build(services))
 })
 

@@ -16,7 +16,9 @@ A launch builds a fresh engine, because an engine reads the configuration when i
 
 One pass refreshes every run that is not settled, four runs at a time. A request for the list starts a pass or joins the pass in work. If the pass does not end in the list patience, the answer is the stored records, and the pass goes on. A timer asks for a pass every five seconds, with or without a page.
 
-A run that could not be checked keeps its stored record in the list, with the sentence of the failure in `refresh_error`. That field is in the answer only, never in the record. A busy lock of the run is not a failure: another command works on the run.
+A run that could not be checked keeps its stored record in the list, with the sentence of the failure in `refresh_error`. That field is in the answer only, never in the record. A busy lock of the run is not a failure: another command works on the run. A defect in the step of one run is a failure of that run, so the other runs of the pass are still checked.
+
+A pass that fails as a whole, with a failure or with a defect, is the error of each list request that waits for it. A pass that the timer started writes one line to stderr instead: `Ultrafuzz dashboard could not refresh the run registry.`
 
 A failed collection or publication is not tried again in each pass. The pauses before the next attempts double from the first retry delay, and after five failures in a row the list leaves the run alone. The counts live in the server. A record that another command changed starts a new count.
 

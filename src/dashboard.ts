@@ -154,7 +154,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
     const held = retryPlanByRun.get(record.id)
     if (held !== undefined && changedByAnotherCommand(held, record)) retryPlanByRun.delete(record.id)
     else if (held !== undefined && waitsForItsNextAttempt(held, yield* Clock.currentTimeMillis)) return record
-    const next = yield* defectAsFailure(engine.status(record.id))
+    const next = yield* engine.status(record.id)
     if (next.state !== "finished" || settled(next)) retryPlanByRun.delete(record.id)
     else {
       retryPlanByRun.set(
@@ -166,7 +166,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
   })
 
   const refreshedOrStoredWithItsFailure = Effect.fn("Dashboard.refreshedOrStoredWithItsFailure")(function*(stale: RunRecord) {
-    const checked = yield* Effect.result(refreshedUnlessItsPlanWaits(stale))
+    const checked = yield* Effect.result(defectAsFailure(refreshedUnlessItsPlanWaits(stale)))
     if (Result.isSuccess(checked)) {
       statusCheckFailureByRun.delete(stale.id)
       return checked.success satisfies ListedRun
@@ -263,7 +263,8 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
     (listener) => Effect.timeoutOption(Effect.ignore(Effect.tryPromise(() => listener.stop(true))), SERVER_STOP_LIMIT)
   )
 
-  const refreshWithoutAPage = Effect.catch(refresh.startedOrJoined, () => Console.error("Ultrafuzz dashboard could not refresh the run registry."))
+  const passFailed = Console.error("Ultrafuzz dashboard could not refresh the run registry.")
+  const refreshWithoutAPage = refresh.startedOrJoined.pipe(Effect.catch(() => passFailed), Effect.catchDefect(() => passFailed))
   yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(refreshPeriodMs), FiberSet.run(workInProgress, refreshWithoutAPage))))
   yield* Console.error(`Ultrafuzz dashboard: http://${LOOPBACK_ADDRESS}:${server.port}`)
   return { url: `http://${LOOPBACK_ADDRESS}:${port}` }
