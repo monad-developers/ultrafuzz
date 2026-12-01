@@ -231,6 +231,19 @@ live("a launch that fails after a request to interrupt is still settled: the con
     expect(docker.verbs.slice(-4)).toEqual(["start", "container inspect", "rm", "volume rm"])
   }))
 
+live("a volume that docker refused to create is still settled after a request to interrupt: docker is asked for the container, and the volume is removed", () =>
+  Effect.gen(function*() {
+    const inspection = yield* latch
+    const docker = dockerThatAnswers({
+      "volume create": () => Effect.succeed(exited({ code: 1, stderr: "Error response from daemon: no space left on device" })),
+      "container inspect": inspection.holds(exited({ code: 1, stderr: "Error: No such object: x" }))
+    })
+    const interrupted = yield* interruptedWhile(launchOn(docker), inspection)
+    expect(interrupted.stillWorks).toBe(true)
+    expect(docker.verbs).toEqual(["info", "image inspect", "volume create", "container inspect", "volume rm"])
+    expect(Exit.hasInterrupts(interrupted.exit)).toBe(true)
+  }))
+
 live("when Docker cannot be asked what a failed launch left, the launch error is kept and the launch is unconfirmed", () =>
   Effect.gen(function*() {
     const docker = dockerThatAnswers({

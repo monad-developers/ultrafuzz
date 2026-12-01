@@ -34,7 +34,6 @@ async function notices(action: () => Promise<unknown>): Promise<string> {
   return printed;
 }
 const scratch = (): string => { const path = mkdtempSync(join(tmpdir(), "ultrafuzz-docker-test-")); temporary.push(path); return path; };
-/** The two functions that the tests call with positional arguments, over the functions of the source that take one object. */
 const createArguments = (id: string, docker: Parameters<typeof argumentsOfCreate>[0]["docker"], image: string) => argumentsOfCreate({ id, docker, image });
 const unpack = (archive: string, destination: string, top: string, _partsAboveTheDestination: 1) => Effect.runPromise(Effect.provide(unpackDockerCopy({ archive, destination, copied: { _tag: "Directory", name: top } }), BunFileSystem.layer));
 
@@ -806,7 +805,6 @@ describe("recover", () => {
 });
 
 describe("the real command runner", () => {
-  /** The real runner finds `docker` on the search path of this process, so the directory of the script goes first on it. */
   function onSearchPath(directory: string, runner = runnerOfThisHost()): DockerRunner {
     return (args, options) => { process.env.PATH = `${directory}:${saved.path}`; return runner(args, options); };
   }
