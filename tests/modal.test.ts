@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { Duration, Effect, Fiber, Layer } from "effect";
+import { Cause, Duration, Effect, Exit, Fiber, Layer } from "effect";
 import { dockerInstructions, modalExecutorOfTests, type ModalWorld, type ObservationAsBefore } from "./support/modal";
 import * as TestTime from "./support/time";
 import { ProcessConsole } from "../src/console";
@@ -1475,6 +1475,32 @@ describe("interruption", () => {
     expect(modal.workers()).toEqual([]);
     expect(modal.secretEntries).toEqual([]);
     expect(modal.deleted).toEqual([]);
+  });
+
+  test("a worker request that Modal refuses after an interruption was requested ends the launch as interrupted: nothing is looked up, and the Volume stays", async () => {
+    const { modal, executor } = world();
+    const create = modal.sandboxes.create;
+    let requested!: () => void, answer!: () => void;
+    const workerRequested = new Promise<void>(done => { requested = done; }), answered = new Promise<void>(done => { answer = done; });
+    modal.sandboxes.create = async (app, image, params) => { if (params.name) { requested(); await answered; throw new Error("Insufficient capacity to create sandbox."); } return create(app, image, params); };
+    let handedBack: Array<string> = [], cause: Cause.Cause<unknown> = Cause.empty;
+    await notices(async () => {
+      const launch = await launchingForTheEngine(executor, staged());
+      handedBack = launch.handedBack;
+      await workerRequested;
+      const interruption = Effect.runPromise(Fiber.interrupt(launch.fiber));
+      await Bun.sleep(50);
+      answer();
+      await interruption;
+      const exit = await Effect.runPromise(Fiber.await(launch.fiber));
+      if (Exit.isFailure(exit)) cause = exit.cause;
+    });
+    expect([Cause.hasInterrupts(cause), Cause.hasFails(cause), Cause.hasDies(cause)]).toEqual([true, false, false]);
+    expect(handedBack).toEqual([]);
+    expect(modal.lookups).toEqual([]);
+    expect(modal.deleted).toEqual([]);
+    expect(listing(modal.stores.get(id)!)).toContain("job.json");
+    expect(modal.workers()).toEqual([]);
   });
 });
 
