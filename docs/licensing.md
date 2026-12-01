@@ -8,7 +8,7 @@ the SPDX identifier for the whole repository is `MIT`.
 The notice reads `Copyright (c) 2026 Monad Foundation`.
 
 The MIT text and copyright notice match the
-[Monad Foundation license in monad-ts](https://github.com/monad-crypto/monad-ts/blob/main/LICENSE).
+[Monad Foundation license in monad-ts](https://github.com/monad-xyz/monad-ts/blob/main/LICENSE).
 
 ## SPDX and metadata consistency
 
