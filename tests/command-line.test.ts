@@ -152,6 +152,16 @@ test("an argument error is JSON also when the only --json of the raw arguments c
   expect(JSON.parse((await cli("--version", "--", "--json")).out)).toEqual({ schema: "ultrafuzz.version.v2", version: expect.any(String) })
 })
 
+test("a command name that comes after -- is a positional argument and is refused, and a -- after the command name is accepted", async () => {
+  const home = await workspace()
+  expect(await cli("--home", home, "--", "list")).toEqual(refusal(`Unexpected positional argument: "list"`))
+  expect(await cli(`--home=${home}`, "--", "profiles")).toEqual(refusal(`Unexpected positional argument: "profiles"`))
+  expect(await cli("--json", "--home", home, "--", "list")).toEqual(refusalAsJson(`Unexpected positional argument: "list"`))
+  expect(await cli("--home", home, "--", "status", "20261103-120000-aabbccdd")).toEqual(refusal(`Unexpected positional arguments: "status", "20261103-120000-aabbccdd"`))
+  expect(await cli("--home", home, "list", "--")).toEqual(NO_RUNS)
+  expect(await cli("--home", home, "status", "--", "20261103-120000-aabbccdd")).toEqual(refusal(`Run 20261103-120000-aabbccdd was not found in ${join(home, "runs")}. Use ultrafuzz list to see the runs of this workspace.`))
+})
+
 test("an empty argument is an argument: a command without arguments refuses it, and it is not a missing run ID", async () => {
   const home = await workspace()
   for (const command of ["init", "list", "profiles", "viewer"]) {
