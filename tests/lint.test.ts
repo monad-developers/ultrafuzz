@@ -1,7 +1,7 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { dirname, join, resolve } from "node:path"
-import { Effect, FileSystem, Layer } from "effect"
+import { Effect, FileSystem, Layer, Schema } from "effect"
 import { Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
 
@@ -406,4 +406,30 @@ live("a named test file is checked for every rule also when it is on the exempti
       `lint: src/clean.ts is on the ${EXEMPTION_LIST} list but is not a test file directly in tests`,
       ""
     ])
+  }))
+
+const TEST_FILES_FROM_BEFORE_THE_MOVE_TO_EFFECT = [
+  "tests/cli.test.ts",
+  "tests/config-store.test.ts",
+  "tests/dashboard.test.ts",
+  "tests/docker.integration.test.ts",
+  "tests/docker.test.ts",
+  "tests/engine.test.ts",
+  "tests/executor.test.ts",
+  "tests/modal.integration.test.ts",
+  "tests/modal.test.ts",
+  "tests/profiles.test.ts",
+  "tests/publish.test.ts",
+  "tests/source.test.ts",
+  "tests/task-guard.test.ts",
+  "tests/worker.test.ts"
+]
+
+const RepositoryManifest = Schema.fromJsonString(Schema.Struct({ [EXEMPTION_LIST]: Schema.Array(Schema.String) }))
+
+live("the exemption list of this repository holds no file that is newer than the move to Effect", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const manifest = yield* Schema.decodeUnknownEffect(RepositoryManifest)(yield* fs.readFileString(resolve(import.meta.dir, "../package.json")))
+    expect(manifest[EXEMPTION_LIST].filter((path) => !TEST_FILES_FROM_BEFORE_THE_MOVE_TO_EFFECT.includes(path))).toEqual([])
   }))
