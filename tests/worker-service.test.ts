@@ -224,6 +224,62 @@ live("a heartbeat write that is in flight when the harness ends, and that the sy
     expect(yield* fs.exists(staged.syncCalls)).toBe(false)
   }), 20_000)
 
+live("the record has one writer at a time, and each save has a temporary file of its own name: the save before a continuation waits for a heartbeat write that is in flight", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({
+      afterVersion: ({ raw }) =>
+        [
+          "cat >/dev/null",
+          SESSION,
+          `if [ -e '${raw}/first-call-made' ]; then echo '# Report' > '${raw}/report.md'; exit 0; fi`,
+          `: > '${raw}/first-call-made'`,
+          `echo $$ > '${raw}/harness.pid'`,
+          `: > '${raw}/ready'`,
+          "sleep 0.5"
+        ].join("\n")
+    })
+    const record = join(staged.root, "run.json")
+    const hold: { is: "not-asked" | "asked" | "in-flight" | "over" } = { is: "not-asked" }
+    const temporaries: Array<string> = []
+    const startedWhileHeld: Array<string> = []
+    const entered = yield* Deferred.make<void>()
+    const release = yield* Deferred.make<void>()
+    const holdsOneRecordWrite = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (files): FileSystem.FileSystem => ({
+        ...files,
+        writeFileString: (path, text, options) =>
+          Effect.suspend(() => {
+            if (path.startsWith(`${record}.`)) temporaries.push(path)
+            if (path.startsWith(`${record}.`) && hold.is === "in-flight") startedWhileHeld.push(path)
+            return files.writeFileString(path, text, options)
+          }),
+        rename: (from, to) =>
+          Effect.suspend(() => {
+            if (to !== record || hold.is !== "asked") return files.rename(from, to)
+            hold.is = "in-flight"
+            return Effect.andThen(Deferred.succeed(entered, undefined), Effect.andThen(Deferred.await(release), files.rename(from, to)))
+          })
+      }))
+    )
+    const worker = yield* Effect.forkChild(workerOn(staged, { limits: { heartbeat: 50 }, files: Layer.provide(holdsOneRecordWrite, BunFileSystem.layer) }))
+    yield* untilThere(join(staged.raw, "ready"))
+    hold.is = "asked"
+    yield* Deferred.await(entered)
+    const harness = yield* harnessProcess(staged.raw)
+    while (isRunning(harness)) yield* Effect.sleep(10)
+    yield* Effect.sleep(300)
+    expect(startedWhileHeld).toEqual([])
+    hold.is = "over"
+    yield* Deferred.succeed(release, undefined)
+    const completed = yield* Fiber.join(worker)
+    expect([completed.status, completed.error, completed.continuation?.report_after]).toEqual(["succeeded", undefined, true])
+    expect(temporaries.length).toBeGreaterThanOrEqual(2)
+    expect(new Set(temporaries).size).toBe(temporaries.length)
+    expect((yield* fs.readDirectory(staged.root)).filter((name) => name.endsWith(".tmp"))).toEqual([])
+  }), 20_000)
+
 const refusingEveryWrite = (file: FileSystem.File): FileSystem.File => ({
   [FileSystem.FileTypeId]: FileSystem.FileTypeId,
   stat: file.stat,
