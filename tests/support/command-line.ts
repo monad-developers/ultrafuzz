@@ -55,13 +55,13 @@ const stopRequests = () => {
   }
 }
 
-const withPausesOfTheTest = <A, E, R>(program: Effect.Effect<A, E, R>, args: ReadonlyArray<string>, timing: Timing | undefined) => {
-  const sleep = timing?.sleep
+const withPausesOfTheTest = <A, E, R>(program: Effect.Effect<A, E, R>, pauses: { readonly every: number; readonly sleep: Timing["sleep"] }) => {
+  const { every, sleep } = pauses
   if (sleep === undefined) return program
   return Effect.provide(
     Effect.gen(function*() {
       const time = yield* TestTime.TestTime
-      return yield* time.intercept(program, { every: intervalOf(args), between: (_cycle, ms) => Effect.promise(async () => sleep(ms)) })
+      return yield* time.intercept(program, { every, between: (_cycle, ms) => Effect.promise(async () => sleep(ms)) })
     }),
     TestTime.layer
   )
@@ -103,7 +103,7 @@ export const commandLineOutcome = async (args: ReadonlyArray<string>, fakes: Com
   })
   const retry = fakes.timing?.retry
   const services = Layer.mergeAll(platformOf(fakes), stop.layer, retry === undefined ? Layer.empty : Layer.succeed(FirstRetryDelayMs, retry))
-  const fiber = Effect.runFork(withPausesOfTheTest(Effect.provide(commandLine(args), services), args, fakes.timing))
+  const fiber = Effect.runFork(withPausesOfTheTest(Effect.provide(commandLine(args), services), { every: intervalOf(args), sleep: fakes.timing?.sleep }))
   const signalled: { first: boolean } = { first: false }
   const listeners = SIGNALS.map((signal) => ({
     signal,

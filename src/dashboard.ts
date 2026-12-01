@@ -93,7 +93,7 @@ const isSentByThePageOfThisServer = (request: Request, url: URL): boolean => {
     (request.headers.get("content-type")?.startsWith("application/json") ?? false)
 }
 
-const passedToTheLaunchChecksUnverified = (_body: unknown): _body is LaunchOptions => true
+function leftToTheLaunchChecksOfTheEngine(_body: unknown): asserts _body is LaunchOptions {}
 
 const collectedReportPath = (home: string, id: string): string => join(home, "runs", id, "artifacts/raw/report.md")
 
@@ -190,7 +190,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
 
   const launchWithCurrentConfig = Effect.fn("Dashboard.launchWithCurrentConfig")(function*(body: unknown) {
     const current = yield* Engine
-    if (!passedToTheLaunchChecksUnverified(body)) return yield* Effect.die(body)
+    leftToTheLaunchChecksOfTheEngine(body)
     return yield* current.launch(body)
   }, Effect.provide(Layer.fresh(Engine.layer)))
 
