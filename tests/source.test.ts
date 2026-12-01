@@ -1,10 +1,24 @@
-import { afterEach, expect, test } from "bun:test";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { afterAll, afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmod, lstat, mkdir, mkdtemp, readFile, readlink, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Layer, ManagedRuntime } from "effect";
 import { extract as extractTar, list as listTar } from "tar";
-import { prepareDependency, prepareSource, stageInputs } from "../src/source";
+import { Git } from "../src/git";
+import { stagingOperations } from "../src/source";
+import { Subprocess } from "../src/subprocess";
+
+const runtime = ManagedRuntime.make(Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), BunFileSystem.layer));
+afterAll(() => runtime.dispose());
+const staging = runtime.runPromise(stagingOperations);
+const prepareSource = async (repository: string, _scope: string | undefined, destination: string, revision?: string) =>
+  runtime.runPromise((await staging).prepareSource({ repository, destination, revision }));
+const prepareDependency = async (repository: string, revision: string | undefined, destination: string) =>
+  runtime.runPromise((await staging).prepareDependency({ repository, revision, destination }));
+const stageInputs = async (inputs: Array<{ name: string; path: string; source_run?: string }>, destination: string) =>
+  runtime.runPromise((await staging).stageInputs({ inputs, destination }));
 
 const roots: string[] = [];
 const realGit = Bun.which("git")!;

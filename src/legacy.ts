@@ -3,7 +3,7 @@ import { Clock, Deferred, Duration, Effect, Layer, Logger, ManagedRuntime, Predi
 import { prepareArtifacts } from "./artifacts"
 import { type Config, Workspace } from "./config"
 import { ProcessConsole } from "./console"
-import { Engine, SourceStaging, SourceStagingFailed, type WatchEvent as WatchEventCase, type WatchRow as WatchRowCase, type WatchSelection } from "./engine"
+import { Engine, type SourceStaging, SourceStagingFailed, type WatchEvent as WatchEventCase, type WatchRow as WatchRowCase, type WatchSelection } from "./engine"
 import {
   type Executor as EffectExecutor,
   ExecutorFailure,
@@ -19,14 +19,16 @@ import {
   UnknownExecutor
 } from "./executor"
 import { FileSystemFailure } from "./files"
+import { Git } from "./git"
 import { WorkspaceHome } from "./home"
 import { LockFailed } from "./lock"
 import { type Profile, ProfileCatalog } from "./profiles"
 import { publishRun, ResultsMerged as ResultsMergedOfPublish } from "./publish"
 import { OutputPackage, PackagingFailed, PublicationFailed, Publisher as PublisherService, redactedSentence, ResultsMerged } from "./reconciler"
 import type { StopSignal } from "./runtime"
-import { prepareDependency, prepareSource, stageInputs } from "./source"
+import { sourceStagingLayer } from "./source"
 import { InvalidRunId, isRunId, RunBusy, RunNotFound, RunRegistry } from "./store"
+import { Subprocess } from "./subprocess"
 import type { ExecutorName, LaunchOptions, RunRecord, WorkerJob } from "./types"
 
 export class LegacyFailure extends Schema.TaggedError<LegacyFailure>()("LegacyFailure", { cause: Schema.Defect() }) {
@@ -163,17 +165,9 @@ const outputPackageOfPromiseCode: Layer.Layer<OutputPackage> = Layer.succeed(
   })
 )
 
-const staged = <A>(call: () => Promise<A>): Effect.Effect<A, SourceStagingFailed> =>
-  Effect.tryPromise({ try: call, catch: (cause) => new SourceStagingFailed({ cause }) })
+const gitOnHost = Layer.provide(Git.layer, Subprocess.layer)
 
-const sourceStagingOfPromiseCode: Layer.Layer<SourceStaging> = Layer.succeed(
-  SourceStaging,
-  SourceStaging.of({
-    snapshot: (request) => staged(() => prepareSource(request.repository, request.scope, request.destination, request.revision)),
-    dependency: (request) => staged(() => prepareDependency(request.repository, request.revision, request.destination)),
-    stageInputs: (inputs, destination) => staged(() => stageInputs(inputs.map((input) => ({ ...input })), destination))
-  })
-)
+const sourceStaging: Layer.Layer<SourceStaging> = Layer.provide(sourceStagingLayer, Layer.mergeAll(gitOnHost, BunFileSystem.layer))
 
 export type Publisher = typeof publishRun
 
@@ -314,7 +308,7 @@ export const promiseEngine = (engine: Engine["Service"], run: Run) => ({
   launch: (options: LaunchOptions) => run(engine.launch(options))
 })
 
-export const collaboratorsOfPromiseCode = Layer.mergeAll(outputPackageOfPromiseCode, sourceStagingOfPromiseCode)
+export const collaboratorsOfPromiseCode = Layer.mergeAll(outputPackageOfPromiseCode, sourceStaging)
 
 export async function createEngine(home: string, executors: ExecutorSource = loadExecutor, publisher: Publisher = publishRun) {
   const collaborators = Layer.mergeAll(

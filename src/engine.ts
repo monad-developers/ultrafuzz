@@ -58,7 +58,6 @@ export interface InputToStage {
 export class SourceStaging extends Context.Service<SourceStaging, {
   readonly snapshot: (request: {
     readonly repository: string
-    readonly scope: string | undefined
     readonly destination: string
     readonly revision: string | undefined
   }) => Effect.Effect<{ readonly archive: string; readonly commit: string; readonly excluded: ReadonlyArray<string> }, SourceStagingFailed>
@@ -433,7 +432,6 @@ export class Engine extends Context.Service<Engine, {
           yield* platform.prepare(draft)
           const source = yield* sources.snapshot({
             repository: repository.url,
-            scope: repository.scope,
             destination: join(runDirectory, "source"),
             revision: options.revision ?? repository.revision
           })
