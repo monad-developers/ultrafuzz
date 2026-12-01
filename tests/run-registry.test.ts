@@ -2,9 +2,10 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { readdirSync } from "node:fs"
 import { join } from "node:path"
-import { Effect, Exit, Fiber, FileSystem, Layer } from "effect"
+import { Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect"
 import lockfile from "proper-lockfile"
-import { RunBusy } from "../src/store"
+import { WorkspaceHome } from "../src/home"
+import { RunBusy, RunRegistry } from "../src/store"
 import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
@@ -539,4 +540,40 @@ live("a write replaces the record of a run without reading it", () =>
     yield* fs.writeFileString(join(runDirectory(home), "run.json"), '{"schema":')
     yield* runs.write({ ...record(), state: "running" })
     expect((yield* runs.read(ID)).state).toBe("running")
+  }))
+
+live("a write whose rename fails removes its temporary file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* fs.makeDirectory(join(runDirectory(home), "run.json"), { recursive: true })
+    const exit = yield* Effect.exit(runs.write(record()))
+    expect(Exit.isFailure(exit)).toBe(true)
+    expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
+  }))
+
+live("an interruption between the write of the temporary file and its rename does not cut the write: the new record is in place", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const plain = yield* registryAt(home)
+    yield* plain.write(record())
+    const renameReached = yield* Deferred.make<void>()
+    const renameAllowed = yield* Deferred.make<void>()
+    const whoseRenameWaits: FileSystem.FileSystem = {
+      ...fs,
+      rename: (from, to) => Deferred.succeed(renameReached, undefined).pipe(Effect.andThen(Deferred.await(renameAllowed)), Effect.andThen(fs.rename(from, to)))
+    }
+    const services = Layer.provide(RunRegistry.layer, Layer.mergeAll(Layer.succeed(FileSystem.FileSystem, whoseRenameWaits), WorkspaceHome.at(home)))
+    const runs = yield* Effect.provide(Effect.map(RunRegistry, (registry) => registry), services)
+    const writer = yield* Effect.forkChild(runs.write({ ...record(), state: "running" }))
+    yield* Deferred.await(renameReached)
+    const interruption = yield* Effect.forkChild(Fiber.interrupt(writer))
+    yield* Effect.sleep("50 millis")
+    expect(writer.pollUnsafe()).toBeUndefined()
+    yield* Deferred.succeed(renameAllowed, undefined)
+    yield* Fiber.join(interruption)
+    expect((yield* plain.read(ID)).state).toBe("running")
+    expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
   }))

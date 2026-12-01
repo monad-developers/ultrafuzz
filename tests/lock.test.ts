@@ -1,5 +1,5 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { expect } from "bun:test"
+import { expect, spyOn } from "bun:test"
 import { dirname, join } from "node:path"
 import { Cause, Clock, Effect, Exit, Fiber, FileSystem, Option, Schedule, type Scope } from "effect"
 import lockfile from "proper-lockfile"
@@ -210,4 +210,16 @@ timed("a taker whose tries fail for another reason than a held lock gets the loc
       }
     })
     expect({ held, failedTries: tries.failed }).toEqual({ held: true, failedTries: 3 })
+  }))
+
+timed("a release of the lock that gets no answer is given up after 10 seconds, and the scope closes", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const file = yield* lockTarget
+    const releaseThatNeverAnswers = (): Promise<void> => new Promise<void>(() => {})
+    const library = spyOn(lockfile, "lock").mockImplementation(async () => releaseThatNeverAnswers)
+    yield* Effect.addFinalizer(() => Effect.sync(() => library.mockRestore()))
+    const started = yield* Clock.currentTimeMillis
+    const result = yield* time.pace(during(lock(file, quick), Effect.succeed("the work was done")), 10_000)
+    expect([result, (yield* Clock.currentTimeMillis) - started]).toEqual(["the work was done", 10_000])
   }))

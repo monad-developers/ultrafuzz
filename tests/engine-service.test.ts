@@ -746,6 +746,168 @@ live("an executor that throws when it is asked again does not fail the status of
     expect(err).toBe(`Run ${value.run.id}: the docker executor could not be asked again for the completion record (the adapter has a bug). The run stays as it is.\n`)
   }))
 
+live("a status call that read a running record without a runtime ID does not write its view over the result of the launch", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const submission = { entered: false, id: "", release: (_runtime: string) => {} }
+    const secondLook = { asked: 0, entered: false, release: () => {} }
+    const aliveWithoutId: Observation = { _tag: "Alive" }
+    const executor = fake({
+      launch: async ({ record }) => {
+        submission.id = record.id
+        submission.entered = true
+        return new Promise<string>((resolve) => {
+          submission.release = resolve
+        })
+      },
+      observe: async () => {
+        secondLook.asked++
+        if (secondLook.asked === 2) {
+          secondLook.entered = true
+          await new Promise<void>((resolve) => {
+            secondLook.release = resolve
+          })
+        }
+        return aliveWithoutId
+      }
+    })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const reconciler = yield* RunReconciler
+      const registry = yield* RunRegistry
+      const launch = yield* Effect.forkChild(engine.launch({ repository: "example", label: "in-flight" }))
+      yield* untilTrue(() => submission.entered)
+      expect(yield* reconciler.status(submission.id)).toMatchObject({ state: "running", executor: { runtime_id: null } })
+      const heldInItsLook = yield* Effect.forkChild(reconciler.status(submission.id))
+      yield* untilTrue(() => secondLook.entered)
+      submission.release("runtime-1")
+      const launched = yield* Fiber.join(launch)
+      expect(launched).toMatchObject({ state: "running", executor: { runtime_id: "runtime-1" } })
+      secondLook.release()
+      yield* Fiber.join(heldInItsLook)
+      expect(yield* registry.read(submission.id)).toMatchObject({ state: "running", started_at: launched.started_at, executor: { runtime_id: "runtime-1" } })
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+  }))
+
+live("the corrected verdict of a lost run has the time of the correction as the time of its last observation", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    yield* systemTimeOfTheTest
+    const platform: { observation: Observation } = { observation: { _tag: "Unknown" } }
+    const executor = fake({
+      launch: async () => "runtime-1",
+      observe: async () => platform.observation,
+      downloadOutputs: async () => {
+        throw new Error("Docker volume was not found")
+      }
+    })
+    const worked = Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "dead" })
+      yield* engine.status(run.id)
+      setSystemTime(NOON + 31 * MINUTE)
+      const lost = yield* engine.status(run.id)
+      setSystemTime(NOON + 91 * MINUTE)
+      platform.observation = { _tag: "Exited", code: 137, runtimeId: "runtime-found" }
+      const corrected = yield* engine.status(run.id)
+      return { lost, corrected, stored: yield* registry.read(run.id) }
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+    const { value } = yield* processOutput(worked)
+    expect(value.lost).toMatchObject({ state: "finished", end: "lost", last_observed_at: "2026-11-03T12:31:00.000Z" })
+    expect(value.corrected).toMatchObject({ end: "error", exit_code: 137, last_observed_at: "2026-11-03T13:31:00.000Z", executor: { runtime_id: "runtime-found" } })
+    expect(value.stored.last_observed_at).toBe("2026-11-03T13:31:00.000Z")
+  }))
+
+live("an engine warns again about an unknown run when another engine wrote the doubt after this engine had seen the run known", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    yield* systemTimeOfTheTest
+    const platform: { observation: Observation } = { observation: { _tag: "Alive" } }
+    const executor = fake({ launch: async () => "runtime-1", observe: async () => platform.observation })
+    const engines = engineWith({ home, executors: registryOf(async () => executor) })
+    const worked = Effect.gen(function*() {
+      const first = yield* Layer.build(engines)
+      const second = yield* Layer.build(Layer.fresh(engines))
+      const statusBy = (built: typeof first, id: string) => Effect.provide(Effect.flatMap(Engine, (engine) => engine.status(id)), built)
+      const run = yield* Effect.provide(Effect.flatMap(Engine, (engine) => engine.launch({ repository: "example", label: "doubted" })), first)
+      platform.observation = { _tag: "Unknown" }
+      yield* statusBy(first, run.id)
+      yield* statusBy(first, run.id)
+      platform.observation = { _tag: "Alive" }
+      yield* statusBy(first, run.id)
+      platform.observation = { _tag: "Unknown" }
+      yield* statusBy(second, run.id)
+      yield* statusBy(first, run.id)
+      return run
+    }).pipe(Effect.provideService(HostEnvironment, environment))
+    const { value, err } = yield* processOutput(worked)
+    const warning =
+      `Run ${value.id}: the docker executor does not know this run. Check the credentials and the environment of this command. The run is recorded as lost if the answer stays the same for 30 minutes. The first such answer was at 2026-11-03T12:00:00.000Z; 30 minutes are left.`
+    expect(err.split("\n")).toEqual([warning, warning, warning, ""])
+  }))
+
+live("the result of a launch drops the exit code that a status call wrote while the executor was asked", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const submission = { entered: false, id: "", release: (_runtime: string) => {} }
+    const exited: Observation = { _tag: "Exited", code: 137 }
+    const executor = fake({
+      launch: async ({ record }) => {
+        submission.id = record.id
+        submission.entered = true
+        return new Promise<string>((resolve) => {
+          submission.release = resolve
+        })
+      },
+      observe: async () => exited,
+      downloadOutputs: async () => {
+        throw new Error("Docker volume was not found")
+      }
+    })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const launch = yield* Effect.forkChild(engine.launch({ repository: "example", label: "accepted" }))
+      yield* untilTrue(() => submission.entered)
+      expect(yield* engine.status(submission.id)).toMatchObject({ state: "finished", end: "error", exit_code: 137 })
+      submission.release("runtime-1")
+      expect(yield* Fiber.join(launch)).toMatchObject({ state: "running", end: null, exit_code: null })
+      expect((yield* registry.read(submission.id)).exit_code).toBeNull()
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+  }))
+
+live("a cancel leaves a run as it is when the run finished between the read of the cancel and its write", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const platform: { observation: Observation } = { observation: { _tag: "Alive" } }
+    const stop = { entered: false, release: () => {} }
+    const executor = fake({
+      launch: async () => "runtime-1",
+      observe: async () => platform.observation,
+      downloadOutputs: async ({ destination }) => outputsOfAWorker(destination),
+      cancel: async (): Promise<CancelAnswer> => {
+        stop.entered = true
+        await new Promise<void>((resolve) => {
+          stop.release = resolve
+        })
+        return "stop-requested"
+      }
+    })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "racing" })
+      const cancel = yield* Effect.forkChild(engine.cancel(run.id))
+      yield* untilTrue(() => stop.entered)
+      platform.observation = { _tag: "Completed", record: completionRecordOf(run) }
+      expect(yield* engine.status(run.id)).toMatchObject({ state: "finished", end: "completed" })
+      stop.release()
+      expect(yield* Fiber.join(cancel)).toMatchObject({ state: "finished", end: "completed", collection: { state: "collected" } })
+      expect((yield* registry.read(run.id)).end).toBe("completed")
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+  }))
+
 const NAME_OF_A_HOST_CREDENTIAL = "ULTRAFUZZ_ENGINE_SERVICE_TEST_HOST_TOKEN"
 
 const HOST_SECRET = "host-secret-of-the-redaction-test"
