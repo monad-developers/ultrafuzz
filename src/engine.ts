@@ -8,15 +8,16 @@ import {
   type ExecutorFailure,
   executorRecord,
   ExecutorRegistry,
+  INVALID_RUN_ID,
   LaunchNotStarted,
+  notConfigured,
   RUN_STORE_MOUNT,
   type ExecutorRefused
 } from "./executor"
-import { failInSystemWords, ifPresent, isNonemptyFile } from "./files"
+import { failInSystemWords, type FileSystemFailure, ifPresent, isNonemptyFile } from "./files"
 import { WorkspaceHome } from "./home"
 import { ProfileCatalog, type ProfileError } from "./profiles"
 import {
-  type CollectFailure,
   endedWithNothingOnExecutor,
   redactedSentence,
   type RegistryFailure,
@@ -27,9 +28,9 @@ import {
 import { FirstRetryDelayMs } from "./retry"
 import type { StopSignal } from "./runtime"
 import { type InputToStage, SourceStaging } from "./source"
-import { isRunId, RunRegistry } from "./store"
+import { RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure } from "./thrown"
-import { ExecutorName, EXECUTORS, Harness, LaunchRequest, type RunRecord, VERSION, type WorkerJob } from "./types"
+import { ExecutorName, EXECUTORS, Harness, isRunId, LaunchRequest, type RunRecord, VERSION, type WorkerJob } from "./types"
 
 export const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
 
@@ -64,38 +65,9 @@ export const WatchLimits = Context.Reference<WatchLimitValues>("ultrafuzz/WatchL
   defaultValue: () => ({ statusFailurePatienceMs: 120 * MILLIS_PER_MINUTE, maxFailedAttemptsInARow: WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW })
 })
 
-export class LaunchRefused extends Schema.TaggedError<LaunchRefused>()("LaunchRefused", { message: Schema.String }) {}
+export class EngineFailure extends Schema.TaggedError<EngineFailure>()("EngineFailure", { message: Schema.String }) {}
 
-export class LaunchStepFailed extends Schema.TaggedError<LaunchStepFailed>()("LaunchStepFailed", { message: Schema.String }) {}
-
-export class LaunchFailed extends Schema.TaggedError<LaunchFailed>()("LaunchFailed", {
-  id: Schema.String,
-  detail: Schema.String,
-  platformMayHaveAcceptedRun: Schema.Boolean
-}) {
-  override get message() {
-    return `Run ${this.id}: ${this.detail}${this.platformMayHaveAcceptedRun ? " Use status to reconcile a possibly accepted launch." : ""}`
-  }
-}
-
-export class CancelFoundNoRuntime extends Schema.TaggedError<CancelFoundNoRuntime>()("CancelFoundNoRuntime", {
-  id: Schema.String,
-  executor: Schema.String
-}) {
-  override get message() {
-    return `Run ${this.id}: the ${this.executor} executor does not know this run, so nothing was stopped. Check the credentials and the environment of this command.`
-  }
-}
-
-export class RunIdRefused extends Schema.TaggedError<RunIdRefused>()("RunIdRefused", {}) {
-  override get message() {
-    return "Invalid run id"
-  }
-}
-
-export class RecoveryRefused extends Schema.TaggedError<RecoveryRefused>()("RecoveryRefused", { message: Schema.String }) {}
-
-export class WaitGaveUp extends Schema.TaggedError<WaitGaveUp>()("WaitGaveUp", { message: Schema.String }) {}
+const failed = (message: string): EngineFailure => new EngineFailure({ message })
 
 export const statusFailureSentence = (id: string, failure: { readonly _tag: string; readonly message: string }): string =>
   `Run ${id}: ${failure._tag === "RunBusy" ? "another command is working on this run" : `the status check failed (${redactedSentence(failure)})`}.`
@@ -221,18 +193,6 @@ const excludedSourcePathEntries = (excluded: ReadonlyArray<string>): RunRecord["
 const excludedSourcePathsLine = (id: string, excluded: ReadonlyArray<string>): string =>
   `Run ${id}: the source snapshot leaves out ${excluded.length} tracked ${excluded.length === 1 ? "path" : "paths"} with the name of a credential store or a cache (${excluded.slice(0, NAMED_EXCLUDED_PATHS).join(", ")}${excluded.length > NAMED_EXCLUDED_PATHS ? ", ..." : ""}). The run record lists them in omitted.`
 
-type ListFailure = Extract<RegistryFailure, { readonly _tag: "RunRecordDamaged" | "RunRegistryDamaged" | "FileSystemFailure" }>
-
-export type LaunchFailure = LaunchRefused | LaunchFailed | ProfileError | RegistryFailure
-
-export type CancelFailure = RegistryFailure | ExecutorFailure | ExecutorRefused | CancelFoundNoRuntime
-
-export type RecoverFailure = RunIdRefused | RecoveryRefused | RegistryFailure | ExecutorFailure | ExecutorRefused
-
-export type WaitFailure = RegistryFailure | WaitGaveUp
-
-export type WatchFailure = RunIdRefused | RegistryFailure
-
 interface WatchedRun {
   readonly id: string
   run: RunRecord | null
@@ -248,15 +208,15 @@ const rowOf = (row: WatchedRun): WatchRow =>
   row.run === null ? { _tag: "Unusable", id: row.id } : { _tag: "Watched", id: row.id, run: row.run, gaveUp: row.attempts.gaveUp }
 
 export class Engine extends Context.Service<Engine, {
-  readonly list: Effect.Effect<Array<RunRecord>, ListFailure>
+  readonly list: Effect.Effect<Array<RunRecord>, RunRegistryFailure | FileSystemFailure>
   readonly status: (id: string) => Effect.Effect<RunRecord, StatusFailure>
-  readonly collect: (request: { readonly id: string; readonly downloadAgain: boolean }) => Effect.Effect<RunRecord, CollectFailure>
-  readonly wait: (id: string) => Effect.Effect<RunRecord, WaitFailure>
-  readonly watch: (options: WatchOptions) => Effect.Effect<Array<WatchRow>, WatchFailure>
-  readonly cancel: (id: string) => Effect.Effect<RunRecord, CancelFailure>
-  readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Array<RunRecord>, RecoverFailure>
-  readonly launch: (request: LaunchRequest) => Effect.Effect<RunRecord, LaunchFailure>
-  readonly launchFromJson: (body: unknown) => Effect.Effect<RunRecord, LaunchFailure>
+  readonly collect: (request: { readonly id: string; readonly downloadAgain: boolean }) => Effect.Effect<RunRecord, StatusFailure>
+  readonly wait: (id: string) => Effect.Effect<RunRecord, RegistryFailure | EngineFailure>
+  readonly watch: (options: WatchOptions) => Effect.Effect<Array<WatchRow>, RegistryFailure | EngineFailure>
+  readonly cancel: (id: string) => Effect.Effect<RunRecord, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
+  readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Array<RunRecord>, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
+  readonly launch: (request: LaunchRequest) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
+  readonly launchFromJson: (body: unknown) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
 }>()("ultrafuzz/Engine") {
   static readonly layerOverReconciler = Layer.effect(
     Engine,
@@ -277,7 +237,7 @@ export class Engine extends Context.Service<Engine, {
       const usableExecutor = (name: unknown) => {
         if (!isExecutorName(name)) return Result.fail(`--executor must be one of ${EXECUTORS.join(", ")}.`)
         const configured = configuredExecutor(config, name)
-        return configured ? Result.succeed(configured) : Result.fail(`Executor ${name} is not configured. Add a [${name}] table to ultrafuzz.toml.`)
+        return configured ? Result.succeed(configured) : Result.fail(notConfigured(name))
       }
 
       const cancel = Effect.fn("Engine.cancel")(function*(id: string) {
@@ -285,7 +245,11 @@ export class Engine extends Context.Service<Engine, {
         if (record.state === "finished") return record
         const executor = yield* executors.get(record.executor.name)
         const answer = yield* executor.cancel(record)
-        if (answer === "runtime-unknown" && record.state === "running") return yield* new CancelFoundNoRuntime({ id, executor: record.executor.name })
+        if (answer === "runtime-unknown" && record.state === "running") {
+          return yield* failed(
+            `Run ${id}: the ${record.executor.name} executor does not know this run, so nothing was stopped. Check the credentials and the environment of this command.`
+          )
+        }
         return yield* registry.update(id, (current) => current.state === "finished" ? current : { ...current, end: "cancelled" })
       })
 
@@ -298,9 +262,9 @@ export class Engine extends Context.Service<Engine, {
       }, Effect.scoped)
 
       const recover = Effect.fn("Engine.recover")(function*(request: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined } = {}) {
-        if (request.id && !isRunId(request.id)) return yield* new RunIdRefused()
+        if (request.id && !isRunId(request.id)) return yield* failed(INVALID_RUN_ID)
         const usable = usableExecutor(request.executor ?? config.defaults.executor)
-        if (Result.isFailure(usable)) return yield* new RecoveryRefused({ message: usable.failure })
+        if (Result.isFailure(usable)) return yield* failed(usable.failure)
         const executor = yield* executors.get(usable.success.name)
         const found = yield* executor.recoverRecords({ config, id: request.id })
         return yield* Effect.forEach(
@@ -318,11 +282,9 @@ export class Engine extends Context.Service<Engine, {
 
       const reportOfPropertiesRun = Effect.fn("Engine.reportOfPropertiesRun")(function*(id: string) {
         const previous = yield* reconciler.status(id)
-        if (previous.state !== "finished") return yield* new LaunchStepFailed({ message: "Properties run is still active" })
+        if (previous.state !== "finished") return yield* failed("Properties run is still active")
         const report = previous.collection.report
-        if (!report || !(yield* files(isNonemptyFile(report)))) {
-          return yield* new LaunchStepFailed({ message: "Properties run has no collected report.md; collect it first." })
-        }
+        if (!report || !(yield* files(isNonemptyFile(report)))) return yield* failed("Properties run has no collected report.md; collect it first.")
         return { name: "properties", path: report, source_run: previous.id }
       })
 
@@ -332,7 +294,7 @@ export class Engine extends Context.Service<Engine, {
           inputs.push(isRunId(options.properties) ? yield* reportOfPropertiesRun(options.properties) : { name: "properties", path: resolve(options.properties) })
         }
         for (const input of options.inputs ?? []) {
-          if (!!input.path === !!input.repository) return yield* new LaunchStepFailed({ message: `Input ${input.name} needs exactly one path or repository` })
+          if (!!input.path === !!input.repository) return yield* failed(`Input ${input.name} needs exactly one path or repository`)
           if (input.path) inputs.push({ name: input.name, path: resolve(input.path) })
           else if (input.repository) {
             const dependency = yield* sources.dependency({
@@ -345,42 +307,41 @@ export class Engine extends Context.Service<Engine, {
         }
         const properties = inputs.find((input) => input.name === "properties")
         if (properties && ((yield* fs.stat(properties.path)).type !== "File" || !(yield* fs.readFileString(properties.path)).trim())) {
-          return yield* new LaunchStepFailed({ message: "Properties must be a nonempty report file." })
+          return yield* failed("Properties must be a nonempty report file.")
         }
         return inputs
       })
 
       const launch = Effect.fn("Engine.launch")(function*(options: LaunchRequest) {
-        const refused = (message: string) => new LaunchRefused({ message })
         const repository = options.repository == null ? undefined : config.repositories[options.repository]
-        if (!repository) return yield* refused(`Unknown repository ${options.repository}; add it to ultrafuzz.toml.`)
-        if (!isLabel(options.label)) return yield* refused("--label is required; use letters, digits, dots, underscores or hyphens.")
+        if (!repository) return yield* failed(`Unknown repository ${options.repository}; add it to ultrafuzz.toml.`)
+        if (!isLabel(options.label)) return yield* failed("--label is required; use letters, digits, dots, underscores or hyphens.")
         const harness = options.harness ?? config.defaults.harness
-        if (!isHarness(harness)) return yield* refused("Unsupported harness")
+        if (!isHarness(harness)) return yield* failed("Unsupported harness")
         const profile = yield* catalog.load(options.audit_profile ?? config.defaults.audit_profile, harness)
         if (profile.requires_properties && !options.properties && !options.inputs?.some((input) => input.name === "properties")) {
-          return yield* refused(`${profile.name} requires --properties <file | run-id>.`)
+          return yield* failed(`${profile.name} requires --properties <file | run-id>.`)
         }
         const usable = usableExecutor(options.executor ?? config.defaults.executor)
-        if (Result.isFailure(usable)) return yield* refused(usable.failure)
+        if (Result.isFailure(usable)) return yield* failed(usable.failure)
         const executor = usable.success
         const publish = options.publish
-        if (publish !== undefined && typeof publish !== "boolean") return yield* refused("publish must be true or false.")
+        if (publish !== undefined && typeof publish !== "boolean") return yield* failed("publish must be true or false.")
         if (publish && !repository.results_repository) {
-          return yield* refused(
+          return yield* failed(
             `--publish needs a results repository. Set results_repository under [repositories.${options.repository}] in ultrafuzz.toml, or launch without --publish to keep the report on this machine.`
           )
         }
         const requestedTimeoutSeconds = options.timeout_seconds ?? executor.settings.timeout_seconds
         if (typeof requestedTimeoutSeconds !== "number" || !Number.isInteger(requestedTimeoutSeconds) || requestedTimeoutSeconds < 3600 || requestedTimeoutSeconds > 24 * 3600) {
-          return yield* refused("Timeout must be between 3600 and 86400 seconds, including continuation and export time.")
+          return yield* failed("Timeout must be between 3600 and 86400 seconds, including continuation and export time.")
         }
         const keyName = options.key_env ?? config.openrouter.key_env
-        if (!namesAnEnvironmentVariable(keyName)) return yield* refused("Invalid key environment variable name")
+        if (!namesAnEnvironmentVariable(keyName)) return yield* failed("Invalid key environment variable name")
         const apiKey = (yield* HostEnvironment)[keyName]
-        if (!apiKey) return yield* refused(`Set ${keyName} to an OpenRouter API key.`)
+        if (!apiKey) return yield* failed(`Set ${keyName} to an OpenRouter API key.`)
         const model = options.model ?? config.defaults.model
-        if (!model.trim()) return yield* refused("A model is required")
+        if (!model.trim()) return yield* failed("A model is required")
 
         const createdAt = yield* DateTime.now
         const id = runIdAt(createdAt, randomBytes(4))
@@ -491,14 +452,14 @@ export class Engine extends Context.Service<Engine, {
             ...(platformMayHaveAcceptedRun ? current : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
             error: detail
           }))
-          return yield* new LaunchFailed({ id, detail, platformMayHaveAcceptedRun })
+          return yield* failed(`Run ${id}: ${detail}${platformMayHaveAcceptedRun ? " Use status to reconcile a possibly accepted launch." : ""}`)
         })
 
         return yield* stageAndSubmit.pipe(Effect.catch(recordFailedLaunch), Effect.catchDefect(recordFailedLaunch))
       })
 
       const launchFromJson = Effect.fn("Engine.launchFromJson")(function*(body: unknown) {
-        if (!isLaunchRequest(body)) return yield* new LaunchRefused({ message: "Invalid launch request" })
+        if (!isLaunchRequest(body)) return yield* failed("Invalid launch request")
         return yield* launch(body)
       })
 
@@ -516,7 +477,7 @@ export class Engine extends Context.Service<Engine, {
             const { failures, verdict } = afterFailedPoll({ before: polls.failed, poll: { lockBusy, at: yield* Clock.currentTimeMillis }, limits })
             polls.failed = failures
             const sentence = statusFailureSentence(id, poll.failure)
-            if (verdict === "give-up") return yield* new WaitGaveUp({ message: sentence })
+            if (verdict === "give-up") return yield* failed(sentence)
             const minutes = Math.round((lockBusy ? limits.busyLockPatienceMs : limits.failurePatienceMs) / MILLIS_PER_MINUTE)
             if (verdict !== "stay-silent") yield* Console.error(`${sentence} Still waiting; this command tries again for up to ${minutes} minutes.`)
           }
@@ -632,7 +593,7 @@ export class Engine extends Context.Service<Engine, {
 
         if (selection._tag === "Ids") {
           for (const id of selection.ids) {
-            if (!isRunId(id)) return yield* new RunIdRefused()
+            if (!isRunId(id)) return yield* failed(INVALID_RUN_ID)
             const run = yield* usableRecord(id, "this workspace has no such run")
             watchUnlessWatched({ id, run, startedBeforeTheWatch: run?.state === "running" })
           }

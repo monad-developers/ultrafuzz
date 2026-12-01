@@ -19,10 +19,10 @@ import { WorkspaceHome } from "../../src/home"
 import { LockFailed } from "../../src/lock"
 import { ProfileCatalog } from "../../src/profiles"
 import type { Publisher as PublisherService } from "../../src/publish"
-import { ForcedCollectionFailed, RunReconciler, type StatusFailure } from "../../src/reconciler"
+import { ReconcilerFailure, RunReconciler, type StatusFailure } from "../../src/reconciler"
 import { FirstRetryDelayMs } from "../../src/retry"
 import type { StopSignal } from "../../src/runtime"
-import { InvalidRunId, RunBusy, RunNotFound, RunRecordDamaged, RunRegistry, RunRegistryDamaged } from "../../src/store"
+import { RunBusy, RunNotFound, RunRegistry, RunRegistryFailure } from "../../src/store"
 import type { ExecutorName, LaunchOptions, RunRecord } from "../../src/types"
 import type { Asynchronous } from "./adapters"
 import {
@@ -88,16 +88,14 @@ export const executorOf = (fake: FakeExecutor): Executor => ({
 })
 
 const STATUS_FAILURES = [
-  InvalidRunId,
+  RunRegistryFailure,
   RunNotFound,
-  RunRecordDamaged,
-  RunRegistryDamaged,
   FileSystemFailure,
   RunBusy,
   LockFailed,
   ExecutorFailure,
   ExecutorRefused,
-  ForcedCollectionFailed
+  ReconcilerFailure
 ]
 
 const isStatusFailure = (thrown: unknown): thrown is StatusFailure => STATUS_FAILURES.some((failure) => thrown instanceof failure)

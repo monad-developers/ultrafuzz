@@ -40,8 +40,6 @@ The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` h
 
 ## Failures
 
-- `InvalidRunId`: the ID has another form.
 - `RunNotFound`: the registry, the run directory or the record does not exist. The message names the registry and the `list` command.
-- `RunRecordDamaged`: the record is a symbolic link, is not JSON, or does not pass the check of a record, which includes that its ID is the name of its directory. For text that is not JSON the message is the sentence of the JSON parser. A byte order mark at the start of the file stays in the text, so such a file is not JSON. For the other cases it is `Invalid run record: <id>` or `Run record must not be a symlink: <id>`.
-- `RunRegistryDamaged`: the registry or a run directory is not a real directory.
+- `RunRegistryFailure` has three cases, each with its own sentence. The ID has another form (`Invalid run ID: <id>`). The record is a symbolic link, is not JSON, or does not pass the check of a record, which includes that its ID is the name of its directory. For text that is not JSON the message is the sentence of the JSON parser. A byte order mark at the start of the file stays in the text, so such a file is not JSON. For the other cases it is `Invalid run record: <id>` or `Run record must not be a symlink: <id>`. The third case is a registry or a run directory that is not a real directory.
 - `FileSystemFailure` and `LockFailed`: every other failure of the file system or of the lock library, in the words and with the code of the system.

@@ -7,7 +7,7 @@ import { WorkspaceHome } from "./home"
 import type { LockFailed } from "./lock"
 import { type PublicationFailed, Publisher, type ResultsMerged } from "./publish"
 import { environmentSecrets, redactText } from "./redaction"
-import { type InvalidRunId, type RunBusy, type RunNotFound, type RunRecordDamaged, RunRegistry, type RunRegistryDamaged } from "./store"
+import { type RunBusy, type RunNotFound, RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure, sentenceOf, type Thrown } from "./thrown"
 import type { Collection, RunRecord } from "./types"
 
@@ -30,32 +30,11 @@ export const redactedSentence = (failure: unknown): string =>
 
 const endHereWhenAnInterruptionWasRequested = Effect.interruptible(Effect.void)
 
-export class MandatoryArtifactMissing extends Schema.TaggedError<MandatoryArtifactMissing>()("MandatoryArtifactMissing", {}) {
-  override get message() {
-    return "A mandatory artifact could not be collected. Original outputs remain in the run store."
-  }
-}
+export class ReconcilerFailure extends Schema.TaggedError<ReconcilerFailure>()("ReconcilerFailure", { message: Schema.String }) {}
 
-export class ForcedCollectionFailed extends Schema.TaggedError<ForcedCollectionFailed>()("ForcedCollectionFailed", {
-  id: Schema.String,
-  detail: Schema.String
-}) {
-  override get message() {
-    return `Run ${this.id}: the forced collection failed (${this.detail}). The earlier package is kept, and the record is not changed.`
-  }
-}
+export type RegistryFailure = RunRegistryFailure | RunNotFound | FileSystemFailure | RunBusy | LockFailed
 
-export class RunStillActive extends Schema.TaggedError<RunStillActive>()("RunStillActive", {}) {
-  override get message() {
-    return "Run is still active; use status or wait."
-  }
-}
-
-export type RegistryFailure = InvalidRunId | RunNotFound | RunRecordDamaged | RunRegistryDamaged | FileSystemFailure | RunBusy | LockFailed
-
-export type StatusFailure = RegistryFailure | ExecutorFailure | ExecutorRefused | ForcedCollectionFailed
-
-export type CollectFailure = StatusFailure | RunStillActive
+export type StatusFailure = RegistryFailure | ExecutorFailure | ExecutorRefused | ReconcilerFailure
 
 export const endedWithNothingOnExecutor = (
   { unrecorded: _unrecorded, unknown_since: _unknown, ...record }: RunRecord,
@@ -211,7 +190,7 @@ export const reconcile = (state: {
 
 export class RunReconciler extends Context.Service<RunReconciler, {
   readonly status: (id: string) => Effect.Effect<RunRecord, StatusFailure>
-  readonly collect: (request: { readonly id: string; readonly downloadAgain: boolean }) => Effect.Effect<RunRecord, CollectFailure>
+  readonly collect: (request: { readonly id: string; readonly downloadAgain: boolean }) => Effect.Effect<RunRecord, StatusFailure>
 }>()("ultrafuzz/RunReconciler") {
   static readonly layer = Layer.effect(
     RunReconciler,
@@ -249,7 +228,9 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         if (!(yield* isFile(prompt)) && (yield* isFile(place.stagedPrompt))) yield* fs.copyFile(place.stagedPrompt, prompt)
         draft.status = (yield* isNonemptyFile(join(place.collected, "raw/report.md"))) ? "succeeded" : "failed"
         draft.omitted = [...draft.omitted.filter((item) => !omitted.some((next) => next.path === item.path)), ...omitted]
-        if (transcriptWasOmitted(omitted)) return yield* new MandatoryArtifactMissing()
+        if (transcriptWasOmitted(omitted)) {
+          return yield* new ReconcilerFailure({ message: "A mandatory artifact could not be collected. Original outputs remain in the run store." })
+        }
         const packaged = yield* outputPackage.prepare({ collected: place.collected, artifacts: place.artifacts, record: draft, secrets: environmentSecrets() })
         draft.omitted = packaged.omitted
         const report = join(place.artifacts, "raw/report.md")
@@ -305,7 +286,11 @@ export class RunReconciler extends Context.Service<RunReconciler, {
           if (Result.isFailure(packaged)) {
             yield* endHereWhenAnInterruptionWasRequested
             const detail = redactedSentence(packaged.failure)
-            if (downloadAgain && intactEarlierPackage) return yield* new ForcedCollectionFailed({ id, detail })
+            if (downloadAgain && intactEarlierPackage) {
+              return yield* new ReconcilerFailure({
+                message: `Run ${id}: the forced collection failed (${detail}). The earlier package is kept, and the record is not changed.`
+              })
+            }
             draft.collection = { ...draft.collection, state: "failed", error: detail }
           } else if (publish) yield* publishLocalPackage(draft, artifacts)
           return yield* registry.update(id, keepRunThatBecameActive(draft))
@@ -391,7 +376,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         const record = yield* registry.read(request.id)
         if (record.state === "finished") return yield* collectLocked(request)
         const observed = yield* statusLocked(request.id)
-        if (observed.state !== "finished") return yield* new RunStillActive()
+        if (observed.state !== "finished") return yield* new ReconcilerFailure({ message: "Run is still active; use status or wait." })
         return observed
       }, Effect.scoped)
 

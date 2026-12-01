@@ -5,26 +5,17 @@ import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, textWi
 import { WorkspaceHome } from "./home"
 import { lock, type LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "./lock"
 import { sentenceOf } from "./thrown"
-import { checked, Collection, ExecutorName, RunId, RunRecord } from "./types"
+import { checked, Collection, ExecutorName, isRunId, RunId, RunRecord } from "./types"
 
-export class InvalidRunId extends Schema.TaggedError<InvalidRunId>()("InvalidRunId", { id: Schema.String }) {
-  override get message() {
-    return `Invalid run ID: ${this.id}`
-  }
-}
+export class RunRegistryFailure extends Schema.TaggedError<RunRegistryFailure>()("RunRegistryFailure", { message: Schema.String }) {}
+
+export const invalidRunId = (id: string): RunRegistryFailure => new RunRegistryFailure({ message: `Invalid run ID: ${id}` })
 
 export class RunNotFound extends Schema.TaggedError<RunNotFound>()("RunNotFound", { id: Schema.String, registry: Schema.String }) {
   override get message() {
     return `Run ${this.id} was not found in ${this.registry}. Use ultrafuzz list to see the runs of this workspace.`
   }
 }
-
-export class RunRecordDamaged extends Schema.TaggedError<RunRecordDamaged>()("RunRecordDamaged", {
-  id: Schema.String,
-  message: Schema.String
-}) {}
-
-export class RunRegistryDamaged extends Schema.TaggedError<RunRegistryDamaged>()("RunRegistryDamaged", { message: Schema.String }) {}
 
 export class RunBusy extends Schema.TaggedError<RunBusy>()("RunBusy", {
   id: Schema.String,
@@ -40,11 +31,9 @@ const OWNER_ONLY_DIRECTORY = 0o700
 const OWNER_ONLY_FILE = 0o600
 const CLEANUP_LIMIT: Duration.Input = "10 seconds"
 
-export const isRunId = Schema.is(RunId)
-
 const Truthy = Schema.Unknown.check(Schema.makeFilter((value: unknown) => Boolean(value)))
 
-const PropertiesThatTheRegistryChecks = Schema.Struct({
+const hasRegistryFields = checked(Schema.Struct({
   id: RunId,
   schema: RunRecord.fields.schema,
   state: RunRecord.fields.state,
@@ -56,32 +45,31 @@ const PropertiesThatTheRegistryChecks = Schema.Struct({
   usage: Truthy,
   executor: Schema.Struct({ name: ExecutorName, volume_name: Schema.String }),
   collection: Schema.Struct({ state: Collection.fields.state })
-})
+}))
 
-const hasTheCheckedProperties = checked(PropertiesThatTheRegistryChecks)
+const isTrustedAsRunRecord = (stored: unknown): stored is RunRecord => hasRegistryFields(stored)
 
-const isTrustedAsRunRecord = (stored: unknown): stored is RunRecord => hasTheCheckedProperties(stored)
+const failed = (message: string): RunRegistryFailure => new RunRegistryFailure({ message })
 
-const recordOf = (stored: unknown, id: string): Effect.Effect<RunRecord, RunRecordDamaged> =>
-  isTrustedAsRunRecord(stored) && stored.id === id ? Effect.succeed(stored) : Effect.fail(new RunRecordDamaged({ id, message: `Invalid run record: ${id}` }))
+const recordOf = (stored: unknown, id: string): Effect.Effect<RunRecord, RunRegistryFailure> =>
+  isTrustedAsRunRecord(stored) && stored.id === id ? Effect.succeed(stored) : Effect.fail(failed(`Invalid run record: ${id}`))
 
-const notARealDirectory = (path: string): RunRegistryDamaged =>
-  new RunRegistryDamaged({ message: `Run registry path must be a directory, not a symlink: ${path}` })
+const notARealDirectory = (path: string): RunRegistryFailure => failed(`Run registry path must be a directory, not a symlink: ${path}`)
 
 const newestFirst = (a: RunRecord, b: RunRecord): number => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)
 
 export type SynchronousRecordUpdate = (record: RunRecord) => RunRecord
 
-type Unusable = RunRegistryDamaged | FileSystemFailure
+type Unusable = RunRegistryFailure | FileSystemFailure
 type Locking = RunBusy | LockFailed
 
 export class RunRegistry extends Context.Service<RunRegistry, {
-  readonly read: (id: string) => Effect.Effect<RunRecord, InvalidRunId | RunNotFound | RunRecordDamaged | Unusable>
-  readonly list: Effect.Effect<Array<RunRecord>, RunRecordDamaged | Unusable>
-  readonly write: (record: RunRecord) => Effect.Effect<void, InvalidRunId | RunNotFound | RunRecordDamaged | Unusable | Locking>
-  readonly update: (id: string, update: SynchronousRecordUpdate) => Effect.Effect<RunRecord, InvalidRunId | RunNotFound | RunRecordDamaged | Unusable | Locking>
-  readonly operation: (id: string) => Effect.Effect<void, InvalidRunId | RunNotFound | Unusable | Locking, Scope.Scope>
-  readonly operationOnNewRun: (id: string) => Effect.Effect<void, InvalidRunId | RunNotFound | Unusable | Locking, Scope.Scope>
+  readonly read: (id: string) => Effect.Effect<RunRecord, RunNotFound | Unusable>
+  readonly list: Effect.Effect<Array<RunRecord>, Unusable>
+  readonly write: (record: RunRecord) => Effect.Effect<void, RunNotFound | Unusable | Locking>
+  readonly update: (id: string, update: SynchronousRecordUpdate) => Effect.Effect<RunRecord, RunNotFound | Unusable | Locking>
+  readonly operation: (id: string) => Effect.Effect<void, RunNotFound | Unusable | Locking, Scope.Scope>
+  readonly operationOnNewRun: (id: string) => Effect.Effect<void, RunNotFound | Unusable | Locking, Scope.Scope>
 }>()("ultrafuzz/RunRegistry") {
   static readonly layer = Layer.effect(
     RunRegistry,
@@ -96,7 +84,7 @@ export class RunRegistry extends Context.Service<RunRegistry, {
       })
 
       const runDirectory = Effect.fn("RunRegistry.runDirectory")(function*(id: string, missing: "is-not-found" | "is-created") {
-        if (!isRunId(id)) return yield* new InvalidRunId({ id })
+        if (!isRunId(id)) return yield* invalidRunId(id)
         if (missing === "is-created") yield* fs.makeDirectory(registry, { recursive: true, mode: OWNER_ONLY_DIRECTORY })
         yield* realDirectory(registry, id)
         if (missing === "is-created") yield* fs.makeDirectory(join(registry, id), { recursive: true, mode: OWNER_ONLY_DIRECTORY })
@@ -107,12 +95,9 @@ export class RunRegistry extends Context.Service<RunRegistry, {
         const path = join(directory, RECORD_FILE)
         const absent = () => Effect.fail(new RunNotFound({ id, registry }))
         const info = yield* Effect.catchIf(fs.lstat(path), isMissing, absent)
-        if (info.type === "SymbolicLink") return yield* new RunRecordDamaged({ id, message: `Run record must not be a symlink: ${id}` })
+        if (info.type === "SymbolicLink") return yield* failed(`Run record must not be a symlink: ${id}`)
         const text = textWithByteOrderMarkKept(yield* Effect.catchIf(fs.readFile(path), isMissing, absent))
-        const stored = yield* Effect.try({
-          try: (): unknown => JSON.parse(text),
-          catch: (cause) => new RunRecordDamaged({ id, message: sentenceOf(cause) })
-        })
+        const stored = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => failed(sentenceOf(cause)) })
         return yield* recordOf(stored, id)
       })
 
@@ -147,7 +132,7 @@ export class RunRegistry extends Context.Service<RunRegistry, {
         const records: Array<RunRecord> = []
         for (const entry of Option.getOrElse(entries, () => [])) {
           if (!isRunId(entry.name)) continue
-          if (entry.type !== "Directory") return yield* new RunRegistryDamaged({ message: `Invalid run registry directory: ${entry.name}` })
+          if (entry.type !== "Directory") return yield* failed(`Invalid run registry directory: ${entry.name}`)
           const directory = join(registry, entry.name)
           const found = Effect.asSome(Effect.flatMap(realDirectory(directory, entry.name), () => readIn(directory, entry.name)))
           const record = yield* Effect.catchTag(found, "RunNotFound", () => Effect.succeedNone)
@@ -157,7 +142,7 @@ export class RunRegistry extends Context.Service<RunRegistry, {
       }).pipe(failInSystemWords, Effect.withSpan("RunRegistry.list"))
 
       const write = Effect.fn("RunRegistry.write")(function*(record: RunRecord) {
-        if (!isRunId(record.id)) return yield* new InvalidRunId({ id: String(record.id) })
+        if (!isRunId(record.id)) return yield* invalidRunId(String(record.id))
         const valid = yield* recordOf(record, record.id)
         yield* underRegistryLock(valid.id, (directory) => replaceRecord(directory, valid))
       }, failInSystemWords)

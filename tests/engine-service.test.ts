@@ -8,18 +8,14 @@ import {
   afterStatus,
   Engine,
   HostEnvironment,
-  LaunchFailed,
-  LaunchRefused,
-  RecoveryRefused,
   statusFailureSentence,
-  WaitGaveUp,
   WaitLimits,
   type WatchEvent,
   WatchLimits
 } from "../src/engine"
 import { type CancelAnswer, type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, type Observation, storedRunRecord, type Submission } from "../src/executor"
 import { PublicationFailed, Publisher } from "../src/publish"
-import { ForcedCollectionFailed, RunReconciler } from "../src/reconciler"
+import { RunReconciler } from "../src/reconciler"
 import { FirstRetryDelayMs } from "../src/retry"
 import { RunBusy, RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
@@ -369,7 +365,6 @@ live("a launch from a JSON body runs the launch checks on a body of the right sh
     yield* Effect.gen(function*() {
       const engine = yield* Engine
       const refused = yield* Effect.flip(engine.launchFromJson({ repository: "example", label: "json", effort: 5 }))
-      expect(refused).toBeInstanceOf(LaunchRefused)
       expect(refused.message).toBe("Invalid launch request")
       expect(yield* engine.list).toEqual([])
       const unsupported = yield* Effect.flip(engine.launchFromJson({ repository: "example", label: "json", harness: "other" }))
@@ -401,7 +396,6 @@ live("an engine reads the configuration when it is built, and the API key from t
     const builtBeforeTheEdit = yield* Layer.build(engines)
     yield* fs.writeFileString(join(home, "ultrafuzz.toml"), config(source, DOCKER + MODAL))
     const refused = yield* Effect.flip(Effect.provide(Effect.flatMap(Engine, (engine) => engine.recover({ executor: "modal" })), builtBeforeTheEdit))
-    expect(refused).toBeInstanceOf(RecoveryRefused)
     expect(refused.message).toBe("Executor modal is not configured. Add a [modal] table to ultrafuzz.toml.")
     expect(yield* Effect.provide(Effect.flatMap(Engine, (engine) => engine.recover({ executor: "modal" })), Layer.fresh(engines))).toEqual([])
     expect(asked).toEqual(["modal"])
@@ -411,8 +405,7 @@ live("an engine reads the configuration when it is built, and the API key from t
     expect(withoutKey.message).toBe(`Set ${KEY} to an OpenRouter API key.`)
     for (const key of ["first-key-of-the-test", "second-key-of-the-test"]) {
       const failed = yield* Effect.flip(Effect.provide(launch, builtBeforeTheEdit).pipe(Effect.provideService(HostEnvironment, { [KEY]: key })))
-      expect(failed).toBeInstanceOf(LaunchFailed)
-      expect(failed).toMatchObject({ detail: "no platform in this test", platformMayHaveAcceptedRun: true })
+      expect(failed.message).toEndWith(": no platform in this test Use status to reconcile a possibly accepted launch.")
     }
     expect(keys).toEqual(["first-key-of-the-test", "second-key-of-the-test"])
   }))
@@ -586,8 +579,7 @@ live("a forced collection that throws fails the command and keeps the earlier pa
       const file = join(home, "runs", run.id, "run.json")
       yield* fs.writeFileString(file, recordOfAnotherVersion)
       const refused = yield* Effect.flip(engine.collect({ id: run.id, downloadAgain: true }))
-      expect(refused).toBeInstanceOf(ForcedCollectionFailed)
-      expect(refused).toMatchObject({ id: run.id, detail: expect.stringContaining("omitted") })
+      expect(refused.message).toContain("omitted")
       expect(refused.message).toStartWith(`Run ${run.id}: the forced collection failed (`)
       expect(refused.message).toEndWith("). The earlier package is kept, and the record is not changed.")
       expect(yield* fs.readFileString(file)).toBe(recordOfAnotherVersion)
@@ -665,7 +657,6 @@ live("a completion record with the three marks only makes each status call throw
     const { run, other, thrown, gaveUp, rows } = value
     expect(thrown).toBeInstanceOf(TypeError)
     const sentence = `Run ${run.id}: the status check failed (${thrown instanceof Error ? thrown.message : ""}).`
-    expect(gaveUp).toBeInstanceOf(WaitGaveUp)
     expect(gaveUp.message).toBe(sentence)
     expect(value.asked).toBe(1 + 4)
     expect(events).toEqual(["other Ended", "other Collected", "bare GaveUpAfterFailedStatusChecks"])
@@ -760,7 +751,6 @@ live("a wait and a watch read their limits and the first retry delay from the co
     const { value, err } = yield* processOutput(worked)
     expect(events).toEqual(["incomplete Ended", "incomplete CollectionFailed 1", "incomplete CollectionFailed 2", "incomplete GaveUpAfterFailedAttempts 2"])
     expect(value.rows).toMatchObject([{ _tag: "Watched", id: value.incomplete.id, gaveUp: true, run: { collection: { state: "failed" } } }])
-    expect(value.gaveUp).toBeInstanceOf(WaitGaveUp)
     expect(value.gaveUp.message).toBe(`Run ${value.silent.id}: the status check failed (the platform gave no answer).`)
     expect(err).toBe("Runs watched: 1. Not settled: 1. A cycle starts every 0 seconds.\n")
   }))
@@ -982,7 +972,6 @@ live("the error of a failed launch is stored and reported without a secret of th
     yield* Effect.gen(function*() {
       const engine = yield* Engine
       const failed = yield* Effect.flip(engine.launch({ repository: "example", label: "refused" }))
-      expect(failed).toBeInstanceOf(LaunchFailed)
       const [stored] = yield* engine.list
       expect(failed.message).toBe(`Run ${stored?.id}: refused with [REDACTED] and [REDACTED] Use status to reconcile a possibly accepted launch.`)
       expect(stored?.error).toBe("refused with [REDACTED] and [REDACTED]")
@@ -1025,7 +1014,6 @@ live("a secret of the host is redacted in the sentence of a failed status check,
       return { run, gaveUp, uncollected, unpublished, stored: yield* registry.read(run.id), file: yield* fs.readFileString(join(home, "runs", run.id, "run.json")) }
     }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor), publisher })), Effect.provideService(HostEnvironment, environment))
     const { value, err } = yield* processOutput(worked)
-    expect(value.gaveUp).toBeInstanceOf(WaitGaveUp)
     expect(value.gaveUp.message).toBe(`Run ${value.run.id}: the status check failed (the platform refused [REDACTED]).`)
     expect(value.uncollected.collection).toEqual({ state: "failed", path: null, report: null, error: "the download was refused for [REDACTED]" })
     expect(value.unpublished).toMatchObject({ collection: { state: "collected" }, publication: { state: "failed", error: "the push was refused for [REDACTED]" } })

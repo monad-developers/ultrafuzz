@@ -6,9 +6,9 @@ import { WorkspaceHome } from "./home"
 import { ProfileCatalog } from "./profiles"
 import { settled } from "./reconciler"
 import { FirstRetryDelayMs } from "./retry"
-import { InvalidRunId, isRunId } from "./store"
+import { invalidRunId } from "./store"
 import { defectAsFailure, sentenceOf } from "./thrown"
-import type { RunRecord } from "./types"
+import { isRunId, type RunRecord } from "./types"
 
 export const ListPatienceMs = Context.Reference<number>("ultrafuzz/DashboardListPatienceMs", { defaultValue: () => 2000 })
 
@@ -215,7 +215,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
     if (id !== undefined && request.method === "GET" && action === undefined) return json({ run: yield* engine.status(id) })
     if (id !== undefined && request.method === "POST" && action === "/cancel") return json({ run: yield* engine.cancel(id) })
     if (id !== undefined && request.method === "GET" && action === "/report") {
-      if (!isRunId(id)) return yield* new InvalidRunId({ id })
+      if (!isRunId(id)) return yield* invalidRunId(id)
       const report = Bun.file(collectedReportPath(home, id))
       if (yield* isPresent(report)) {
         return new Response(report, { headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } })

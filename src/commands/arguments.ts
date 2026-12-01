@@ -1,9 +1,9 @@
 import { resolve } from "node:path"
 import { Effect, FileSystem, Option, Predicate, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { failInSystemWords } from "../files"
-import { InvalidRunId, isRunId } from "../store"
+import { invalidRunId } from "../store"
 import { sentenceOf } from "../thrown"
-import { EXECUTORS, ExecutorName, Harness, HARNESSES, type LaunchInput } from "../types"
+import { EXECUTORS, ExecutorName, Harness, HARNESSES, isRunId, type LaunchInput } from "../types"
 
 export class ArgumentRefused extends Schema.TaggedError<ArgumentRefused>()("ArgumentRefused", { message: Schema.String }) {}
 
@@ -43,7 +43,7 @@ export const executorName = oneOf({ flag: "--executor", names: EXECUTORS, decode
 export const harnessName = oneOf({ flag: "--harness", names: HARNESSES, decode: Schema.decodeUnknownOption(Harness) })
 
 export const runId = Effect.fn("Arguments.runId")(function*(id: string) {
-  if (!isRunId(id)) return yield* new InvalidRunId({ id })
+  if (!isRunId(id)) return yield* invalidRunId(id)
   return id
 })
 
