@@ -760,7 +760,7 @@ const rootArgument = (argv: ReadonlyArray<string>): string => {
 
 const WorkerPlatform = Layer.mergeAll(BunFileSystem.layer, Subprocess.layer)
 
-const main = Effect.gen(function*() {
+export const workerEntry = Effect.gen(function*() {
   const record = yield* runWorker(rootArgument(process.argv))
   yield* Console.log(JSON.stringify({ id: record.id, status: record.status }))
 }).pipe(
@@ -770,8 +770,7 @@ const main = Effect.gen(function*() {
       yield* Console.error(sentenceOf(Cause.squash(cause)))
       return yield* new ProcessExit({ code: 1 })
     })
-  ),
-  Effect.provide(WorkerPlatform)
+  )
 )
 
-if (import.meta.main) runMain(main, { repeatedSignal: "is-ignored" })
+if (import.meta.main) runMain(Effect.provide(workerEntry, WorkerPlatform), { repeatedSignal: "is-ignored" })

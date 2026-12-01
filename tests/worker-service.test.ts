@@ -15,6 +15,7 @@ import { FIXTURE_KEY, preparedHarness, stagedJob, stagedRun, workerOn } from "./
 const live = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
 
 const WORKER_ENTRY = resolve(import.meta.dir, "../src/worker.ts")
+const ENTRY_WITH_A_READ_THAT_NEVER_ENDS = resolve(import.meta.dir, "fixtures/worker/entry-with-a-read-that-never-ends.ts")
 
 const SESSION = `echo '{"type":"text","sessionID":"ses_test"}'`
 
@@ -286,3 +287,30 @@ live("the entry prints the run and its status and exits with 0, and a root that 
       stderr: `ENOENT: no such file or directory, open '${join(absent, "worker.pid")}'\n`
     })
   }), 30_000)
+
+live("the worker process exits while an abandoned redaction pass is still running", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const subprocess = yield* Subprocess
+    const staged = yield* stagedRun({ afterVersion: () => "exit 0" })
+    const neverRead = join(staged.raw, "never-read.txt")
+    const proof = join(staged.root, "proof-of-the-read.txt")
+    yield* fs.makeDirectory(staged.raw, { recursive: true })
+    yield* fs.writeFileString(neverRead, `${FIXTURE_KEY}\n`)
+    const job = { ...staged.job, deadline_at: DateTime.formatIso(DateTime.add(yield* DateTime.now, { milliseconds: 1500 })) }
+    yield* fs.writeFileString(join(staged.root, "job.json"), JSON.stringify(job))
+    const env = { PATH: `${staged.bin}:${dirname(process.execPath)}:/usr/bin:/bin`, OPENROUTER_API_KEY: FIXTURE_KEY }
+    const command = [process.execPath, ENTRY_WITH_A_READ_THAT_NEVER_ENDS, "--never-read", neverRead, "--proof", proof, "--root", staged.root] as const
+    const done = yield* subprocess.run(command, { env, cwd: staged.root, timeout: 15_000 })
+    expect({ cutoff: done.cutoff, code: exitCode(done.ending), stdout: done.stdout, stderr: done.stderr }).toEqual({
+      cutoff: "none",
+      code: 0,
+      stdout: `{"id":"${staged.job.record.id}","status":"failed"}\n`,
+      stderr: ""
+    })
+    const lines = (yield* fs.readFileString(proof)).trim().split("\n")
+    expect([...new Set(lines)]).toEqual(["reading"])
+    expect(yield* fs.readFileString(neverRead)).toBe(`${FIXTURE_KEY}\n`)
+    const complete = JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))
+    expect(complete.omitted).toEqual([{ path: ".", reason: "Worker redaction pass stopped at the time limit; the collector redacts again before it packages" }])
+  }), 40_000)
