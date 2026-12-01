@@ -1,20 +1,20 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
-import { join, resolve } from "node:path"
-import { Clock, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Scope, Stream } from "effect"
+import { join } from "node:path"
+import { Clock, Duration, Effect, Exit, Fiber, FileSystem, Layer, Scope } from "effect"
 import { HostEnvironment } from "../src/engine"
 import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import { type DashboardOfTest, dashboardServing } from "./support/dashboard"
 import { liveLayer } from "./support/effect"
+import { heldByAnotherProcess } from "./support/lock-holder"
 import type { Executor } from "./support/platform-fakes"
 import { registryAt, temporaryDirectory, workspaceAt } from "./support/workspace"
 
 const live = liveLayer(BunFileSystem.layer)
 const withChildren = liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
 
-const HOLDER = resolve(import.meta.dir, "fixtures/registry/holder.ts")
 
 const RUN = "20261103-130000-11223344"
 
@@ -164,16 +164,6 @@ const sourceRepository = Effect.gen(function*() {
   yield* git(source, "add", ".")
   yield* git(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
   return source
-})
-
-const heldByAnotherProcess = Effect.fn("heldByAnotherProcess")(function*(file: string) {
-  const fs = yield* FileSystem.FileSystem
-  const subprocess = yield* Subprocess
-  const releaseMarker = join(yield* temporaryDirectory, "release")
-  const holder = yield* subprocess.spawn([process.execPath, HOLDER, file, releaseMarker])
-  const said = yield* holder.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead)
-  expect(said).toEqual(Option.some("held"))
-  return { release: Effect.andThen(fs.writeFileString(releaseMarker, ""), holder.closed) }
 })
 
 const PAUSES_ARE_SHORTER_BY = 25

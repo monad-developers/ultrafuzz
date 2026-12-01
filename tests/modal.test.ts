@@ -1145,7 +1145,7 @@ describe("observe", () => {
     }
   });
 
-  test("a helper whose stop is not answered is given up after two minutes, and the request counts as open until it is answered", async () => {
+  test("a helper whose stop is not answered is given up after two minutes, and the observation keeps its answer", async () => {
     const { modal, executor } = world();
     modal.store(id, { "complete.json": finished() });
     const { box, run } = modal.worker(id, 0);

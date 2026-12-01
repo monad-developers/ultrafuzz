@@ -1,19 +1,19 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { readdirSync } from "node:fs"
-import { join, resolve } from "node:path"
-import { Effect, Exit, Fiber, FileSystem, Layer, Option, Stream } from "effect"
+import { join } from "node:path"
+import { Effect, Exit, Fiber, FileSystem, Layer } from "effect"
 import lockfile from "proper-lockfile"
 import { RunBusy } from "../src/store"
 import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
+import { heldByAnotherProcess } from "./support/lock-holder"
 import { registryAt, temporaryDirectory } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
 const withChildren = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
 
-const HOLDER = resolve(import.meta.dir, "fixtures/registry/holder.ts")
 
 const ID = "20261103-120000-aabbccdd"
 
@@ -272,16 +272,6 @@ live("an update of a run whose registry lock is held gives up after about a seco
     expect(waited).toBeLessThan(5000)
     expect((yield* runs.read(ID)).state).toBe("prepared")
   }))
-
-const heldByAnotherProcess = Effect.fn("heldByAnotherProcess")(function*(file: string) {
-  const fs = yield* FileSystem.FileSystem
-  const subprocess = yield* Subprocess
-  const releaseMarker = join(yield* temporaryDirectory, "release")
-  const holder = yield* subprocess.spawn([process.execPath, HOLDER, file, releaseMarker])
-  const said = yield* holder.stdout.pipe(Stream.decodeText(), Stream.splitLines, Stream.runHead)
-  expect(said).toEqual(Option.some("held"))
-  return { release: Effect.andThen(fs.writeFileString(releaseMarker, ""), holder.closed) }
-})
 
 withChildren("an update gives up after about a second while another process holds the registry lock through the lock library itself, and goes through after the release", () =>
   Effect.gen(function*() {
