@@ -30,7 +30,7 @@ The list patience, the refresh period, the first retry delay and the idle time l
 
 Each request and each pass is a fiber in one set, the work in progress of the server.
 
-When the scope of `serve` closes, three things happen in this order. The timer stops. The server stops listening and closes its connections, so a request that was open gets no answer. Then the scope waits until the set is empty. Nothing in the set is interrupted: a launch, a cancel, a status check with its collection and the pass in work run to their end, as they do without a stop. An interruption here could leave a sandbox that the platform accepted with a record that still says `launching`.
+When the scope of `serve` closes, three things happen in this order. The timer stops. The server stops listening and closes its connections, so a request that was open gets no answer. Then the scope waits until the set is empty. Nothing in the set is interrupted: a launch, a cancel, a status check with its collection and the pass in work run to their end, as they do without a stop. An interruption here could end a launch while its source is staged, and it could end a cancel after the executor was asked to stop and before the record says `cancelled`.
 
 The wait has no time limit, because a launch can wait for an image build. The entry runner ends the process when a second signal comes more than two seconds after the first.
 
