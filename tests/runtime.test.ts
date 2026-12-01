@@ -57,6 +57,33 @@ live("a line that the program prints through Console comes after the megabyte th
     expect(result.stdout).toBe("yyyyy\nthe last line\n")
   }), SLOW)
 
+const COMMAND_LINE = resolve(import.meta.dir, "../src/cli.ts")
+
+const codeOf = (script: string, ...command: ReadonlyArray<string>) =>
+  Subprocess.use((subprocess) => subprocess.run(["sh", "-c", script, process.execPath, ...command])).pipe(
+    Effect.map((result) => [result.stderr.trim(), result.ending])
+  )
+
+const intoAFullDevice = "\"$0\" \"$@\" > /dev/full 2>/dev/null; echo \"code=$?\" >&2"
+const intoAPipeWhoseReaderIsGone = "{ sleep 0.3; \"$0\" \"$@\" 2>/dev/null; echo \"code=$?\" >&2; } | true"
+
+const onLinux = process.platform === "linux" ? live : live.skip
+
+onLinux("a program that succeeded gives exit code 1 when standard output could not be written, and another exit code stays", () =>
+  Effect.gen(function*() {
+    expect(yield* codeOf(intoAFullDevice, ENTRY, "succeed")).toEqual(["code=1", { _tag: "Exited", code: 0 }])
+    expect(yield* codeOf(intoAFullDevice, ENTRY, "megabyte-then-succeed")).toEqual(["code=1", { _tag: "Exited", code: 0 }])
+    expect(yield* codeOf(intoAFullDevice, ENTRY, "exit-4")).toEqual(["code=4", { _tag: "Exited", code: 0 }])
+    expect(yield* codeOf(intoAFullDevice, COMMAND_LINE, "--version")).toEqual(["code=1", { _tag: "Exited", code: 0 }])
+  }), SLOW)
+
+live("a program that succeeded gives exit code 1 when the reader of standard output is gone, and 0 when standard output is closed", () =>
+  Effect.gen(function*() {
+    expect(yield* codeOf(intoAPipeWhoseReaderIsGone, ENTRY, "succeed")).toEqual(["code=1", { _tag: "Exited", code: 0 }])
+    expect(yield* codeOf(intoAPipeWhoseReaderIsGone, ENTRY, "megabyte-then-succeed")).toEqual(["code=1", { _tag: "Exited", code: 0 }])
+    expect(yield* codeOf("\"$0\" \"$@\" >&-; echo \"code=$?\" >&2", ENTRY, "succeed")).toEqual(["code=0", { _tag: "Exited", code: 0 }])
+  }), SLOW)
+
 live("a failure and a defect give exit code 1 and the runner prints nothing by itself", () =>
   Effect.gen(function*() {
     expect(yield* entry("fail")).toEqual({ stdout: "", stderr: "", ending: { _tag: "Exited", code: 1 }, cutoff: "none" })

@@ -38,7 +38,7 @@ A handler ends with the failure `ProcessExit` to ask for an exit code after its 
 
 `watch` and `viewer` claim the stop request of the entry runner. A signal then is a value: `watch` completes the run in work and prints the summary, and `viewer` stops the server. Every other command is interrupted by a signal and ends with code 130 or 143. A collection in work and the last steps of a launch are not interrupted.
 
-The entry runner ends the process after each command, when both output streams are written. A request to the executor that got no answer can therefore not keep a command alive.
+The entry runner ends the process after each command: it closes both output streams, waits until each is written or has failed, and then exits. A request to the executor that got no answer can therefore not keep a command alive. When a write of standard output failed, for example on a full disk or into a pipe whose reader is gone, a command that would end with code 0 ends with code 1. The runner prints no line about it. Bun 1.4.4 reports a failed write one turn of the event loop after the stream has ended, so the runner waits that one turn before it exits; `tests/runtime.test.ts` pins the result.
 
 ## The build
 

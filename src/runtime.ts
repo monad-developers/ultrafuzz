@@ -41,13 +41,17 @@ export const makeStop = () => {
 }
 
 const exitFlushed = (code: number): void => {
+  const standardOutput = { notWritten: false }
   const closed = [process.stdout, process.stderr].map((stream) =>
     new Promise<void>((done) => {
-      stream.once("error", () => done())
-      stream.end(() => done())
+      stream.once("error", () => {
+        if (stream === process.stdout) standardOutput.notWritten = true
+        done()
+      })
+      stream.end(() => setImmediate(done))
     })
   )
-  void Promise.all(closed).then(() => process.exit(code))
+  void Promise.all(closed).then(() => process.exit(code === 0 && standardOutput.notWritten ? 1 : code))
 }
 
 export const runMain = <A, E>(program: Effect.Effect<A, E, Stop>, policy: EntryPolicy): void => {
