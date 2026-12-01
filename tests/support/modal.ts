@@ -46,7 +46,7 @@ export interface ModalWorld {
   readonly lives?: "until-the-test-ends" | "until-the-process-ends" | undefined
 }
 
-const answerAsBefore = (record: RunRecord, seen: Observation): ObservationAsBefore => {
+const answerAsBefore = (seen: Observation): ObservationAsBefore => {
   switch (seen._tag) {
     case "Completed":
       return { code: undefined, runtime_id: seen.runtimeId, complete: seen.record }
@@ -55,7 +55,7 @@ const answerAsBefore = (record: RunRecord, seen: Observation): ObservationAsBefo
     case "Exited":
       return { code: seen.code, runtime_id: seen.runtimeId, complete: null }
     case "Unknown":
-      return { code: undefined, runtime_id: record.executor.runtime_id ?? undefined, complete: null }
+      return { code: undefined, runtime_id: undefined, complete: null }
     default:
       return seen satisfies never
   }
@@ -87,7 +87,7 @@ export const modalExecutorOfTests = (errors: SdkErrorClasses) => (world: ModalWo
     contract: executor,
     prepare: async (record) => run((await executor()).prepare(record)),
     launch: async (record, staging, key) => run((await executor()).launch({ record, stagingDirectory: staging, apiKey: key })),
-    observe: async (record) => run(Effect.map((await executor()).observe(record), (seen) => answerAsBefore(record, seen))),
+    observe: async (record) => run(Effect.map((await executor()).observe(record), answerAsBefore)),
     download: async (record, destination) => run((await executor()).downloadOutputs({ record, destination })),
     cancel: async (record) => run(Effect.map((await executor()).cancel(record), (answer) => answer === "stop-requested")),
     recover: async (settings, id) => run((await executor()).recoverRecords({ config: settings, id }))

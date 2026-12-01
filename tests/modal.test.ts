@@ -876,7 +876,7 @@ describe("observe", () => {
     for (const files of [{ "run.json": record({ state: "running", last_observed_at: new Date(Date.now() - 600_000).toISOString() }) }, { "run.json": record() }, { "run.json": "{not json" }, {}] as Files[]) {
       const silent = world();
       silent.modal.store(id, files);
-      const printed = await notices(async () => { expect(await silent.executor.observe(run)).toEqual({ code: undefined, runtime_id: "sb-forgotten", complete: null }); });
+      const printed = await notices(async () => { expect(await silent.executor.observe(run)).toEqual({ code: undefined, runtime_id: undefined, complete: null }); });
       expect(printed).toBe(`Modal does not know sandbox sb-forgotten of run ${id} in app ultrafuzz, environment main. A run that was launched from another Modal workspace or environment is not visible with this profile.\n`);
       expect(await notices(async () => { for (let poll = 0; poll < 3; poll++) expect((await silent.executor.observe(run)).code).toBeUndefined(); })).toBe("");
       const second = record({ state: "running" }, other, { runtime_id: "sb-other" });
@@ -1774,7 +1774,7 @@ describe("the real SDK", () => {
     expect((await observe(() => ({ result: { status: 4, exitcode: 0 } }))).seen.code).toBe(124);
     expect((await observe(() => ({ result: { status: 3, exitcode: 0 } }))).seen.code).toBe(137);
     const unknown = await observe(notFound);
-    expect(unknown.seen).toEqual({ code: undefined, runtime_id: "sb-0123456789", complete: null });
+    expect(unknown.seen).toEqual({ code: undefined, runtime_id: undefined, complete: null });
     expect(unknown.calls.map(call => call.method)).toEqual(["sandboxWaitV2", "sandboxGetFromNameV2", "volumeGetOrCreate"]);
     expect(unknown.calls[1]!.request).toEqual({ sandboxName: id, appName: "ultrafuzz", environmentName: "main", includeTerminated: true });
     expect(unknown.calls[2]!.request).toMatchObject({ deploymentName: id, environmentName: "main", objectCreationType: 0 });
