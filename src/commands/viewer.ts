@@ -17,7 +17,7 @@ const serveDashboardUntilStopped = Effect.fn("Commands.viewer")(function*(given:
     yield* emit({ command: "viewer", fields: { url }, text: `Dashboard: ${url}` })
     yield* Deferred.await(stopRequest)
   })
-  yield* Effect.provide(served, Engine.layer)
+  yield* Effect.provide(Effect.scoped(served), Engine.layer)
 }, Effect.scoped)
 
 export const viewer = Command.make(

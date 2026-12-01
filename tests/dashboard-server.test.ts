@@ -1,7 +1,8 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
-import { Effect, FileSystem, Scope } from "effect"
+import { Effect, Exit, Fiber, FileSystem, Scope } from "effect"
+import { HostEnvironment } from "../src/engine"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import { type DashboardOfTest, dashboardServing } from "./support/dashboard"
@@ -13,19 +14,24 @@ const live = liveLayer(BunFileSystem.layer)
 
 const RUN = "20261103-130000-11223344"
 
-const CONFIG = `[defaults]
+const KEY = "ULTRAFUZZ_DASHBOARD_SERVER_TEST_KEY"
+
+const configOf = (source: string): string =>
+  `[defaults]
 harness = "opencode"
 model = "example/model"
 audit_profile = "v2/pareto"
 [openrouter]
-key_env = "ULTRAFUZZ_DASHBOARD_SERVER_TEST_KEY"
+key_env = "${KEY}"
 [docker]
 cpu = 1
 memory_mib = 1024
 timeout_seconds = 3600
 [repositories.example]
-url = "https://github.com/example/source"
+url = ${JSON.stringify(source)}
 `
+
+const CONFIG = configOf("https://github.com/example/source")
 
 const endedAndNotCollected = (id: string): RunRecord => ({
   schema: "ultrafuzz.run.v2",
@@ -53,6 +59,15 @@ const endedAndNotCollected = (id: string): RunRecord => ({
   publication: { state: "disabled", repository: null, branch: `ultrafuzz/${id}`, path: `attempts/baseline/runs/${id}`, pr_url: null }
 })
 
+const running = (id: string): RunRecord => ({
+  ...endedAndNotCollected(id),
+  state: "running",
+  status: "pending",
+  end: null,
+  exit_code: null,
+  finished_at: null
+})
+
 const refuses = async (): Promise<never> => {
   throw new Error("Simulated store failure")
 }
@@ -66,33 +81,81 @@ const freePort = Effect.promise(async () => {
   return port
 })
 
-const dashboard = Effect.fn("dashboard")(function*(options: Omit<DashboardOfTest, "home" | "port" | "executor"> & { readonly executor?: Executor } = {}) {
+interface DashboardOfThisFile extends Omit<DashboardOfTest, "home" | "port" | "executor"> {
+  readonly executor?: Executor
+  readonly config?: string
+  readonly environment?: Readonly<Record<string, string>>
+}
+
+const outcomeOf = (request: () => Promise<Response>) =>
+  Effect.promise(() =>
+    request().then(
+      (response) => `answered ${response.status}`,
+      (failure: unknown) => `no answer: ${failure instanceof Error ? failure.name : String(failure)}`
+    )
+  )
+
+const dashboard = Effect.fn("dashboard")(function*(options: DashboardOfThisFile = {}) {
+  const { config = CONFIG, environment = {}, ...served } = options
   const fs = yield* FileSystem.FileSystem
   const home = yield* temporaryDirectory
   yield* (yield* workspaceAt(home)).init
-  yield* fs.writeFileString(join(home, "ultrafuzz.toml"), CONFIG)
+  yield* fs.writeFileString(join(home, "ultrafuzz.toml"), config)
   const port = yield* freePort
-  const untilTheTestEnds = yield* Effect.scope
-  const started = yield* processOutput(Scope.provide(dashboardServing({ executor: noExecutor, ...options, home, port }), untilTheTestEnds))
+  const untilItIsStopped = yield* Scope.make()
+  const stop = Scope.close(untilItIsStopped, Exit.void)
+  yield* Effect.addFinalizer(() => stop)
+  const serving = Effect.provideService(Scope.provide(dashboardServing({ executor: noExecutor, ...served, home, port }), untilItIsStopped), HostEnvironment, environment)
+  const started = yield* processOutput(serving)
   const address = `http://127.0.0.1:${port}`
   const answerOf = (request: () => Promise<Response>) =>
     Effect.promise(async () => {
       const response = await request()
       return { status: response.status, body: await response.text() }
     })
+  const pageRequest = (body: unknown, signal?: AbortSignal): RequestInit => ({
+    method: "POST",
+    headers: { "content-type": "application/json", "x-ultrafuzz-client": "dashboard" },
+    body: JSON.stringify(body),
+    ...(signal === undefined ? {} : { signal })
+  })
   return {
     home,
     notice: started.err,
+    stop,
     get: (path: string) => answerOf(() => fetch(`${address}${path}`)),
-    post: (path: string, body: unknown) =>
-      answerOf(() =>
-        fetch(`${address}${path}`, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-ultrafuzz-client": "dashboard" },
-          body: JSON.stringify(body)
-        })
-      )
+    post: (path: string, body: unknown) => answerOf(() => fetch(`${address}${path}`, pageRequest(body))),
+    outcomeOfGet: (path: string, signal?: AbortSignal) => outcomeOf(() => fetch(`${address}${path}`, signal === undefined ? {} : { signal })),
+    outcomeOfPost: (path: string, body: unknown, signal?: AbortSignal) => outcomeOf(() => fetch(`${address}${path}`, pageRequest(body, signal)))
   }
+})
+
+const callThatIsHeld = () => {
+  const reached = Promise.withResolvers<void>()
+  const released = Promise.withResolvers<void>()
+  return {
+    enter: async (): Promise<void> => {
+      reached.resolve()
+      await released.promise
+    },
+    reached: Effect.promise(() => reached.promise),
+    release: Effect.sync(() => released.resolve())
+  }
+}
+
+const git = (cwd: string, ...args: ReadonlyArray<string>) =>
+  Effect.promise(async () => {
+    expect(await Bun.spawn(["git", ...args], { cwd, stdout: "ignore", stderr: "pipe" }).exited).toBe(0)
+  })
+
+const sourceRepository = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const source = yield* temporaryDirectory
+  yield* git(source, "init", "-q")
+  yield* fs.writeFileString(join(source, "contract.sol"), "contract Example {}\n")
+  yield* git(source, "add", ".")
+  yield* git(source, "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
+  return source
 })
 
 live("a launch from the dashboard uses the configuration as it is when the launch is requested", () =>
@@ -138,4 +201,80 @@ live("a request to the API is not cut by the idle time limit of the server, so a
     expect(answer.status).toBe(200)
     expect(answer.body).toContain(`"collection":{"state":"pending"`)
     store.resolve()
+  }), 15_000)
+
+live("a stop request waits for the status check of a run and for the collection that follows it", () =>
+  Effect.gen(function*() {
+    const download = callThatIsHeld()
+    const executor: Executor = {
+      ...noExecutor,
+      observe: async () => ({ code: 0, complete: null }),
+      download: async () => {
+        await download.enter()
+        throw new Error("Simulated store failure")
+      }
+    }
+    const { home, stop, outcomeOfGet } = yield* dashboard({ executor })
+    const runs = yield* registryAt(home)
+    yield* runs.write(running(RUN))
+    const answer = yield* Effect.forkScoped(outcomeOfGet(`/api/runs/${RUN}`))
+    yield* download.reached
+    const stopping = yield* Effect.forkScoped(stop)
+    yield* Effect.sleep("300 millis")
+    expect(stopping.pollUnsafe()).toBeUndefined()
+    expect((yield* runs.read(RUN)).collection.state).toBe("pending")
+    expect(yield* Fiber.join(answer)).toStartWith("no answer: ")
+    expect(yield* outcomeOfGet("/api/bootstrap")).toStartWith("no answer: ")
+    yield* download.release
+    yield* Fiber.join(stopping)
+    const record = yield* runs.read(RUN)
+    expect([record.state, record.collection.state]).toEqual(["finished", "failed"])
+  }))
+
+live("a stop request waits for a cancel that the executor has not answered", () =>
+  Effect.gen(function*() {
+    const cancel = callThatIsHeld()
+    const executor: Executor = {
+      ...noExecutor,
+      cancel: async () => {
+        await cancel.enter()
+        return true
+      }
+    }
+    const { home, stop, outcomeOfPost } = yield* dashboard({ executor })
+    const runs = yield* registryAt(home)
+    yield* runs.write(running(RUN))
+    yield* Effect.forkScoped(outcomeOfPost(`/api/runs/${RUN}/cancel`, {}))
+    yield* cancel.reached
+    const stopping = yield* Effect.forkScoped(stop)
+    yield* Effect.sleep("300 millis")
+    expect(stopping.pollUnsafe()).toBeUndefined()
+    expect((yield* runs.read(RUN)).end).toBeNull()
+    yield* cancel.release
+    yield* Fiber.join(stopping)
+    expect((yield* runs.read(RUN)).end).toBe("cancelled")
+  }))
+
+live("a stop request waits for a launch that the executor has not accepted, and the record has the runtime ID", () =>
+  Effect.gen(function*() {
+    const launch = callThatIsHeld()
+    const executor: Executor = {
+      ...noExecutor,
+      prepare: async () => {},
+      launch: async () => {
+        await launch.enter()
+        return "container-9"
+      }
+    }
+    const { home, stop, outcomeOfPost } = yield* dashboard({ executor, config: configOf(yield* sourceRepository), environment: { [KEY]: "not-a-real-key" } })
+    const runs = yield* registryAt(home)
+    yield* Effect.forkScoped(outcomeOfPost("/api/runs", { repository: "example", label: "one" }))
+    yield* launch.reached
+    const stopping = yield* Effect.forkScoped(stop)
+    yield* Effect.sleep("300 millis")
+    expect(stopping.pollUnsafe()).toBeUndefined()
+    expect((yield* runs.list).map((record) => [record.state, record.executor.runtime_id])).toEqual([["launching", null]])
+    yield* launch.release
+    yield* Fiber.join(stopping)
+    expect((yield* runs.list).map((record) => [record.state, record.executor.runtime_id])).toEqual([["running", "container-9"]])
   }), 15_000)

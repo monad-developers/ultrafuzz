@@ -1,5 +1,5 @@
 import { join, resolve } from "node:path"
-import { Clock, Console, Context, Deferred, Effect, Layer, Result, Schema, type Scope } from "effect"
+import { Clock, Console, Context, Deferred, Effect, FiberSet, Layer, Result, Schema, type Scope } from "effect"
 import { Workspace } from "./config"
 import { Engine, statusFailureSentence, WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW } from "./engine"
 import { WorkspaceHome } from "./home"
@@ -100,8 +100,7 @@ const collectedReportPath = (home: string, id: string): string => join(home, "ru
 const statusOfFailure = (failure: { readonly _tag: string }, path: string): number =>
   failure._tag === "RunNotFound" && path.startsWith("/api/runs/") ? 404 : 400
 
-const onePassForAllWhoAsk = Effect.fn("Dashboard.onePassForAllWhoAsk")(function*<A, E, R>(pass: Effect.Effect<A, E, R>) {
-  const scope = yield* Effect.scope
+const onePassForAllWhoAsk = Effect.fn("Dashboard.onePassForAllWhoAsk")(function*<A, E, R>(pass: Effect.Effect<A, E, R>, workInProgress: FiberSet.FiberSet) {
   const context = yield* Effect.context<R>()
   const inFlight: { pass: Deferred.Deferred<A, E> | undefined } = { pass: undefined }
   const startedOrJoined = Effect.suspend(() => {
@@ -115,7 +114,7 @@ const onePassForAllWhoAsk = Effect.fn("Dashboard.onePassForAllWhoAsk")(function*
         inFlight.pass = undefined
         return Deferred.done(mine, exit)
       }),
-      Effect.forkIn(scope),
+      FiberSet.run(workInProgress),
       Effect.andThen(Deferred.await(mine))
     )
   })
@@ -131,6 +130,8 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
   const firstRetryDelayMs = yield* FirstRetryDelayMs
   const idleTimeout = yield* StaticRequestIdleTimeoutSeconds
   const refreshPeriodMs = yield* RefreshPeriodMs
+  const workInProgress = yield* FiberSet.make()
+  yield* Effect.addFinalizer(() => FiberSet.awaitEmpty(workInProgress))
   const statusCheckFailureByRun = new Map<string, string>()
   const retryPlanByRun = new Map<string, RetryPlan>()
 
@@ -184,7 +185,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
     return listed
   })
 
-  const refresh = yield* onePassForAllWhoAsk(refreshEachRun)
+  const refresh = yield* onePassForAllWhoAsk(refreshEachRun, workInProgress)
 
   const storedAfterPatience = Effect.andThen(Effect.sleep(listPatienceMs), Effect.map(engine.list, (records) => records.map(withRefreshError)))
 
@@ -239,7 +240,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
     )
   }
 
-  const answer = Effect.runPromiseWith(yield* Effect.context<Effect.Services<ReturnType<typeof respond>>>())
+  const answer = yield* FiberSet.runtimePromise(workInProgress)<Effect.Services<ReturnType<typeof respond>>>()
 
   const server = yield* Effect.acquireRelease(
     Effect.try({
@@ -259,8 +260,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
   )
 
   const refreshWithoutAPage = Effect.catch(refresh.startedOrJoined, () => Console.error("Ultrafuzz dashboard could not refresh the run registry."))
-  const scope = yield* Effect.scope
-  yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(refreshPeriodMs), Effect.forkIn(refreshWithoutAPage, scope))))
+  yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(refreshPeriodMs), FiberSet.run(workInProgress, refreshWithoutAPage))))
   yield* Console.error(`Ultrafuzz dashboard: http://${LOOPBACK_ADDRESS}:${server.port}`)
   return { url: `http://${LOOPBACK_ADDRESS}:${port}` }
 })
