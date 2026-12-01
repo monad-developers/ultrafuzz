@@ -213,12 +213,12 @@ class ArchivePartSizeInvalid extends Schema.TaggedError<ArchivePartSizeInvalid>(
 
 type SdkFailure = ModalObjectNotFound | UntranslatedGrpcFailure | SandboxFileNotFound | SandboxFileTooLarge | ModalRequestFailed
 
-type ThrownByForeignCode = SdkFailure | ModalClientRefused | ArchiveFailed
-
 type DamagedStoredRecord = StoredRecordUnusable | StoredRecordNotJson | StoredRecordInvalid
 
 type ModalFailure =
-  | ThrownByForeignCode
+  | SdkFailure
+  | ModalClientRefused
+  | ArchiveFailed
   | DamagedStoredRecord
   | ModalCredentialsMissing
   | ModalRecordRefused
@@ -233,22 +233,23 @@ type ModalFailure =
   | StagedJobInvalid
   | FileSystemFailure
 
-const FOREIGN_TAGS: ReadonlySet<string> = new Set<ThrownByForeignCode["_tag"]>([
-  "ModalObjectNotFound",
-  "UntranslatedGrpcFailure",
-  "SandboxFileNotFound",
-  "SandboxFileTooLarge",
-  "ModalRequestFailed",
-  "ModalClientRefused",
-  "ArchiveFailed"
-])
-
-const isThrownByForeignCode = (failure: ModalFailure): failure is ThrownByForeignCode => FOREIGN_TAGS.has(failure._tag)
-
-const asThrown = (failure: ModalFailure): unknown => isThrownByForeignCode(failure) ? failure.cause : failure
+const thrownValueOrOwnFailure = (failure: ModalFailure): unknown => {
+  switch (failure._tag) {
+    case "ModalObjectNotFound":
+    case "UntranslatedGrpcFailure":
+    case "SandboxFileNotFound":
+    case "SandboxFileTooLarge":
+    case "ModalRequestFailed":
+    case "ModalClientRefused":
+    case "ArchiveFailed":
+      return failure.cause
+    default:
+      return failure
+  }
+}
 
 const failingAsExecutor = Effect.fn("ModalExecutor.failingAsExecutor")(<A, R>(self: Effect.Effect<A, ModalFailure, R>) =>
-  Effect.mapError(self, (failure) => new ExecutorFailure({ cause: asThrown(failure) }))
+  Effect.mapError(self, (failure) => new ExecutorFailure({ cause: thrownValueOrOwnFailure(failure) }))
 )
 
 type SdkPackage = typeof import("modal")
@@ -504,13 +505,22 @@ export const makeModalExecutor = Effect.gen(function*() {
   const appOf = (client: ModalClient, place: Place): Effect.Effect<App, SdkFailure> =>
     asked(() => client.apps.fromName(place.app, { ...environmentOf(place), createIfMissing: true }))
 
-  const existingVolume = (client: ModalClient, place: Place, name: string): Effect.Effect<Option.Option<Volume>, SdkFailure> =>
-    asked(() => client.volumes.fromName(name, environmentOf(place))).pipe(
+  const existingVolume = (sought: {
+    readonly client: ModalClient
+    readonly place: Place
+    readonly name: string
+  }): Effect.Effect<Option.Option<Volume>, SdkFailure> =>
+    asked(() => sought.client.volumes.fromName(sought.name, environmentOf(sought.place))).pipe(
       Effect.asSome,
       Effect.catchTag("ModalObjectNotFound", () => Effect.succeedNone)
     )
 
-  const buildImage = Effect.fn("ModalExecutor.buildImage")(function*(client: ModalClient, config: ModalRecord, app: App) {
+  const buildImage = Effect.fn("ModalExecutor.buildImage")(function*(wanted: {
+    readonly client: ModalClient
+    readonly config: ModalRecord
+    readonly app: App
+  }) {
+    const { app, client, config } = wanted
     const configured = config.image
     if (configured?.startsWith("im-")) return yield* asked(() => client.images.fromId(configured))
     const specification = configured
@@ -542,14 +552,18 @@ export const makeModalExecutor = Effect.gen(function*() {
     }
   })
 
-  const imageOf = (client: ModalClient, config: ModalRecord, app: App): Effect.Effect<Image, ModalFailure> =>
+  const imageOf = (wanted: {
+    readonly client: ModalClient
+    readonly config: ModalRecord
+    readonly app: App
+  }): Effect.Effect<Image, ModalFailure> =>
     Effect.suspend(() => {
-      const key = `${app.appId} ${config.image ?? ""}`
+      const key = `${wanted.app.appId} ${wanted.config.image ?? ""}`
       const inFlightOrBuilt = imageBuilds.get(key)
       if (inFlightOrBuilt !== undefined) return Deferred.await(inFlightOrBuilt)
       const building = Deferred.makeUnsafe<Image, ModalFailure>()
       imageBuilds.set(key, building)
-      return Effect.onExit(buildImage(client, config, app), (exit) => {
+      return Effect.onExit(buildImage(wanted), (exit) => {
         if (!Exit.isSuccess(exit)) imageBuilds.delete(key)
         return Deferred.done(building, exit)
       })
@@ -733,9 +747,13 @@ export const makeModalExecutor = Effect.gen(function*() {
     )
   })
 
-  const sandboxOfRun = Effect.fn("ModalExecutor.sandboxOfRun")(function*(client: ModalClient, config: ModalRecord, id: string) {
-    for (const lookup of lookupOrder(config)) {
-      const known = yield* polledSandbox({ client, config, id, lookup })
+  const sandboxOfRun = Effect.fn("ModalExecutor.sandboxOfRun")(function*(run: {
+    readonly client: ModalClient
+    readonly config: ModalRecord
+    readonly id: string
+  }) {
+    for (const lookup of lookupOrder(run.config)) {
+      const known = yield* polledSandbox({ ...run, lookup })
       if (Option.isSome(known)) return known
     }
     return Option.none<{ readonly handle: Sandbox; readonly exitCode: number | null }>()
@@ -812,7 +830,8 @@ export const makeModalExecutor = Effect.gen(function*() {
   }, (printing) => Effect.ignore(printing))
 
   const removeStoreUnlessSandboxMayExist = Effect.fn("ModalExecutor.removeStoreUnlessSandboxMayExist")(
-    function*(client: ModalClient, config: ModalRecord, id: string) {
+    function*(run: { readonly client: ModalClient; readonly config: ModalRecord; readonly id: string }) {
+      const { client, config, id } = run
       const sandboxWithNameOfRun = Effect.acquireRelease(
         asked(() => client.sandboxes.fromName(config.app, id, { ...environmentOf(config), includeTerminated: true })),
         (handle) => Effect.sync(() => handle.detach())
@@ -832,7 +851,7 @@ export const makeModalExecutor = Effect.gen(function*() {
       (yield* Effect.match(fs.stat(join(packageRoot, "plugins")), { onFailure: () => false, onSuccess: (info) => info.type === "Directory" }))
     if (!hasPlugins) return yield* new WorkerBundleMissing()
     const client = yield* clientWithCredentials
-    yield* imageOf(client, config, yield* appOf(client, config))
+    yield* imageOf({ client, config, app: yield* appOf(client, config) })
   }, failingAsExecutor)
 
   const launch = Effect.fn("ModalExecutor.launch")(function*(submission: Submission) {
@@ -844,12 +863,12 @@ export const makeModalExecutor = Effect.gen(function*() {
     const beforeAnythingIsCreated = Effect.gen(function*() {
       const client = yield* clientWithCredentials
       const app = yield* appOf(client, config)
-      const image = yield* imageOf(client, config, app)
+      const image = yield* imageOf({ client, config, app })
       yield* withFiles(stageRuntime({ stagingDirectory: staging, packageRoot }))
       yield* refuseUnsafeInputsAndSetModes(staging, staging)
       return { client, app, image }
     })
-    const { app, client, image } = yield* Effect.mapError(beforeAnythingIsCreated, (failure) => new LaunchNotStarted({ cause: asThrown(failure) }))
+    const { app, client, image } = yield* Effect.mapError(beforeAnythingIsCreated, (failure) => new LaunchNotStarted({ cause: thrownValueOrOwnFailure(failure) }))
 
     const fillStore = Effect.gen(function*() {
       const store = yield* asked(() => client.volumes.fromName(config.volume_name, { ...environmentOf(config), createIfMissing: true, version: 2 }))
@@ -888,13 +907,13 @@ export const makeModalExecutor = Effect.gen(function*() {
     })
 
     return yield* Effect.catch(submitted, (failed) => {
-      const cause = asThrown(failed.failure)
+      const cause = thrownValueOrOwnFailure(failed.failure)
       const store = storeAfter(failed)
       switch (store) {
         case "keep":
           return Effect.fail(failedLaunchOf("kept", cause))
         case "remove-unless-sandbox-may-exist":
-          return Effect.flatMap(removeStoreUnlessSandboxMayExist(client, config, record.id), (left) => Effect.fail(failedLaunchOf(left, cause)))
+          return Effect.flatMap(removeStoreUnlessSandboxMayExist({ client, config, id: record.id }), (left) => Effect.fail(failedLaunchOf(left, cause)))
         default:
           return store satisfies never
       }
@@ -906,7 +925,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     const client = yield* clientWithCredentials
 
     const seen = yield* Effect.gen(function*() {
-      const sandbox = yield* sandboxOfRun(client, config, record.id)
+      const sandbox = yield* sandboxOfRun({ client, config, id: record.id })
       const handle = Option.isSome(sandbox) ? sandbox.value.handle : undefined
       const atFirst: Liveness = Option.isSome(sandbox) ? livenessOf(sandbox.value.exitCode) : { _tag: "NotKnownToModal" }
       const afterStop: Liveness = handle !== undefined && atFirst._tag === "Running" && (yield* claimStoreLook(record.id))
@@ -914,7 +933,7 @@ export const makeModalExecutor = Effect.gen(function*() {
         : atFirst
       const readsStore = afterStop._tag === "Ended" ||
         (afterStop._tag === "NotKnownToModal" && (Boolean(config.runtime_id) || (yield* claimStoreLook(record.id))))
-      const store = readsStore ? yield* existingVolume(client, config, config.volume_name) : Option.none<Volume>()
+      const store = readsStore ? yield* existingVolume({ client, place: config, name: config.volume_name }) : Option.none<Volume>()
       const fromStore = Option.isNone(store) ? { complete: Option.none<RunRecord>(), liveness: afterStop } : yield* Effect.gen(function*() {
         const reader = yield* helperSandbox({
           client,
@@ -968,7 +987,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     const { destination, record } = request
     const config = yield* Effect.fromResult(modalRecordOf(record))
     const client = yield* clientWithCredentials
-    const store = yield* existingVolume(client, config, config.volume_name)
+    const store = yield* existingVolume({ client, place: config, name: config.volume_name })
     if (Option.isNone(store)) {
       return yield* new OutputsNotCollected({
         message: `Modal Volume ${config.volume_name} was not found. The outputs of run ${record.id} cannot be collected.`
@@ -1102,7 +1121,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     const records: Array<RunRecord> = []
     for (const name of names) {
       const stored = Effect.gen(function*() {
-        const store = yield* existingVolume(client, place, name)
+        const store = yield* existingVolume({ client, place, name })
         if (Option.isNone(store)) return Option.none<RunRecord>()
         const reader = yield* helperSandbox({ client, app: yield* app, store: store.value, mount: "read-only", lifetime: HELPER_SANDBOX_LIFETIME })
         const complete = yield* readStoredRecord(reader, "complete.json")
