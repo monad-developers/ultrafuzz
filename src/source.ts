@@ -231,7 +231,7 @@ export const stagingOperations = Effect.gen(function*() {
       catch: (cause) => new ArchiveNotWritten({ cause })
     })
 
-  const snapshotOfCommit = Effect.fn("SourceStaging.snapshotOfCommit")(function*(request: {
+  const cleanTreeOfCommit = Effect.fn("SourceStaging.cleanTreeOfCommit")(function*(request: {
     readonly repository: string
     readonly revision: string | undefined
     readonly destination: string
@@ -250,35 +250,38 @@ export const stagingOperations = Effect.gen(function*() {
     const commit = (yield* gitForSource({ args: ["rev-parse", "HEAD"], cwd: checkout })).trim()
     yield* materializeLfsFiles(checkout)
     const leftOutPaths = yield* copyWithoutLeftOutNames({ source: checkout, destination: clean, root: checkout, tree })
-    const archive = join(destination, ARCHIVE_FILE)
-    const stagedArchive = join(temporary, ARCHIVE_FILE)
-    yield* writeArchive(clean, stagedArchive)
-    const workspace = join(destination, WORKSPACE_DIRECTORY)
-    yield* Effect.uninterruptible(Effect.gen(function*() {
-      yield* fs.remove(workspace, { recursive: true, force: true })
-      yield* fs.rename(clean, workspace)
-      yield* fs.rename(stagedArchive, archive)
-    }))
-    return { archive, commit, workspace, leftOutPaths }
-  }, failInSystemWords, Effect.scoped)
+    return { destination, temporary, clean, commit, leftOutPaths }
+  })
+
+  const replaceWorkspace = Effect.fn("SourceStaging.replaceWorkspace")(function*(staged: { readonly destination: string; readonly clean: string }) {
+    const workspace = join(staged.destination, WORKSPACE_DIRECTORY)
+    yield* fs.remove(workspace, { recursive: true, force: true })
+    yield* fs.rename(staged.clean, workspace)
+    return workspace
+  })
 
   const prepareSource = Effect.fn("SourceStaging.prepareSource")(function*(request: {
     readonly repository: string
     readonly revision: string | undefined
     readonly destination: string
   }) {
-    const { archive, commit, leftOutPaths } = yield* snapshotOfCommit({ ...request, tree: "fresh-clone" })
-    return { archive, commit, excluded: leftOutPaths }
-  })
+    const staged = yield* cleanTreeOfCommit({ ...request, tree: "fresh-clone" })
+    const archive = join(staged.destination, ARCHIVE_FILE)
+    const stagedArchive = join(staged.temporary, ARCHIVE_FILE)
+    yield* writeArchive(staged.clean, stagedArchive)
+    yield* Effect.uninterruptible(Effect.andThen(replaceWorkspace(staged), fs.rename(stagedArchive, archive)))
+    return { archive, commit: staged.commit, excluded: staged.leftOutPaths }
+  }, failInSystemWords, Effect.scoped)
 
   const prepareDependency = Effect.fn("SourceStaging.prepareDependency")(function*(request: {
     readonly repository: string
     readonly revision: string | undefined
     readonly destination: string
   }) {
-    const { archive, commit, workspace } = yield* snapshotOfCommit({ ...request, tree: "host-directory" })
-    return { archive, commit, checkout: workspace }
-  })
+    const staged = yield* cleanTreeOfCommit({ ...request, tree: "host-directory" })
+    const checkout = yield* Effect.uninterruptible(replaceWorkspace(staged))
+    return { commit: staged.commit, checkout }
+  }, failInSystemWords, Effect.scoped)
 
   const sha256OfFile = Effect.fn("SourceStaging.sha256OfFile")(function*(path: string) {
     const hash = createHash("sha256")

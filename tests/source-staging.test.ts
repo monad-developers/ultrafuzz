@@ -54,6 +54,22 @@ live("a snapshot leaves the archive and the workspace, and a later snapshot of a
     expect(Buffer.from(yield* fs.readFile(second.archive)).equals(Buffer.from(firstArchive))).toBe(false)
   }))
 
+live("a dependency is a checkout of the commit with the rules of a host directory, and it has no archive", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staging = yield* stagingOperations
+    const { root, repository, commit } = yield* repositoryWith({ "contract.sol": "contract A {}\n", ".env": "RPC_URL=http://localhost:8545\n" })
+    const destination = join(root, "dependency-0")
+    expect(yield* staging.prepareDependency({ repository, revision: undefined, destination })).toEqual({ commit, checkout: join(destination, "workspace") })
+    expect(yield* fs.readDirectory(destination)).toEqual(["workspace"])
+    expect(yield* fs.readDirectory(join(destination, "workspace"))).toEqual(["contract.sol"])
+    yield* fs.writeFileString(join(repository, "contract.sol"), "contract B {}\n")
+    yield* fixtureGit(["commit", "-a", "-m", "Second"], repository)
+    yield* staging.prepareDependency({ repository, revision: undefined, destination })
+    expect(yield* fs.readFileString(join(destination, "workspace/contract.sol"))).toBe("contract B {}\n")
+    expect(yield* fs.readDirectory(destination)).toEqual(["workspace"])
+  }))
+
 live("two snapshots of one commit give the same archive, byte for byte", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
