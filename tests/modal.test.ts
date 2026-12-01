@@ -1,7 +1,3 @@
-// Unit tests of the Modal executor against a fake Modal client. They need no Modal account.
-// A fake Volume is a pair of local directories: the files of its writer, and the last commit, which is what a
-// read-only mount and a later mount see. The fake sandbox runs the unpack, pack and stop scripts with the local
-// sh, tar and sha256sum, so the scripts themselves are tested.
 import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
@@ -18,14 +14,11 @@ import { readRun } from "./support/workspace";
 import type { Config } from "../src/config";
 import type { RunRecord, WorkerJob } from "../src/types";
 
-// The Modal SDK reads its profile file when it is loaded. These tests must not depend on that file.
 const savedProfilePath = process.env.MODAL_CONFIG_PATH;
 process.env.MODAL_CONFIG_PATH = join(tmpdir(), "ultrafuzz-test-no-modal-profile.toml");
 const { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError } = await import("modal");
-// The gRPC library of the SDK. A test builds the errors that the SDK passes on from it.
 const { ClientError, Status } = await import("nice-grpc");
 const executorOverSdk = modalExecutorOfTests({ NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError });
-/** A Modal executor over `connect` that does not pause between two tries. */
 const modalExecutor = (world: ModalWorld) => executorOverSdk({ ...world, settings: { retryPause: Duration.zero, ...world.settings } });
 if (savedProfilePath === undefined) delete process.env.MODAL_CONFIG_PATH; else process.env.MODAL_CONFIG_PATH = savedProfilePath;
 
@@ -36,7 +29,6 @@ afterEach(() => {
   delete process.env.ULTRAFUZZ_MODAL_UNIT_KEY;
 });
 const scratch = (): string => { const path = mkdtempSync(join(tmpdir(), "ultrafuzz-modal-test-")); temporary.push(path); return path; };
-/** Run `action` and return what it wrote to stderr, so progress notices stay out of the test output. */
 async function notices(action: () => Promise<unknown>): Promise<string> {
   const write = process.stderr.write; let printed = "";
   process.stderr.write = ((chunk: string) => { printed += chunk; return true; }) as typeof process.stderr.write;
@@ -65,7 +57,6 @@ function record(changes: Partial<RunRecord> = {}, run = id, executor: Record<str
     ...changes,
   };
 }
-/** A finished record as the worker writes it to complete.json. */
 const finished = (run = id): RunRecord => record({ state: "finished", status: "succeeded", end: "completed", exit_code: 0 }, run);
 
 function listing(directory: string, prefix = ""): string[] {
@@ -74,21 +65,17 @@ function listing(directory: string, prefix = ""): string[] {
     return item.isDirectory() ? [`${path}/`, ...listing(directory, path)] : [path];
   });
 }
-/** Every regular file below `directory`, as one string. */
 function contents(directory: string): string {
   return listing(directory).filter(path => !path.endsWith("/") && lstatSync(join(directory, path)).isFile()).map(path => readFileSync(join(directory, path), "latin1")).join("\n");
 }
 
 type Files = Record<string, string | RunRecord>;
-/** What the gRPC layer throws for a status that the SDK does not translate. */
 const grpc = (code: number, text: string) => Object.assign(new Error(`/modal.client.ModalClient/SandboxWaitV2 ${text}`), { name: "ClientError", code });
 
-/** Replace directory `to` with a copy of `from`. Links, pipes and times are kept. */
 function mirror(from: string, to: string): void {
   rmSync(to, { recursive: true, force: true });
   if (Bun.spawnSync(["cp", "-a", from, to]).exitCode !== 0) throw new Error(`Could not copy ${from}`);
 }
-/** One 512-byte header and the body of an archive entry, for archives that tar itself would not write. Type "0" is a file, "1" a hard link, "2" a symbolic link to `target`, "5" a directory. */
 function tarEntry(name: string, type = "0", body = "", target = ""): Buffer {
   const header = Buffer.alloc(512);
   header.write(name, 0, 100, "latin1"); header.write(target, 157, 100, "latin1");
@@ -108,21 +95,16 @@ class FakeSandbox {
   private readOnly: boolean;
   private volume: string | null;
   execs: string[][] = [];
-  /** The options of each exec() call. */
   execOptions: Array<Record<string, unknown> | undefined> = [];
-  /** One entry for each terminate() call: whether the caller waited for the end. */
   terminated: Array<{ wait: boolean }> = [];
   detached = 0;
   reloads = 0;
-  /** Null while the sandbox runs. */
   exit: number | null = null;
   private disk = scratch();
-  /** `store` is the directory that the mount shows, `volume` the name of its Volume. */
   constructor(modal: FakeModal, sandboxId: string, options: Record<string, any>, store: string | null, readOnly: boolean, volume: string | null = null) {
     this.modal = modal; this.sandboxId = sandboxId; this.options = options; this.store = store; this.readOnly = readOnly; this.volume = volume;
   }
 
-  /** What a lookup or a creation gives to the client. Like the SDK's object, it fails after detach(), and each one is detached by itself. */
   handle(): FakeSandbox {
     let attached = true;
     return new Proxy(this, { get: (box, key) => {
@@ -132,7 +114,6 @@ class FakeSandbox {
       return typeof value === "function" ? value.bind(box) : value;
     } });
   }
-  /** The local path that stands for a path in the sandbox. */
   local(path: string, write = false): string {
     if (path === "/run-data" || path.startsWith("/run-data/")) {
       if (!this.store) throw new Error(`No Volume is mounted at /run-data in ${this.sandboxId}`);
@@ -154,9 +135,7 @@ class FakeSandbox {
     if (!lstatSync(local, { throwIfNoEntry: false })) throw new SandboxFilesystemNotFoundError(`No such file or directory: ${path}`);
     return local;
   }
-  /** The paths that stat() was asked for. */
   stats: string[] = [];
-  /** The parameters of each logs.tail() call. */
   tails: unknown[] = [];
   filesystem = {
     stat: async (path: string) => { this.stats.push(path); return this.info(this.present(path), path.split("/").pop()!); },
@@ -195,11 +174,8 @@ class FakeSandbox {
     this.modal.log.push(`exec ${this.kind} ${command[0] === "sh" ? "script" : command[0]}`);
     let code = this.modal.exits.get(command[0]!) ?? 0;
     const run = (...paths: string[]) => Bun.spawnSync(["sh", "-c", command[2]!, command[3]!, ...paths], { stdout: "ignore", stderr: "ignore" }).exitCode;
-    // The scripts get their paths as arguments, so they run here with the local paths in their place: first the
-    // unpack script (digest, archive, store), then the pack script (archive, outputs directory).
     if (code === 0 && command[0] === "sh" && command.length === 7) code = run(command[4]!, this.local(command[5]!), this.local(command[6]!, true));
     else if (code === 0 && command[0] === "sh" && command.length === 6) code = run(this.local(command[4]!), this.local(command[5]!));
-    // On a version 2 Volume, sync on the mount point commits.
     if (code === 0 && command[0] === "sync" && this.volume && !this.readOnly) this.modal.commit(this.volume);
     return { wait: async () => { if (this.modal.waitFailure) throw this.modal.waitFailure; return code; }, stderr: { readText: async () => this.modal.stderr } };
   }
@@ -209,8 +185,6 @@ class FakeSandbox {
     this.modal.log.push(`terminate ${this.kind}`);
     if (this.modal.terminateFailure) throw this.modal.terminateFailure;
     this.exit ??= 137;
-    // Modal commits when a sandbox with a writable mount ends. Only a caller that waits can count on it, and
-    // even then another sandbox can need a reload to see it.
     if (this.volume && !this.readOnly) { if (params?.wait && !this.modal.delayed) this.modal.commit(this.volume); else this.modal.pending.add(this.volume); }
     return params?.wait ? this.exit : undefined;
   }
@@ -221,20 +195,13 @@ class FakeSandbox {
   }
 }
 
-/** A small model of the Modal client. It records every call. */
 class FakeModal {
   profile: Record<string, string | undefined> = { tokenId: "ak-test", tokenSecret: "as-test" };
-  /** The order of the calls that matter. */
   log: string[] = [];
-  /** Volume name to the directory with the files of its writer. A test writes there what a worker would write. */
   stores = new Map<string, string>();
-  /** The same directory for every Volume that ever existed, also after it was deleted. */
   directories = new Map<string, string>();
-  /** Volume name to the directory with its last commit. */
   committed = new Map<string, string>();
-  /** Volumes with a commit that shows only after the next reloadVolumes(). */
   pending = new Set<string>();
-  /** When true, the commit at the end of a sandbox is not visible at once, also for a caller that waited. */
   delayed = false;
   volumeRequests: Array<{ name: string; params?: Record<string, unknown> | undefined }> = [];
   deleted: Array<{ name: string; params?: Record<string, unknown> | undefined }> = [];
@@ -244,31 +211,22 @@ class FakeModal {
   lookups: Array<{ app: string; name: string; params?: Record<string, unknown> | undefined }> = [];
   builds: Array<{ base: string; commands: string[]; app: string }> = [];
   imageIds: string[] = [];
-  /** What each secrets.fromObject() call received. The returned object does not hold it. */
   secretEntries: Array<Record<string, string>> = [];
-  /** The bytes of each file that copyFromLocal sent. */
   uploads: Buffer[] = [];
   listed: Array<{ name: string; createdAt: number; legacy?: boolean }> = [];
   listRequests: Array<{ environmentName: string; pagination: { maxObjects: number; createdBefore: number } }> = [];
-  /** The remote path of every copyToLocal() call. */
   copies: string[] = [];
-  /** When set, copyToLocal() gives these bytes in place of the remote file. */
   archive?: Buffer;
-  /** What logs.tail() gives for a worker sandbox. */
   output: string[] = [];
   logFailure?: Error | undefined;
-  /** Exit codes of commands, by their first word. */
   exits = new Map<string, number>();
   stderr = "";
   corrupt = false;
   unavailable = false;
-  /** Every build fails with `buildFailure`. The errors in `buildFailures` come first, one for each build. */
   buildFailure?: Error | undefined;
   buildFailures: Error[] = [];
   copyFailure?: Error;
-  /** When set, copyToLocal() writes its file only after this promise. */
   copyWait?: Promise<void> | undefined;
-  /** What the wait for the end of a command throws, as the SDK does at the time limit of the command. */
   waitFailure?: Error;
   pollFailure?: Error;
   lookupFailure?: Error;
@@ -279,7 +237,6 @@ class FakeModal {
   get client() { return this as unknown as InstanceType<typeof ModalClient>; }
   workers() { return this.boxes.filter(box => box.options.name); }
   helpers() { return this.boxes.filter(box => !box.options.name); }
-  /** A Volume that already exists, with these files in its last commit. Returns the directory of its writer. */
   store(name: string, files: Files = {}): string {
     const directory = scratch();
     this.stores.set(name, directory); this.directories.set(name, directory); this.committed.set(name, scratch());
@@ -290,9 +247,7 @@ class FakeModal {
     this.commit(name);
     return directory;
   }
-  /** Commit a Volume: read-only mounts and later mounts now see the files of its writer. */
   commit(name: string): void { this.pending.delete(name); mirror(this.directories.get(name)!, this.committed.get(name)!); }
-  /** The worker sandbox of a run, as a launch leaves it. The last commit of a worker that has ended is visible. Returns the record with its runtime ID. */
   worker(run = id, exit: number | null = null): { box: FakeSandbox; run: RunRecord } {
     const box = new FakeSandbox(this, `sb-worker-${run}`, { name: run }, this.stores.get(run) ?? null, false, this.stores.has(run) ? run : null);
     box.exit = exit;
@@ -331,7 +286,6 @@ class FakeModal {
       }
       return this.volume(name, false);
     },
-    // The directory stays, so a test can look at what a failed launch left in it.
     delete: async (name: string, params?: Record<string, unknown>) => { this.deleted.push({ name, params }); this.stores.delete(name); },
   };
   sandboxes = {
@@ -340,7 +294,6 @@ class FakeModal {
       if (failure) throw failure;
       const mount = params.volumes?.["/run-data"] as { name: string; readOnly: boolean } | undefined;
       const volume = mount && this.stores.has(mount.name) ? mount.name : null;
-      // A new mount starts from the last commit: files that no commit holds are not there.
       if (volume && !mount!.readOnly) mirror(this.committed.get(volume)!, this.stores.get(volume)!);
       const box = new FakeSandbox(this, `sb-${this.boxes.length + 1}`, { ...params, app: app.appId, image }, volume && (mount!.readOnly ? this.committed : this.stores).get(volume)!, !!mount?.readOnly, volume);
       this.boxes.push(box);
@@ -348,7 +301,6 @@ class FakeModal {
       this.log.push(`create ${params.name ? "worker" : "helper"}`);
       return box.handle();
     },
-    // Like the SDK, fromId asks the server nothing. A sandbox that Modal does not know fails at its first request.
     fromId: async (sandboxId: string) => this.boxes.find(box => box.sandboxId === sandboxId)?.handle()
       ?? { sandboxId, poll: async () => { throw grpc(5, "NOT_FOUND: Sandbox not found"); }, detach: () => {} },
     fromName: async (app: string, name: string, params?: Record<string, unknown>) => {
@@ -360,7 +312,6 @@ class FakeModal {
     },
   };
   cpClient = {
-    // Newest first, at most maxObjects, and only Volumes that are older than createdBefore (0 means no bound).
     volumeList: async (request: { environmentName: string; pagination: { maxObjects: number; createdBefore: number } }) => {
       this.listRequests.push(request);
       const { maxObjects, createdBefore } = request.pagination;
@@ -372,7 +323,6 @@ class FakeModal {
   };
 }
 
-/** A package root with a small Dockerfile, a worker bundle and one plugin. */
 function packageRoot(dockerfile = 'FROM example/base:1\nARG TOOL=1\nRUN install \\\n  tool\nCOPY dist/worker.js /opt/ultrafuzz/worker.js\nWORKDIR /run-data\nCMD ["bun"]\n'): string {
   const directory = join(scratch(), "package");
   mkdirSync(join(directory, "dist"), { recursive: true });
@@ -382,7 +332,6 @@ function packageRoot(dockerfile = 'FROM example/base:1\nARG TOOL=1\nRUN install 
   writeFileSync(join(directory, "plugins/plugin.js"), "// plugin\n");
   return directory;
 }
-/** A staged run as the core leaves it, with a script, a private file and a link inside the profile. */
 function staged(run = id): string {
   const directory = join(scratch(), "staging");
   mkdirSync(join(directory, "profile/skills"), { recursive: true });
@@ -401,9 +350,7 @@ function world() {
   const modal = new FakeModal();
   return { modal, executor: modalExecutor({ connect: () => modal.client, packageRoot: packageRoot() }) };
 }
-/** The mounts of a sandbox as "<volume>:<rw|ro>", by mount point. */
 const mounts = (box: FakeSandbox) => Object.fromEntries(Object.entries(box.options.volumes as Record<string, { name: string; readOnly: boolean }>).map(([path, volume]) => [path, `${volume.name}:${volume.readOnly ? "ro" : "rw"}`]));
-/** A read-only helper that was stopped without a wait and released. */
 function expectReader(box: FakeSandbox, volume = id): void {
   expect(mounts(box)).toEqual({ "/run-data": `${volume}:ro` });
   expect(box.terminated).toEqual([{ wait: false }]);
@@ -417,28 +364,23 @@ describe("launch", () => {
     let runtime = "";
     const printed = await notices(async () => { await executor.prepare(run); runtime = await executor.launch(run, staging, key); });
 
-    // One build for prepare and launch together, announced once, from the Dockerfile without its COPY and CMD lines.
     expect(modal.builds).toEqual([{ base: "example/base:1", commands: ["ARG TOOL=1", "RUN install    tool", "WORKDIR /run-data"], app: "ap-ultrafuzz" }]);
     expect(printed.match(/Building the worker image on Modal from example\/base:1\./g)).toHaveLength(1);
     expect(modal.appRequests.length).toBeGreaterThan(0);
     for (const request of modal.appRequests) expect(request).toEqual({ name: "ultrafuzz", params: { environment: "main", createIfMissing: true } });
 
-    // The helper: small, short-lived, with the new version 2 Volume mounted for writing.
     expect(modal.volumeRequests[0]).toEqual({ name: id, params: { environment: "main", createIfMissing: true, version: 2 } });
     expect(modal.helpers()).toHaveLength(1);
     const helper = modal.helpers()[0]!;
     const { volumes: _helperVolumes, ...helperOptions } = helper.options;
     expect(helperOptions).toEqual({ command: ["sleep", "1800"], cpu: 0.25, memoryMiB: 256, timeoutMs: 1_800_000, app: "ap-ultrafuzz", image: expect.objectContaining({ base: "debian:bookworm-slim", commands: [] }) });
     expect(mounts(helper)).toEqual({ "/run-data": `${id}:rw` });
-    // One archive is sent. The unpack script gets its digest, and the store is committed at the end.
     expect(modal.uploads).toHaveLength(1);
     expect(helper.execs).toHaveLength(2);
     expect(helper.execs[0]!.slice(0, 2)).toEqual(["sh", "-c"]);
     expect(helper.execs[0]!.slice(3)).toEqual(["sh", createHash("sha256").update(modal.uploads[0]!).digest("hex"), "/tmp/ultrafuzz-staging.tar", "/run-data"]);
     expect(helper.execs[1]).toEqual(["sync", "/run-data"]);
-    // Each command has a time limit: without one the SDK waits for ever when the helper ends under the command.
     expect(helper.execOptions).toEqual([{ stdout: "ignore", timeoutMs: 900_000 }, { stdout: "ignore", timeoutMs: 900_000 }]);
-    // The two start files are written after the unpack and before the commit.
     const at = (entry: string) => modal.log.indexOf(entry);
     expect(at("exec helper script")).toBeGreaterThanOrEqual(0);
     expect(at("write helper job.json")).toBeGreaterThan(at("exec helper script"));
@@ -449,7 +391,6 @@ describe("launch", () => {
     expect(existsSync(helper.local("/tmp/ultrafuzz-staging.tar"))).toBe(false);
     expect(existsSync(`${staging}.tar`)).toBe(false);
 
-    // The store holds the staged run, the runtime and the two start files. Modes and the inside link are kept.
     const store = modal.stores.get(id)!;
     expect(listing(store)).toEqual(["job.json", "profile/", "profile/alias.mdx", "profile/prompt.mdx", "profile/skills/", "profile/skills/check.sh", "prompt.txt", "run.json", "runtime/", "runtime/plugins/", "runtime/plugins/plugin.js", "runtime/worker.js", "source.tar.gz"]);
     expect(lstatSync(join(store, "profile/skills/check.sh")).mode & 0o777).toBe(0o755);
@@ -463,7 +404,6 @@ describe("launch", () => {
     expect(Date.parse(job.deadline_at)).toBeLessThanOrEqual(Date.now() + 3600_000);
     expect(JSON.parse(readFileSync(join(store, "run.json"), "utf8"))).toEqual(job.record);
 
-    // The worker: started after the helper is gone, with exactly these options.
     expect(modal.workers()).toHaveLength(1);
     const worker = modal.workers()[0]!;
     expect(runtime).toBe(worker.sandboxId);
@@ -478,7 +418,6 @@ describe("launch", () => {
     expect(worker.execs).toEqual([]);
     expect(worker.terminated).toEqual([]);
 
-    // The key is in the secret and nowhere else: no option, command, uploaded byte or stored file holds it.
     expect(modal.secretEntries).toEqual([{ OPENROUTER_API_KEY: key }]);
     expect(JSON.stringify([modal.boxes.map(box => [box.options, box.execs]), modal.log, modal.volumeRequests, modal.builds, runtime, printed])).not.toContain(key);
     expect(Buffer.concat(modal.uploads).toString("latin1")).not.toContain(key);
@@ -523,14 +462,12 @@ describe("launch", () => {
   });
 
   test("a build stream that breaks is joined again, and only a real build failure points to the build log", async () => {
-    // The SDK passes on the gRPC error of the stream that waits for the build.
     const { modal, executor } = world();
     modal.buildFailures = [new ClientError("/modal.client.ModalClient/ImageJoinStreaming", Status.UNAVAILABLE, "connection reset"), grpc(13, "INTERNAL: stream closed")];
     const printed = await notices(() => executor.prepare(record()));
     expect(modal.builds).toHaveLength(3);
     expect(printed.match(/Building the worker image/g)).toHaveLength(1);
 
-    // The tries end. The error then says that the build itself did not fail.
     const broken = world();
     broken.modal.buildFailure = grpc(14, "UNAVAILABLE: connection refused");
     let failure: unknown;
@@ -539,7 +476,6 @@ describe("launch", () => {
     expect((failure as Error).message).not.toContain("build log");
     expect(broken.modal.builds).toHaveLength(5);
 
-    // An error that a new try cannot repair is passed on at once, as it is.
     const denied = world();
     denied.modal.buildFailure = grpc(7, "PERMISSION_DENIED: no access to the app");
     await notices(async () => { expect(await denied.executor.prepare(record()).catch(error => error)).toBe(denied.modal.buildFailure); });
@@ -560,12 +496,10 @@ describe("launch", () => {
     const { modal, executor } = world();
     modal.exits.set("sync", 1);
     modal.stderr = "sync: error syncing '/run-data': Input/output error\n";
-    // The stop of the helper fails as well. The first error is the one that is reported.
     modal.terminateFailure = new Error("terminate failed");
     let failure: unknown;
     const printed = await notices(async () => { failure = await executor.launch(record(), staged(), key).catch(error => error); });
     expect((failure as Error).message).toBe("Could not persist run inputs (exit 1): sync: error syncing '/run-data': Input/output error");
-    // No worker sandbox was asked for and the store is removed, so the error says that nothing of the run is left.
     expect(failure).toBeInstanceOf(LaunchNotStarted);
     expect(printed).toContain("Could not stop Modal helper sandbox sb-1; Modal ends it within 30 minutes. terminate failed");
     expect(modal.helpers()).toHaveLength(1);
@@ -606,7 +540,6 @@ describe("launch", () => {
     expect(modal.workers()).toEqual([]);
     expect(modal.deleted.map(item => item.name)).toEqual([id]);
 
-    // A store that Modal did not remove can still be there: the error stays a plain one, and the core keeps the run open.
     const kept = world();
     kept.modal.createFailure = params => params.name ? new Error("Insufficient capacity to create sandbox.") : undefined;
     kept.modal.volumes.delete = async () => { throw new Error("delete failed"); };
@@ -614,7 +547,6 @@ describe("launch", () => {
     expect((failure as Error).message).toBe("Insufficient capacity to create sandbox.");
     expect(failure).not.toBeInstanceOf(LaunchNotStarted);
 
-    // A failure before the store exists leaves nothing: a missing bundle, or an image that cannot be built.
     const early = new FakeModal(), root = packageRoot();
     rmSync(join(root, "dist/worker.js"));
     failure = await modalExecutor({ connect: () => early.client, packageRoot: root }).launch(record({}, id, { image: "im-ready" }), staged(), key).catch(error => error);
@@ -627,18 +559,16 @@ describe("launch", () => {
     const { modal, executor } = world();
     modal.createFailure = params => {
       if (!params.name) return undefined;
-      modal.worker(id); // The request reached Modal, and only the answer was lost.
+      modal.worker(id);
       return new Error("connection reset");
     };
     let failure: unknown;
     await notices(async () => { failure = await executor.launch(record(), staged(), key).catch(error => error); });
     expect((failure as Error).message).toBe("connection reset");
-    // The run can be alive, so this is not the error of a launch that left nothing.
     expect(failure).not.toBeInstanceOf(LaunchNotStarted);
     expect(modal.deleted).toEqual([]);
     expect(modal.stores.has(id)).toBe(true);
 
-    // The same holds when Modal cannot say whether such a sandbox exists.
     const unsure = world();
     unsure.modal.createFailure = params => params.name ? new Error("connection reset") : undefined;
     unsure.modal.lookupFailure = grpc(14, "UNAVAILABLE: connection refused");
@@ -646,7 +576,6 @@ describe("launch", () => {
     expect(unsure.modal.lookups).toHaveLength(1);
     expect(unsure.modal.deleted).toEqual([]);
 
-    // After a transient error Modal can have accepted the worker sandbox, and one "not found" by name is not proof. The store is kept.
     for (const code of [1, 2, 4, 13, 14]) {
       const accepted = world();
       accepted.modal.createFailure = params => params.name ? grpc(code, "the answer was lost") : undefined;
@@ -657,7 +586,6 @@ describe("launch", () => {
       expect(accepted.modal.deleted).toEqual([]);
       expect(listing(accepted.modal.stores.get(id)!)).toContain("job.json");
     }
-    // The same error before the worker sandbox was requested, or an error with a clear answer, leaves nothing to keep.
     const early = world();
     early.modal.createFailure = params => params.name ? undefined : grpc(14, "UNAVAILABLE: connection reset");
     await notices(async () => { await expect(early.executor.launch(record(), staged(), key)).rejects.toThrow("UNAVAILABLE"); });
@@ -708,7 +636,6 @@ describe("launch", () => {
   });
 
   test("two launches at the same time share one image build and one announcement", async () => {
-    /** Keep every image build of `modal` in flight until the returned function is called. */
     const heldBuilds = (modal: FakeModal): () => void => {
       let release!: () => void;
       const released = new Promise<void>(done => { release = done; });
@@ -720,7 +647,6 @@ describe("launch", () => {
       modal.images.fromRegistry = tag => held(fromRegistry(tag));
       return release;
     };
-    /** Both launches have asked for the app, so both wait for the image. */
     const bothWait = async (modal: FakeModal) => {
       for (let turn = 0; turn < 400 && modal.appRequests.length < 2; turn++) await Bun.sleep(5);
       await Bun.sleep(20);
@@ -736,7 +662,6 @@ describe("launch", () => {
     expect(modal.builds).toHaveLength(1);
     expect(printed.match(/Building the worker image/g)).toHaveLength(1);
 
-    // A build that fails is the failure of both launches, and the next launch builds again.
     const failing = world();
     failing.modal.buildFailure = grpc(7, "PERMISSION_DENIED: no access to the app");
     const failed = heldBuilds(failing.modal);
@@ -762,21 +687,17 @@ describe("observe", () => {
     modal.store(id, { "run.json": record() });
     const { box, run } = modal.worker();
     expect(await executor.observe(run)).toEqual({ code: null, runtime_id: box.sandboxId, complete: null });
-    // The worker writes the record just before it exits. The run ends when the sandbox ends.
     writeFileSync(join(modal.stores.get(id)!, "complete.json"), JSON.stringify(finished()));
     expect(await executor.observe(run)).toEqual({ code: null, runtime_id: box.sandboxId, complete: null });
-    // A read that fails changes nothing: the exit code is what counts.
     modal.unavailable = true;
     expect(await executor.observe(run)).toEqual({ code: null, runtime_id: box.sandboxId, complete: null });
     expect(modal.helpers()).toEqual([]);
     expect(box.terminated).toEqual([]);
     expect(box.detached).toBe(3);
     expect(modal.lookups).toEqual([]);
-    // The store of a running sandbox is looked at once a minute at most, not at every observation.
     expect(box.stats).toEqual(["/run-data/complete.json"]);
     expect(box.execs).toEqual([]);
 
-    // A look that never ends, as when the sandbox ends under it, does not hold the observation. It counts as "no file".
     const hanging = new FakeModal();
     hanging.store(id, { "complete.json": finished() });
     const hung = hanging.worker();
@@ -786,15 +707,12 @@ describe("observe", () => {
     expect(await modalExecutor({ connect: () => hanging.client, packageRoot: packageRoot(), settings: { fileLookTimeout: Duration.millis(50) } }).observe({ ...hung.run, end: "cancelled" })).toEqual({ code: null, runtime_id: hung.box.sandboxId, complete: null });
     expect(Date.now() - started).toBeLessThan(5000);
     expect(hung.box.terminated).toEqual([]);
-    // The two looks, for the record and for the marker of the cancellation, are still open. A look that fails later
-    // changes nothing.
     expect(pending).toHaveLength(2);
     pending.shift()!(new Error("The sandbox has ended."));
     await Bun.sleep(1);
     pending.shift()!(new Error("The sandbox has ended."));
     await Bun.sleep(1);
 
-    // A worker that has just written its record gets the time to exit by itself.
     const ending = world();
     ending.modal.store(id, { "complete.json": finished() });
     const last = ending.modal.worker();
@@ -813,7 +731,6 @@ describe("observe", () => {
     expect(box.terminated).toEqual([{ wait: true }]);
     expectReader(modal.helpers()[0]!);
 
-    // The commit at the end of the sandbox is not visible at once. The record was seen in the sandbox, so the look waits for it.
     const late = world();
     const uncommitted = late.modal.store(id);
     writeFileSync(join(uncommitted, "complete.json"), JSON.stringify(finished()));
@@ -824,7 +741,6 @@ describe("observe", () => {
     expect(late.modal.helpers()[0]!.reloads).toBe(1);
     expect(slow.box.tails).toEqual([]);
 
-    // A stop that fails is tried again at the next observation.
     const failing = world();
     utimesSync(join(failing.modal.store(id, { "complete.json": finished() }), "complete.json"), old, old);
     const stuck = failing.modal.worker();
@@ -834,7 +750,7 @@ describe("observe", () => {
     expect(failing.modal.helpers()).toEqual([]);
   });
 
-  test("an ended worker with a completion record is read through a read-only helper", async () => {
+  test("an ended worker with a completion record is read through a read-only helper, and its store is looked up, never created", async () => {
     const { modal, executor } = world();
     modal.store(id, { "complete.json": finished() });
     const { box, run } = modal.worker(id, 0);
@@ -844,7 +760,6 @@ describe("observe", () => {
     expect(modal.helpers()[0]!.reloads).toBe(0);
     expect(box.execs).toEqual([]);
     expect(box.tails).toEqual([]);
-    // An existing store is looked up, never created.
     expect(modal.volumeRequests).toEqual([{ name: id, params: { environment: "main" } }]);
   });
 
@@ -852,13 +767,11 @@ describe("observe", () => {
     const { modal, executor } = world();
     const store = modal.store(id, { "run.json": record() });
     const { run } = modal.worker(id, 0);
-    // The worker wrote the record. The commit that holds it shows at the second reload.
     writeFileSync(join(store, "complete.json"), JSON.stringify(finished()));
     modal.onReload = count => { if (count === 2) modal.commit(id); };
     expect((await executor.observe(run)).complete).toEqual(finished());
     expect(modal.helpers()[0]!.reloads).toBe(2);
 
-    // The look ends: a store that never shows the record gives a plain "no record".
     const never = world();
     never.modal.store(id);
     expect(await never.executor.observe(never.modal.worker(id, 0).run)).toMatchObject({ code: 0, complete: null });
@@ -867,7 +780,6 @@ describe("observe", () => {
   });
 
   test("a worker that ended with an error gets the same looks for a late commit; without a record its last output is printed", async () => {
-    // The platform stopped the worker after it wrote its record. The commit that holds the record shows at the second reload.
     const late = world();
     const store = late.modal.store(id, { "run.json": record() });
     const stopped = late.modal.worker(id, 124);
@@ -882,12 +794,10 @@ describe("observe", () => {
     modal.output = ["cp: cannot stat '/run-data/runtime/.'", ": No such file or directory\n"];
     const { box, run } = modal.worker(id, 137);
     const printed = await notices(async () => { expect(await executor.observe(run)).toEqual({ code: 137, runtime_id: box.sandboxId, complete: null }); });
-    // A worker that was killed wrote no record. The looks end after five reloads.
     expect(modal.helpers()[0]!.reloads).toBe(5);
     expect(box.tails).toEqual([{ entries: 40 }]);
     expect(printed).toBe(`Run ${id} ended with code 137 and without a completion record. The last output of its sandbox:\ncp: cannot stat '/run-data/runtime/.': No such file or directory\n`);
 
-    // The output is first aid only. Without it, or when Modal cannot give it, the answer is the same.
     for (const failure of [undefined, new Error("logs are not available")]) {
       const silent = world();
       silent.modal.store(id);
@@ -896,7 +806,6 @@ describe("observe", () => {
       expect(await notices(async () => { expect(await silent.executor.observe(ended.run)).toEqual({ code: 3, runtime_id: ended.box.sandboxId, complete: null }); })).toBe("");
       expect(ended.box.tails).toHaveLength(1);
     }
-    // A clean exit without a record is not a failed start.
     const clean = world();
     clean.modal.store(id);
     const exited = clean.modal.worker(id, 0);
@@ -915,7 +824,6 @@ describe("observe", () => {
   test("one \"not found\" for a runtime ID does not end a run: the name is asked, and a worker that still writes its record is running", async () => {
     const run = record({ state: "running" }, id, { runtime_id: "sb-forgotten" });
     const lookup = { app: "ultrafuzz", name: id, params: { environment: "main", includeTerminated: true } };
-    // Modal knows the sandbox by the name of the run.
     const { modal, executor } = world();
     modal.store(id, { "run.json": record() });
     const { box } = modal.worker();
@@ -925,26 +833,21 @@ describe("observe", () => {
     box.exit = 0;
     expect(await executor.observe(run)).toMatchObject({ code: 0, runtime_id: box.sandboxId });
 
-    // Modal knows no such sandbox, but the worker wrote its record a moment ago.
     const beating = world();
     beating.modal.store(id, { "run.json": record({ state: "running", last_observed_at: new Date(Date.now() - 20_000).toISOString() }) });
     expect(await notices(async () => { expect(await beating.executor.observe(run)).toEqual({ code: null, runtime_id: "sb-forgotten", complete: null }); })).toBe("");
     expect(beating.modal.lookups).toEqual([lookup]);
     expectReader(beating.modal.helpers()[0]!);
 
-    // A record that is old, absent or not readable proves nothing. The answer is "unknown", with one line that says where Modal was asked.
     for (const files of [{ "run.json": record({ state: "running", last_observed_at: new Date(Date.now() - 600_000).toISOString() }) }, { "run.json": record() }, { "run.json": "{not json" }, {}] as Files[]) {
       const silent = world();
       silent.modal.store(id, files);
       const printed = await notices(async () => { expect(await silent.executor.observe(run)).toEqual({ code: undefined, runtime_id: "sb-forgotten", complete: null }); });
       expect(printed).toBe(`Modal does not know sandbox sb-forgotten of run ${id} in app ultrafuzz, environment main. A run that was launched from another Modal workspace or environment is not visible with this profile.\n`);
-      // One line for a row of such answers: `wait` asks every 5 seconds for the 30 minutes before the run is recorded as lost.
       expect(await notices(async () => { for (let poll = 0; poll < 3; poll++) expect((await silent.executor.observe(run)).code).toBeUndefined(); })).toBe("");
-      // Another run gets its own line.
       const second = record({ state: "running" }, other, { runtime_id: "sb-other" });
       expect(await notices(async () => { await silent.executor.observe(second); await silent.executor.observe(second); })).toBe(printed.replace("sb-forgotten", "sb-other").replace(id, other));
     }
-    // An answer that knows the run arms the line again: a process that lives long, such as the dashboard, writes it for the next row.
     const again = world();
     const beat = (age: number) => again.modal.store(id, { "run.json": record({ state: "running", last_observed_at: new Date(Date.now() - age).toISOString() }) });
     beat(600_000);
@@ -953,7 +856,6 @@ describe("observe", () => {
     expect(await notices(async () => { expect((await again.executor.observe(run)).code).toBeNull(); })).toBe("");
     beat(600_000);
     expect((await notices(async () => { await again.executor.observe(run); await again.executor.observe(run); })).match(/Modal does not know sandbox/g)).toHaveLength(1);
-    // Any other answer to the second question stays an error.
     const failing = world();
     failing.modal.lookupFailure = grpc(14, "UNAVAILABLE: connection refused");
     await expect(failing.executor.observe(run)).rejects.toThrow("UNAVAILABLE");
@@ -962,7 +864,6 @@ describe("observe", () => {
   test("a launch that left no sandbox and no store is unknown to Modal", async () => {
     const { modal, executor } = world();
     expect(await executor.observe(record())).toEqual({ code: undefined, runtime_id: undefined, complete: null });
-    // Without a runtime ID the sandbox is looked up by the run ID, also among ended sandboxes.
     expect(modal.lookups).toEqual([{ app: "ultrafuzz", name: id, params: { environment: "main", includeTerminated: true } }]);
     expect(modal.boxes).toEqual([]);
   });
@@ -974,18 +875,14 @@ describe("observe", () => {
     expect(modal.lookups).toHaveLength(3);
     expect(modal.helpers()).toHaveLength(1);
     expectReader(modal.helpers()[0]!);
-    // No worker has ended, so there is no late commit to wait for: the store is not loaded again.
     expect(modal.helpers()[0]!.reloads).toBe(0);
-    // A completion record that is there is found at the first look.
     const done = world();
     done.modal.store(id, { "complete.json": finished() });
     expect(await done.executor.observe(record())).toEqual({ code: undefined, runtime_id: undefined, complete: finished() });
-    // A record with a runtime ID is not held back: "unknown" ends its run, so each answer comes from a new look.
     const known = world(), run = record({ state: "running" }, id, { runtime_id: "sb-forgotten" });
     known.modal.store(id);
     await notices(async () => { await known.executor.observe(run); await known.executor.observe(run); });
     expect(known.modal.helpers()).toHaveLength(2);
-    // A sandbox that Modal does not know gets one look for each answer, also without a record in the store.
     expect(known.modal.helpers().map(box => box.reloads)).toEqual([0, 0]);
   });
 
@@ -993,17 +890,14 @@ describe("observe", () => {
     const { modal, executor } = world();
     const store = modal.store(id, { "run.json": record() });
     const { box, run } = modal.worker(id, 124);
-    // The host ended the run without a completion record. Each later status asks again.
     const ended: RunRecord = { ...run, state: "finished", status: "failed", end: "error", exit_code: 124, unrecorded: true };
     for (let look = 0; look < 2; look++) expect(await executor.observe(ended)).toEqual({ code: 124, runtime_id: box.sandboxId, complete: null });
     expect(modal.helpers().map(helper => helper.reloads)).toEqual([0, 0]);
     for (const helper of modal.helpers()) expectReader(helper);
-    // A record that shows later is found by the one look of a later status.
     writeFileSync(join(store, "complete.json"), JSON.stringify(finished()));
     modal.commit(id);
     expect(await executor.observe(ended)).toEqual({ code: undefined, runtime_id: box.sandboxId, complete: finished() });
     expect(modal.helpers()[2]!.reloads).toBe(0);
-    // The same run while the host still has it as running gets the wait: its worker has just ended.
     const fresh = world();
     fresh.modal.store(id, { "run.json": record() });
     expect(await fresh.executor.observe(fresh.modal.worker(id, 124).run)).toMatchObject({ code: 124, complete: null });
@@ -1022,7 +916,6 @@ describe("observe", () => {
       [path => writeFileSync(path, "{not json"), ""],
       [path => writeFileSync(path, JSON.stringify({ ...finished(), schema: "ultrafuzz.run.v1" })), "Invalid v0.2 run record"],
       [path => mkdirSync(path), "Invalid stored run record"],
-      // One byte more than the largest record that is read. The file is sparse.
       [path => { writeFileSync(path, ""); truncateSync(path, 16 * 1024 * 1024 + 1); }, "Invalid stored run record"],
     ];
     for (const [plant, reason] of plants) {
@@ -1030,14 +923,12 @@ describe("observe", () => {
         const { modal, executor } = world();
         plant(join(modal.store(id), "complete.json"));
         const { box, run } = modal.worker(id, exit);
-        // The engine can then end the run and collect its outputs. No time is spent on a record that a new read cannot repair.
         const printed = await notices(async () => { expect(await executor.observe(run)).toEqual({ code: exit, runtime_id: box.sandboxId, complete: null }); });
         expect(printed).toStartWith(`The completion record of run ${id} cannot be used (${reason}`);
         expect(printed.match(/cannot be used/g)).toHaveLength(1);
         expect(printed).toEndWith("The run is handled as a run without one.\n");
         expect(modal.helpers()[0]!.reloads).toBe(0);
         expectReader(modal.helpers()[0]!);
-        // A run that the host has already ended is asked again by each status. The line is not written again.
         expect(await notices(async () => { expect(await executor.observe({ ...run, state: "finished" })).toEqual({ code: exit, runtime_id: box.sandboxId, complete: null }); })).toBe("");
       }
     }
@@ -1072,7 +963,6 @@ describe("observe", () => {
     expect(hung.box.terminated).toEqual([{ wait: true }]);
     expectReader(overdue.modal.helpers()[0]!);
 
-    // Within the grace period the worker is left to export. Without a cancellation the marker means nothing.
     const fresh = world();
     marker(fresh.modal.store(id), 120);
     const stopping = fresh.modal.worker();
@@ -1104,7 +994,6 @@ describe("observe", () => {
       expect(box.stats).toEqual(["/run-data/complete.json", "/run-data/complete.json"]);
     } finally { setSystemTime(); }
 
-    // A launch without a sandbox: its store is read by a second helper after the minute.
     const launching = world();
     launching.modal.store(id, { "run.json": record() });
     await launching.executor.observe(record());
@@ -1116,7 +1005,6 @@ describe("observe", () => {
       expect(launching.modal.helpers()).toHaveLength(2);
     } finally { setSystemTime(); }
 
-    // A sandbox that stayed alive after its record and could not be stopped is asked to stop again, one minute later.
     const failing = world();
     const old = new Date(Date.now() - 120_000);
     utimesSync(join(failing.modal.store(id, { "complete.json": finished() }), "complete.json"), old, old);
@@ -1134,7 +1022,6 @@ describe("observe", () => {
   });
 
   test("only a fault of the stored record makes a run a run without a record: a fault of the request stays an error", async () => {
-    // The SDK reads the answer of its own stat command as JSON, and some of its errors start with "Invalid".
     for (const fault of [new SyntaxError("Unexpected token < in JSON at position 0"), new Error("Invalid file descriptor: 7")]) {
       const { modal, executor } = world();
       modal.store(id, { "complete.json": finished() });
@@ -1164,11 +1051,9 @@ describe("observe", () => {
     const contract = await executor.contract();
     let seen: unknown;
     const printed = await notices(async () => {
-      // The clock of the test moves by two minutes each time the executor waits for two minutes.
       const paced = Effect.flatMap(TestTime.TestTime, time => time.pace(contract.observe(run), 120_000));
       seen = await Effect.runPromise(Effect.provide(paced, Layer.merge(TestTime.layer, ProcessConsole)));
     });
-    // The stop that got no answer did not change the answer of the observation.
     expect(seen).toEqual({ _tag: "Completed", record: finished(), runtimeId: box.sandboxId });
     expect(printed).toBe("Could not stop Modal helper sandbox sb-2; Modal ends it within 30 minutes. The stop request was not answered in 2 minutes.\n");
     expectReader(modal.helpers()[0]!);
@@ -1200,37 +1085,31 @@ describe("download", () => {
     const destination = join(scratch(), "collected");
     const omitted = await executor.download(record({ state: "finished" }), destination);
     expect(byPath(omitted)).toEqual([{ path: "raw/outside-link", reason }, { path: "raw/pipe", reason }, { path: "raw/sessions-link", reason }]);
-    // Only the outputs directory is copied, and no link is created on this machine. A hard link arrives as a file.
     expect(listing(destination)).toEqual(["raw/", "raw/empty.txt", "raw/hollow/", "raw/report.md", "raw/same-report.md", "raw/sessions/", "raw/sessions/a/", "raw/sessions/a/b.json", "raw/tool.sh", "run.yml"]);
     for (const path of listing(destination)) expect(lstatSync(join(destination, path)).isSymbolicLink()).toBe(false);
     expect(readFileSync(join(destination, "raw/report.md"), "utf8")).toBe("# Report\n");
     expect(readFileSync(join(destination, "raw/same-report.md"), "utf8")).toBe("# Report\n");
     expect(readFileSync(join(destination, "raw/sessions/a/b.json"), "utf8")).toBe('{"deep":true}');
     expect(readFileSync(join(destination, "raw/empty.txt"), "utf8")).toBe("");
-    // The modes of the store are not taken over.
     expect(lstatSync(join(destination, "raw/tool.sh")).mode & 0o7777).toBe(0o644);
     expect(lstatSync(join(destination, "raw/sessions")).mode & 0o7777).toBe(0o755);
-    // One helper packs the outputs on its own disk, with a time limit, and one file is copied. The local archive is removed.
     expect(modal.helpers()).toHaveLength(1);
     const helper = modal.helpers()[0]!;
     expectReader(helper);
     expect(helper.execs).toHaveLength(1);
     expect(helper.execs[0]!.slice(0, 2)).toEqual(["sh", "-c"]);
     expect(helper.execs[0]!.slice(3)).toEqual(["sh", "/tmp/ultrafuzz-outputs.tar", "/run-data/outputs"]);
-    // The time of a collection grows with the outputs. So this helper lives for 6 hours at most, not 30 minutes, and the pack has 2 hours.
     expect(helper.execOptions).toEqual([{ stdout: "ignore", timeoutMs: 7_200_000 }]);
     expect(helper.options).toMatchObject({ command: ["sleep", "21600"], timeoutMs: 21_600_000, cpu: 0.25, memoryMiB: 256 });
-    // One part, and the copy that finds no second part.
     expect(modal.copies).toEqual(["/tmp/ultrafuzz-outputs.tar.0000", "/tmp/ultrafuzz-outputs.tar.0001"]);
     expect(existsSync(`${destination}.tar.part`)).toBe(false);
     expect(existsSync(`${destination}.tar`)).toBe(false);
   });
 
-  test("the number of requests does not grow with the number of files", async () => {
+  test("the number of requests does not grow with the number of files, and names longer than 100 bytes, with spaces or in other alphabets arrive unchanged", async () => {
     const { modal, executor } = world();
     const files: Files = {};
     for (let index = 0; index < 300; index++) files[`outputs/raw/part-${index % 40}/file-${index}.txt`] = `content ${index}`;
-    // Names that need more than the 100 bytes of a plain archive header, and names with spaces and other alphabets, arrive unchanged.
     const long = `raw/${"d".repeat(120)}/${"f".repeat(130)}.txt`, spaced = "raw/two words/na\u00efve \u0444\u0430\u0439\u043b.txt";
     files[`outputs/${long}`] = "long"; files[`outputs/${spaced}`] = "spaced";
     modal.store(id, files);
@@ -1243,7 +1122,6 @@ describe("download", () => {
     expect(modal.helpers()[0]!.execs).toHaveLength(1);
     expect(modal.copies).toHaveLength(2);
 
-    // An archive above the size that Modal copies in one piece travels in parts and is joined on this machine.
     const small = modalExecutor({ connect: () => modal.client, packageRoot: packageRoot(), settings: { copyPartSize: "64K" } }), again = join(scratch(), "collected");
     modal.copies.length = 0;
     expect(await small.download(record({ state: "finished" }), again)).toEqual([]);
@@ -1254,11 +1132,10 @@ describe("download", () => {
     await expect(modalExecutor({ connect: () => modal.client, packageRoot: packageRoot(), settings: { copyPartSize: "1M; rm -rf /" } }).contract()).rejects.toThrow("Invalid archive part size");
   });
 
-  test("an archive with a name that could leave the destination is rejected before anything is written", async () => {
+  test("an archive with a name that could leave the destination, an archive that is cut off and a file that is no archive are rejected before anything is written", async () => {
     const good = tarEntry("./raw/report.md", "0", "# Report\n");
     for (const entry of [
       tarEntry("../escape"), tarEntry("/etc/absolute"), tarEntry("./raw/../../escape"), tarEntry("raw/..", "5"), tarEntry("..", "5"),
-      // A name that this machine does not write does not hide a path that leaves the destination.
       tarEntry("./raw/back\\slash/../../../escape"),
     ]) {
       const { modal, executor } = world();
@@ -1269,8 +1146,6 @@ describe("download", () => {
       expect(listing(root)).toEqual(["collected/"]);
       expectReader(modal.helpers()[0]!);
     }
-    // A name with a backslash or a control character cannot leave the destination. It is left out and recorded in an
-    // escaped form, and the other files are collected. Docker has no such rule: it writes the name as it is.
     const odd = world();
     odd.modal.store(id, outputs);
     odd.modal.archive = Buffer.concat([good, tarEntry("line\nbreak", "0", "a"), tarEntry("./raw/workspace/my\\ notes.txt", "0", "b"), tarEntry("./raw/tab\tname", "0", "c"),
@@ -1284,7 +1159,6 @@ describe("download", () => {
     expect(listing(kept)).toEqual(["collected/", "collected/raw/", "collected/raw/report.md"]);
     expect(readFileSync(join(collected, "raw/report.md"), "utf8")).toBe("# Report\n");
 
-    // A link in the archive is never created, so an entry below its name becomes a plain file in a plain directory.
     const { modal, executor } = world();
     modal.store(id, outputs);
     modal.archive = Buffer.concat([good, tarEntry("./raw/link", "2", "", "/etc"), tarEntry("./raw/hard", "1", "", "/etc/hostname"), tarEntry("./raw/link/inside.txt", "0", "inside"), tarEnd]);
@@ -1293,19 +1167,17 @@ describe("download", () => {
     expect(listing(root)).toEqual(["collected/", "collected/raw/", "collected/raw/link/", "collected/raw/link/inside.txt", "collected/raw/report.md"]);
     expect(lstatSync(join(destination, "raw/link")).isDirectory()).toBe(true);
 
-    // An archive that is cut off, or that is no archive, fails the collection.
     for (const bytes of [Buffer.concat([good, tarEntry("./raw/cut.txt", "0", "x".repeat(2000)).subarray(0, 900)]), Buffer.alloc(10240), Buffer.from("not an archive")]) {
       const cut = world();
       cut.modal.store(id, outputs);
       cut.modal.archive = bytes;
       const parent = scratch(), target = join(parent, "collected");
       await expect(cut.executor.download(record({ state: "finished" }), target)).rejects.toThrow("TAR_");
-      // The first read found the fault, so no file of the archive was written.
       expect(listing(parent)).toEqual(["collected/"]);
     }
   });
 
-  test("a worker that wrote no outputs gives an empty directory", async () => {
+  test("a worker that wrote no outputs gives an empty directory, and an outputs entry that is a link is not followed", async () => {
     const { modal, executor } = world();
     modal.store(id, { "run.json": record() });
     const destination = join(scratch(), "collected");
@@ -1313,7 +1185,6 @@ describe("download", () => {
     expect(listing(destination)).toEqual([]);
     expectReader(modal.helpers()[0]!);
 
-    // An outputs entry that is a link is not followed: nothing from outside the outputs directory is packed.
     const linked = world();
     symlinkSync("/etc", join(linked.modal.store(id), "outputs"));
     linked.modal.commit(id);
@@ -1355,7 +1226,6 @@ describe("download", () => {
   });
 
   test("a pack or a copy that does not end in its time is an error that names the run and the Volume", async () => {
-    // The SDK ends the wait for the pack command at its time limit, with a text that names no cause.
     const slow = world();
     slow.modal.store(id, outputs);
     slow.modal.waitFailure = new Error("Deadline exceeded while waiting for exec 0123");
@@ -1364,7 +1234,6 @@ describe("download", () => {
     expect(listing(root)).toEqual(["collected/"]);
     expectReader(slow.modal.helpers()[0]!);
 
-    // The SDK sets no limit for a copy, and it waits for ever when the helper ends under it. The copy has a limit of its own.
     const modal = new FakeModal();
     modal.store(id, outputs);
     let arrive!: () => void;
@@ -1373,14 +1242,11 @@ describe("download", () => {
     const failure = await modalExecutor({ connect: () => modal.client, packageRoot: packageRoot(), settings: { fileLookTimeout: Duration.millis(50), copyTimeout: Duration.millis(60) } }).download(record({ state: "finished" }), destination).catch(error => error) as Error;
     expect(failure.message).toBe(`The outputs of run ${id} were not copied in 0 minutes. They stay in Modal Volume ${id}.`);
     expect(Date.now() - started).toBeLessThan(5000);
-    // The helper is stopped, and nothing of the copy is left beside the destination.
     expectReader(modal.helpers()[0]!);
     expect(listing(directory)).toEqual(["collected/"]);
-    // The request is still open. The copy ends after all and writes its part. The part is removed again.
     arrive();
     await Bun.sleep(20);
     expect(listing(directory)).toEqual(["collected/"]);
-    // What an earlier collection left when its process ended in a copy is removed by the next collection of the run.
     writeFileSync(`${destination}.tar.0a1b2c3d.part`, "old part");
     writeFileSync(join(directory, ".modal-sandbox-fs-tmp-0011223344556677"), "old copy");
     writeFileSync(join(directory, "run.json"), "{}");
@@ -1392,12 +1258,10 @@ describe("download", () => {
   test("each collection has its own part file: a late copy of an earlier collection does not change a later collection", async () => {
     const modal = new FakeModal();
     const store = modal.store(id, outputs);
-    // The copy of the first collection does not end in its time. Its request stays open.
     let arriveFirst!: () => void;
     modal.copyWait = new Promise(done => { arriveFirst = done; });
     const directory = scratch(), destination = join(directory, "collected");
     await expect(modalExecutor({ connect: () => modal.client, packageRoot: packageRoot(), settings: { fileLookTimeout: Duration.millis(50), copyTimeout: Duration.millis(60) } }).download(record({ state: "finished" }), destination)).rejects.toThrow(`The outputs of run ${id} were not copied in 0 minutes.`);
-    // The outputs change, so the archive of the second collection is not the archive of the first one.
     writeFileSync(join(store, "outputs/raw/report.md"), "# Second report\n");
     modal.commit(id);
     let arriveSecond!: () => void;
@@ -1405,14 +1269,10 @@ describe("download", () => {
     const second = modalExecutor({ connect: () => modal.client, packageRoot: packageRoot() }).download(record({ state: "finished" }), destination);
     for (let turn = 0; turn < 400 && modal.copies.length < 2; turn++) await Bun.sleep(5);
     expect(modal.copies).toEqual(["/tmp/ultrafuzz-outputs.tar.0000", "/tmp/ultrafuzz-outputs.tar.0000"]);
-    // The copy of the second collection writes its part. Then the late copy of the first collection writes its part
-    // and removes it, before the second collection reads. With one name for both, the second collection would read
-    // the archive of the first one, or no file.
     arriveSecond(); arriveFirst();
     expect(await second).toEqual([]);
     expect(readFileSync(join(destination, "raw/report.md"), "utf8")).toBe("# Second report\n");
     await Bun.sleep(20);
-    // No part of the two collections is left beside the destination.
     expect(listing(directory).filter(path => !path.startsWith("collected/"))).toEqual([]);
   });
 });
@@ -1420,9 +1280,7 @@ describe("download", () => {
 describe("cancel", () => {
   test("nothing is done when Modal has no sandbox for the run, or when it has ended, and the result says which", async () => {
     const absent = world();
-    // Modal knows no sandbox: the result is false, and the core decides what that means.
     expect(await absent.executor.cancel(record())).toBe(false);
-    // A runtime ID that Modal does not know is not the last word. The name of the run is asked as well, as in observe.
     expect(await absent.executor.cancel(record({}, id, { runtime_id: "sb-forgotten" }))).toBe(false);
     expect(absent.modal.lookups).toHaveLength(2);
     expect(absent.modal.boxes).toEqual([]);
@@ -1430,7 +1288,6 @@ describe("cancel", () => {
     const { modal, executor } = world();
     modal.store(id);
     const { box, run } = modal.worker(id, 0);
-    // A sandbox that has ended is known. Nothing is left to stop.
     expect(await executor.cancel(run)).toBe(true);
     expect(box.execs).toEqual([]);
     expect(box.terminated).toEqual([]);
@@ -1457,7 +1314,6 @@ describe("cancel", () => {
     expect(box.execs[0]!.slice(0, 2)).toEqual(["sh", "-c"]);
     expect(box.execs[0]).toHaveLength(3);
     expect(box.execs[0]![2]).toContain("touch /run-data/cancelled");
-    // The command has a time limit: without one the SDK waits for ever when the sandbox ends under it.
     expect(box.execOptions).toEqual([{ stdout: "ignore", stderr: "ignore", timeoutMs: 60_000 }]);
     expect(box.terminated).toEqual([]);
     expect(box.detached).toBe(1);
@@ -1465,12 +1321,11 @@ describe("cancel", () => {
     expect(modal.helpers()).toEqual([]);
   });
 
-  test("the stop script marks the store, signals the worker and later kills a worker that ignores the signal", async () => {
+  test("the stop script marks the store, signals the worker, later kills a worker that ignores the signal, and never passes a worker.pid that is not a number to kill", async () => {
     const { modal, executor } = world();
     const store = modal.store(id);
     const { box, run } = modal.worker();
     await executor.cancel(run);
-    // The script runs here on a stand-in worker that this test started. The store is a local directory and the grace period is zero.
     const script = box.execs[0]![2]!.replaceAll("/run-data", store).replace("sleep 300;", "sleep 1;");
     expect(script).not.toContain("/run-data");
     expect(script).toContain("sleep 1; kill -KILL");
@@ -1482,13 +1337,11 @@ describe("cancel", () => {
       writeFileSync(join(store, "worker.pid"), `${worker.pid}\n`);
       expect(Bun.spawnSync(["sh", "-c", script], { stdout: "ignore", stderr: "ignore" }).exitCode).toBe(0);
       await worker.exited;
-      // SIGTERM came first and reached the worker. The watchdog then ended the worker that kept running.
       expect(readFileSync(join(store, "signal"), "utf8")).toBe("term\n");
       expect(worker.signalCode).toBe("SIGKILL");
       expect(existsSync(join(store, "cancelled"))).toBe(true);
     } finally { worker.kill("SIGKILL"); }
 
-    // A worker.pid that is not a number is never passed to kill. The marker is still written.
     const hostile = modal.store(other);
     writeFileSync(join(hostile, "worker.pid"), "12x4\n");
     expect(Bun.spawnSync(["sh", "-c", box.execs[0]![2]!.replaceAll("/run-data", hostile)], { stdout: "ignore", stderr: "ignore" }).exitCode).toBe(1);
@@ -1514,7 +1367,6 @@ describe("cancel", () => {
 });
 
 describe("interruption", () => {
-  /** Start a launch in a fiber that the test can interrupt. */
   async function launching(executor: ReturnType<typeof world>["executor"], staging: string) {
     const contract = await executor.contract();
     return Effect.runFork(Effect.provide(contract.launch({ record: record(), stagingDirectory: staging, apiKey: key }), ProcessConsole));
@@ -1538,7 +1390,6 @@ describe("interruption", () => {
       await interruption;
       expect(ended).toBe(true);
     });
-    // Modal accepted the worker. The store is kept, and nobody asked whether a sandbox with the name of the run exists.
     expect(modal.workers()).toHaveLength(1);
     expect(modal.secretEntries).toEqual([{ OPENROUTER_API_KEY: key }]);
     expect(modal.deleted).toEqual([]);
@@ -1553,7 +1404,6 @@ describe("interruption", () => {
     const unpacking = new Promise<void>(done => { started = done; });
     modal.sandboxes.create = async (app, image, params) => {
       const helper = await create(app, image, params);
-      // The unpack command never ends.
       modal.boxes.at(-1)!.exec = async command => { modal.boxes.at(-1)!.execs.push(command); started(); return { wait: () => new Promise<number>(() => {}), stderr: { readText: async () => "" } }; };
       return helper;
     };
@@ -1567,14 +1417,12 @@ describe("interruption", () => {
     expect(modal.helpers()[0]!.terminated).toEqual([{ wait: true }]);
     expect(modal.helpers()[0]!.detached).toBe(1);
     expect(existsSync(`${staging}.tar`)).toBe(false);
-    // An interruption is not a failed launch: no worker is requested, no secret is made, and the store is not removed.
     expect(modal.workers()).toEqual([]);
     expect(modal.secretEntries).toEqual([]);
     expect(modal.lookups).toEqual([]);
     expect(modal.deleted).toEqual([]);
   });
 
-  /** Start a launch as the engine does: the caller allows no interruption and records the sandbox ID that it gets. */
   async function launchingForTheEngine(executor: ReturnType<typeof world>["executor"], staging: string) {
     const contract = await executor.contract();
     const handedBack: Array<string> = [];
@@ -1631,7 +1479,7 @@ describe("interruption", () => {
 });
 
 describe("recover", () => {
-  test("one run is read from its store without a listing", async () => {
+  test("one run is read from its store without a listing, from run.json when it has not finished", async () => {
     const { modal, executor } = world();
     modal.store(id, { "complete.json": finished(), "run.json": record() });
     expect(await executor.recover(settings, id)).toEqual([finished()]);
@@ -1639,12 +1487,10 @@ describe("recover", () => {
     expectReader(modal.helpers()[0]!);
     expect(modal.volumeRequests).toEqual([{ name: id, params: { environment: "main" } }]);
 
-    // A run that has not finished has only run.json.
     const active = world();
     active.modal.store(id, { "run.json": record({ state: "running" }) });
     expect(await active.executor.recover(settings, id)).toEqual([record({ state: "running" })]);
 
-    // No store, or a store whose record names another run, another Volume or another executor, gives nothing.
     const absent = world();
     expect(await absent.executor.recover(settings, id)).toEqual([]);
     expect(absent.modal.boxes).toEqual([]);
@@ -1657,11 +1503,10 @@ describe("recover", () => {
     await expect(world().executor.recover({ ...settings, modal: undefined })).rejects.toThrow("Executor modal is not configured. Add a [modal] table to ultrafuzz.toml.");
   });
 
-  test("the listing is followed over more than 100 Volumes", async () => {
+  test("the listing is followed over more than 100 Volumes, and only a Volume that is named like a run is mounted", async () => {
     const { modal, executor } = world();
     const runs = new Map([[4, "20261126-000004-aaaaaaaa"], [150, "20261126-000150-bbbbbbbb"], [229, "20261126-000229-cccccccc"]]);
     for (let index = 0; index < 230; index++) {
-      // Index 0 is the newest Volume. Most Volumes belong to other work and are never mounted.
       modal.listed.push({ name: runs.get(index) ?? `dataset-${index}`, createdAt: 1_800_000_000 - index * 10, legacy: index === 150 || index === 99 });
     }
     for (const run of runs.values()) modal.store(run, { "complete.json": finished(run) });
@@ -1697,13 +1542,11 @@ describe("recover", () => {
     expect(recovered).toEqual([finished(good)]);
     expect(printed).toContain(`Skipped Modal Volume ${garbled}: `);
     expect(printed).toContain(`Skipped Modal Volume ${old}: Invalid v0.2 run record`);
-    // Every helper was stopped, also the ones that read a bad record. The listed Volume that is gone needs none.
     expect(modal.helpers()).toHaveLength(3);
     for (const helper of modal.helpers()) expect(helper.terminated).toEqual([{ wait: false }]);
 
     await expect(executor.recover(settings, garbled)).rejects.toThrow();
     await expect(executor.recover(settings, old)).rejects.toThrow("Invalid v0.2 run record");
-    // A failure that is not about the content of a store stops the listing.
     modal.unavailable = true;
     await expect(executor.recover(settings)).rejects.toThrow("The Sandbox is unavailable");
   });
@@ -1731,12 +1574,10 @@ describe("through the engine", () => {
     expect((await engine.status(run.id)).state).toBe("running");
     expect(modal.helpers().every(helper => helper.terminated.length === 1)).toBe(true);
 
-    // A cancellation reaches the worker through its own sandbox. Nothing is stopped by force and nothing is deleted.
     expect((await engine.cancel(run.id)).end).toBe("cancelled");
     expect(worker.execs).toHaveLength(1);
     expect(worker.terminated).toEqual([]);
 
-    // The worker writes its outputs and the completion record to the store and exits.
     const job = JSON.parse(readFileSync(join(store, "job.json"), "utf8")) as WorkerJob;
     for (const [path, text] of Object.entries({ "outputs/prompt.txt": "Audit.", "outputs/raw/report.md": "# Report\nNo findings.\n", "outputs/raw/transcript.jsonl": '{"text":"work"}\n', "outputs/raw/profile/prompt.mdx": "Audit." })) {
       mkdirSync(dirname(join(store, path)), { recursive: true });
@@ -1752,13 +1593,11 @@ describe("through the engine", () => {
     expect(done.omitted.map(item => item.path)).toContain("raw/outside-link");
     expect(contents(join(home, "runs", run.id))).not.toContain(key);
 
-    // The registry entry is lost. The Volume brings the run back, and it collects again.
     rmSync(join(home, "runs", run.id), { recursive: true });
     modal.listed.push({ name: run.id, createdAt: 1_800_000_000 });
     expect((await engine.recover()).map(found => found.id)).toEqual([run.id]);
     expect((await engine.status(run.id)).collection.state).toBe("collected");
 
-    // Every helper was stopped, only helpers were stopped, and the key went to Modal as a secret only.
     expect(modal.helpers().length).toBeGreaterThanOrEqual(4);
     for (const helper of modal.helpers()) expect(helper.terminated).toHaveLength(1);
     expect(worker.terminated).toEqual([]);
@@ -1770,7 +1609,6 @@ describe("through the engine", () => {
 });
 
 describe("the real SDK", () => {
-  /** A real Modal client whose requests to the Modal API end in `answers`. Nothing leaves this machine. */
   function transport(answers: Record<string, (request: any) => unknown>) {
     const calls: Array<{ method: string; request: any }> = [];
     const stub = new Proxy({}, { get: (_target, method: string) => async (request: any) => {
@@ -1792,7 +1630,6 @@ describe("the real SDK", () => {
   test("prepare sends the app lookup and one image build with the Dockerfile instructions", async () => {
     const { calls, client } = transport(basics);
     await notices(() => modalExecutor({ connect: () => client, packageRoot: packageRoot() }).prepare(record()));
-    // The SDK builds the base image first and then all instructions as one layer on top of it.
     expect(calls.map(call => call.method)).toEqual(["appGetOrCreate", "environmentGetOrCreate", "imageGetOrCreate", "imageGetOrCreate"]);
     expect(calls[0]!.request).toMatchObject({ appName: "ultrafuzz", environmentName: "main", objectCreationType: 1 });
     expect(calls[2]!.request).toMatchObject({ appId: "ap-test", builderVersion: "2025.06", forceBuild: false });
@@ -1804,7 +1641,6 @@ describe("the real SDK", () => {
   });
 
   test("the SDK accepts the sandbox options of a launch, and the key travels only as a secret", async () => {
-    // The options are the ones a launch gives to sandboxes.create(). The fake client recorded them.
     const { modal, executor } = world();
     await notices(() => executor.launch(record({}, id, { timeout_seconds: 86_400 }), staged(), key));
     const { calls, client } = transport(basics);
@@ -1827,7 +1663,6 @@ describe("the real SDK", () => {
       volumeMounts: [{ volumeId: "vo-test", mountPath: "/run-data", allowBackgroundCommits: true, readOnly: false }],
     });
     expect(worker.request.definition.idleTimeoutSecs).toBeUndefined();
-    // The key is a secret source of the request. It is not in the sandbox definition, and no stored Secret is made for it.
     expect(worker.request.secretSources).toEqual([{ env: { contents: { OPENROUTER_API_KEY: key } } }]);
     expect(JSON.stringify(worker.request.definition)).not.toContain(key);
     expect(calls.map(call => call.method)).not.toContain("secretGetOrCreate");
@@ -1848,24 +1683,20 @@ describe("the real SDK", () => {
       const printed = await notices(async () => { seen = await modalExecutor({ connect: () => client, packageRoot: packageRoot() }).observe(run); });
       return { calls, seen, printed };
     };
-    // Running: no result yet. The look at the store cannot reach the sandbox here, and that changes nothing.
     const running = await observe(() => ({ result: undefined }));
     expect(running.seen).toEqual({ code: null, runtime_id: "sb-0123456789", complete: null });
     expect(running.calls[0]).toEqual({ method: "sandboxWaitV2", request: { sandboxId: "sb-0123456789", timeout: 0 } });
     expect(running.calls.map(call => call.method)).not.toContain("volumeGetOrCreate");
-    // Ended by itself, ended by Modal's timeout, and stopped.
     expect((await observe(() => ({ result: { status: 1, exitcode: 0 } }))).seen).toEqual({ code: 0, runtime_id: "sb-0123456789", complete: null });
     expect((await observe(() => ({ result: { status: 2, exitcode: 3 } }))).seen.code).toBe(3);
     expect((await observe(() => ({ result: { status: 4, exitcode: 0 } }))).seen.code).toBe(124);
     expect((await observe(() => ({ result: { status: 3, exitcode: 0 } }))).seen.code).toBe(137);
-    // A sandbox that Modal does not know: the gRPC error of the SDK is read as "unknown". The name of the run and the store are asked.
     const unknown = await observe(notFound);
     expect(unknown.seen).toEqual({ code: undefined, runtime_id: "sb-0123456789", complete: null });
     expect(unknown.calls.map(call => call.method)).toEqual(["sandboxWaitV2", "sandboxGetFromNameV2", "volumeGetOrCreate"]);
     expect(unknown.calls[1]!.request).toEqual({ sandboxName: id, appName: "ultrafuzz", environmentName: "main", includeTerminated: true });
     expect(unknown.calls[2]!.request).toMatchObject({ deploymentName: id, environmentName: "main", objectCreationType: 0 });
     expect(unknown.printed).toContain("Modal does not know sandbox sb-0123456789");
-    // Any other gRPC error stays an error.
     await expect(observe(() => { throw new ClientError("/modal.client.ModalClient/SandboxWaitV2", Status.UNAVAILABLE, "connection refused"); })).rejects.toThrow("UNAVAILABLE");
   });
 
@@ -1888,11 +1719,9 @@ describe("credentials", () => {
       modal.profile = profile;
       const failure = await executor.prepare(record()).catch(error => error) as Error;
       expect(failure.message).toBe(message);
-      // The message names where credentials go and holds no part of a credential.
       for (const value of Object.values(profile)) expect(failure.message).not.toContain(value);
       expect(modal.appRequests).toEqual([]);
       expect(modal.builds).toEqual([]);
-      // Every other operation fails the same way.
       await expect(executor.observe(record())).rejects.toThrow(message);
       await expect(executor.recover(settings)).rejects.toThrow(message);
       expect(modal.lookups).toEqual([]);
@@ -1910,7 +1739,6 @@ describe("credentials", () => {
   });
 
   test("the check reads the profile of the real client", async () => {
-    // Empty values override the environment and the profile file, so this client has no credentials on any machine.
     const executor = modalExecutor({ connect: () => new ModalClient({ tokenId: "", tokenSecret: "" }), packageRoot: packageRoot() });
     await expect(executor.prepare(record())).rejects.toThrow(message);
     const real = new ModalClient({ tokenId: "ak-example", tokenSecret: "as-example" });
@@ -1924,7 +1752,6 @@ describe("credentials", () => {
       "[defaults]", 'executor = "modal"', 'harness = "opencode"', 'model = "example/model"', 'audit_profile = "v2/property-specification-collaborative"',
       "[modal]", 'app = "ultrafuzz"', "cpu = 1", "memory_mib = 1024", "timeout_seconds = 3600",
       "[openrouter]", 'key_env = "ULTRAFUZZ_MODAL_UNIT_KEY"',
-      // Cloning this address fails in another way. The test passes only when no clone is tried.
       "[repositories.target]", 'url = "https://example.invalid/never-cloned"', "",
     ].join("\n"));
     process.env.ULTRAFUZZ_MODAL_UNIT_KEY = key;
@@ -1946,30 +1773,27 @@ describe("dockerInstructions", () => {
     const text = readFileSync(join(repository, "Dockerfile"), "utf8");
     const { base, commands } = dockerInstructions(text);
     expect(`FROM ${base}`).toBe(text.split("\n").find(line => line.startsWith("FROM "))!.trim());
-    expect(base).toMatch(/^\S+:\S+$/); // A tag is named.
+    expect(base).toMatch(/^\S+:\S+$/);
     expect(commands.length).toBeGreaterThan(0);
     for (const command of commands) {
       expect(command).toMatch(/^(ARG|RUN|ENV|WORKDIR|USER) \S/);
       expect(command).not.toMatch(/[\r\n]/);
       expect(command).not.toMatch(/\\$/);
-      expect(command).not.toMatch(/<<-?\s*['"]?\w/); // No here-document: its body would be read as instructions.
+      expect(command).not.toMatch(/<<-?\s*['"]?\w/);
     }
     expect(commands.filter(command => /^(COPY|CMD|ENTRYPOINT|ADD|FROM)\b/i.test(command))).toEqual([]);
-    // Every RUN and ARG instruction of the file is kept, in order. Only COPY, CMD and ENTRYPOINT lines are left out.
     const instructions = text.replace(/\\\r?\n/g, " ").split(/\r?\n/).map(line => line.trim()).filter(line => /^[A-Z]+\s/.test(line));
     expect(commands).toEqual(instructions.filter(line => !/^(FROM|COPY|CMD|ENTRYPOINT)\s/.test(line)));
     expect(commands.filter(command => command.startsWith("RUN ")).length).toBe(text.match(/^RUN /gm)!.length);
-    // The image keeps the worker's mount point as its working directory.
     expect(commands).toContain("WORKDIR /run-data");
   });
 
-  test("the test image of the Modal integration test passes the same check", () => {
+  test("the test image of the Modal integration test passes the same check, and its install line gives back the fake command as a script that runs", () => {
     const script = readFileSync(join(repository, "tests/fixtures/modal/opencode"));
     const text = readFileSync(join(repository, "tests/fixtures/modal/Dockerfile"), "utf8").replace("@OPENCODE_BASE64@", script.toString("base64"));
     const { base, commands } = dockerInstructions(text);
     expect(base).toBe("oven/bun:1.4.4-slim");
     for (const command of commands) expect(command).toMatch(/^(RUN|WORKDIR) \S/);
-    // The line that installs the fake command gives back the script, and the script is valid shell.
     const install = commands.find(command => command.includes("base64 -d"))!;
     const target = join(scratch(), "opencode");
     const shell = install.slice(4).replaceAll("/usr/local/bin/opencode", target).replace(/&& test .*$/, "");

@@ -27,7 +27,6 @@ function record(id = "20261103-120000-aabbccdd"): RunRecord {
 }
 
 test("workspace init does not install Python bytecode or folder files that a tool left in the bundled profiles", async () => {
-  // The Pareto profile has Python scripts and tests. A run of them without PYTHONDONTWRITEBYTECODE leaves such a directory.
   const relative = "v2/pareto/skills/pareto-security-review/scripts", scripts = join(import.meta.dir, "../profiles", relative), cache = join(scripts, "__pycache__");
   const created = await mkdir(cache, { recursive: true }), bytecode = join(cache, `ultrafuzz-test-${process.pid}.pyc`), folder = join(scripts, `.DS_Store`);
   const folderExisted = await Bun.file(folder).exists();
@@ -72,7 +71,7 @@ async function configured(text: string): Promise<string> {
   return home;
 }
 
-test("the init template selects Docker, the collaborative profile and local-only output", async () => {
+test("the init template selects Docker, the collaborative profile and local-only output, and says above the [modal] table what its numbers mean on Modal", async () => {
   const home = await temporary(); await initWorkspace(home);
   const template = await readFile(join(home, "ultrafuzz.toml"), "utf8");
   expect(template).toContain('executor = "docker"');
@@ -83,19 +82,17 @@ test("the init template selects Docker, the collaborative profile and local-only
   expect(loaded.docker).toEqual({ cpu: 4, memory_mib: 8192, timeout_seconds: 21600 });
   expect(loaded.modal!.app).toBe("ultrafuzz");
   expect(loaded.repositories).toEqual({});
-  // The [modal] block says what its numbers mean on Modal, just above the table.
   const notes = template.slice(template.indexOf("# Used only when the executor is \"modal\""), template.indexOf("[modal]"));
   expect(notes).toContain("# Modal bills cpu as physical cores. The sandbox shows that number of CPUs.");
   expect(notes).toContain("# cpu and memory_mib are both the reservation and the limit.");
   expect(notes).toContain("# A run on Modal gets 86100 seconds at most; a larger timeout_seconds is lowered to that.");
 });
 
-test("the executor defaults to Docker and only its own table is required", async () => {
+test("the executor defaults to Docker, only its own table is required, and a file with only a [modal] table selects Modal", async () => {
   const dockerOnly = await loadConfig(await configured(base + docker + `[repositories.sample]\nurl = "https://github.com/example/source"\n`));
   expect(dockerOnly.defaults.executor).toBe("docker");
   expect(dockerOnly.docker).toEqual({ cpu: 2, memory_mib: 4096, timeout_seconds: 3600 });
   expect(dockerOnly.modal).toBeUndefined();
-  // A results repository is optional: the report is collected locally without one.
   expect(dockerOnly.repositories.sample).toEqual({ url: "https://github.com/example/source" });
   const modalOnly = await loadConfig(await configured(base.replace("[defaults]\n", `[defaults]\nexecutor = "modal"\n`) + modal));
   expect(modalOnly.defaults.executor).toBe("modal");
@@ -103,7 +100,6 @@ test("the executor defaults to Docker and only its own table is required", async
   expect(modalOnly.modal).toEqual({ app: "ultrafuzz", environment: "main", cpu: 0.5, memory_mib: 2048, timeout_seconds: 86400 });
   const withImage = await loadConfig(await configured(base + docker + `image = "example/worker:1"\n`));
   expect(withImage.docker!.image).toBe("example/worker:1");
-  // Without an executor key, the only configured executor is used. With both tables it is Docker.
   expect((await loadConfig(await configured(base + modal))).defaults.executor).toBe("modal");
   expect((await loadConfig(await configured(base + docker + modal))).defaults.executor).toBe("docker");
 });
@@ -124,7 +120,6 @@ test("executor selection and tables are validated with clear errors", async () =
   await expect(load(base.replace("[defaults]\n", `[defaults]\nexecutor = "modal"\n`) + docker)).rejects.toThrow("Config has no [modal] table");
   await expect(load(base.replace("[defaults]\n", `[defaults]\nexecutor = "kubernetes"\n`) + docker)).rejects.toThrow("Config defaults.executor must be one of docker, modal.");
   await expect(load(base + docker.replace("3600", "86401"))).rejects.toThrow("docker.timeout_seconds must be between 3600 and 86400");
-  // A table that is present is checked even when another executor is selected.
   await expect(load(base + docker + modal.replace("86400", "120"))).rejects.toThrow("modal.timeout_seconds must be between 3600 and 86400");
   await expect(load(base + docker + `app = "not-a-docker-key"\n`)).rejects.toThrow("Unknown config docker field: app");
   await expect(load(base + docker + modal.replace(`app = "ultrafuzz"\n`, ""))).rejects.toThrow("Config modal.app must be a non-empty string");
@@ -132,7 +127,6 @@ test("executor selection and tables are validated with clear errors", async () =
 });
 
 test("a key that the configuration does not have, a bad alias and a bad key variable are refused by name", async () => {
-  // A typing error in a key must not be ignored: `modle = "..."` would start a run with another model.
   const repository = `[repositories.sample]\nurl = "https://github.com/example/source"\n`;
   const cases: Array<[string, string]> = [
     [base + docker + `[extra]\nvalue = 1\n`, "Unknown config root field: extra"],
@@ -147,7 +141,6 @@ test("a key that the configuration does not have, a bad alias and a bad key vari
     [base + docker + `[repositories.sample]\nscope = "src/"\n`, "Config repositories.sample.url must be a non-empty string."],
   ];
   for (const [text, message] of cases) expect(await loadConfig(await configured(text)).then(() => "loaded", error => (error as Error).message)).toBe(message);
-  // The same configuration without the fault loads.
   expect((await loadConfig(await configured(base + docker + repository))).repositories.sample).toEqual({ url: "https://github.com/example/source" });
 });
 

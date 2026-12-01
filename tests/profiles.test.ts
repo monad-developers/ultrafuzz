@@ -37,14 +37,12 @@ describe("profiles", () => {
     await expect(loadProfile("v2/pareto", "codex")).rejects.toThrow("does not support");
     expect((await loadProfile("v2/property-specification-collaborative", "codex")).requires_properties).toBe(false);
     expect((await loadProfile("v2/stateful-fuzzing", "claude-code")).requires_properties).toBe(true);
-    // The single-prompt profile was replaced, not kept beside the collaborative one.
     await expect(loadProfile("v2/property-specification")).rejects.toThrow();
   });
 
-  test("collaborative property specification stages every lens, the fan-in and a plain shared log for each listed harness", async () => {
+  test("collaborative property specification stages every lens, the fan-in and a plain shared log for each listed harness, with one digest for all of them", async () => {
     catalogRoot = bundledProfilesDirectory;
     const name = "v2/property-specification-collaborative", skill = "property-specification-collaborative";
-    // Lens prompt file -> catalog prefix; the lens ID is property-specification-<prefix>.
     const lenses: Record<string, string> = { "0kn0t-lens.md": "0kn0t", "aviggiano-lens.md": "aviggiano", "certora-thinking-lens.md": "certora", "josselin-feist-lens.md": "josselin-feist",
       "property-specification-a16z.md": "a16z", "property-specification-crytic.md": "crytic", "property-specification-runtime-verification.md": "runtime-verification", "recon-lens.md": "recon" };
     const fanin = "property-specification-fanin.md";
@@ -61,11 +59,8 @@ describe("profiles", () => {
       expect((await readdir(prompts)).sort()).toEqual([...Object.keys(lenses), fanin].sort());
       const paths = (await readdir(staged, { recursive: true, withFileTypes: true })).filter(entry => entry.isFile()).map(entry => join(entry.parentPath, entry.name));
       const text = new Map(await Promise.all(paths.map(async path => [path.slice(staged.length + 1), await readFile(path, "utf8")] as const)));
-      // v0.2 renders nothing: a leftover v0.1 variable would reach the agent as literal text.
       for (const [path, content] of text) expect([path, /\{\{|\$\{/.test(content)]).toEqual([path, false]);
-      // The report is the only deliverable: no property schema or second catalog ships with the profile.
       expect([...text.keys()].filter(path => /(^|\/)properties\.(md|json)$|\.schema\.json$/.test(path))).toEqual([]);
-      // Claude Code must keep lens subagents in the foreground, or the lead session can end before they finish.
       expect(JSON.parse(text.get("config/claude-code.env.json")!)).toEqual({ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" });
       const manual = text.get(`skills/${skill}/SKILL.md`)!, references = text.get(`skills/${skill}/references.md`)!;
       expect(manual).toMatch(new RegExp(`^---\\nname: ${skill}\\n`));
@@ -93,7 +88,6 @@ describe("profiles", () => {
       expect(rendered).toContain("Do not write `report.md` before the fan-in");
       expect(rendered).not.toMatch(/\{\{|\$\{/);
     }
-    // Staging is harness-independent: one digest identifies the profile.
     expect(digests.size).toBe(1);
   });
 
@@ -133,7 +127,6 @@ describe("profiles", () => {
     await writeFile(join(directory, "scripts", "render.py"), "print('ok')\n");
     const profile = await loadProfile("test/profile", "opencode");
     const clean = await stageProfile(profile, join(root, "clean"));
-    // Python bytecode and the folder file of macOS: not listed, not hashed, not staged.
     await mkdir(join(directory, "scripts", "__pycache__"));
     await writeFile(join(directory, "scripts", "__pycache__", "render.cpython-311.pyc"), Buffer.from([0x6f, 0x0d, 0x0d, 0x0a, 0, 0, 0, 0]));
     await writeFile(join(directory, "scripts", "stray.pyc"), Buffer.from([0, 1, 2]));
@@ -142,21 +135,19 @@ describe("profiles", () => {
     expect(await stageProfile(profile, join(root, "littered"))).toBe(clean);
     expect((await readdir(join(root, "littered"), { recursive: true })).sort()).toEqual(["profile.json", "prompt.mdx", "scripts", "scripts/render.py"]);
     expect((await listProfiles()).map(found => found.name)).toEqual(["test/profile"]);
-    // Any other file that is not UTF-8 text would fail the package of every run after the audit. The launch fails and names it.
     await writeFile(join(directory, "scripts", "table.bin"), Buffer.from([0, 255, 1]));
     await expect(stageProfile(profile, join(root, "binary"))).rejects.toThrow("Profile test/profile has a file that is not UTF-8 text: scripts/table.bin.");
     await writeFile(join(directory, "scripts", "table.bin"), Buffer.from([0xff, 0xfe, 0x41]));
     await expect(stageProfile(profile, join(root, "latin"))).rejects.toThrow("not UTF-8 text: scripts/table.bin");
   });
 
-  test("requires properties and preserves provenance without executing MDX", async () => {
+  test("requires properties, preserves provenance without executing MDX, and suggests a third of the harness time, four hours at most, as the fuzzing budget", async () => {
     await fixture({ requires_properties: true });
     const profile = await loadProfile("test/profile");
     await expect(renderPrompt(profile, context)).rejects.toThrow("requires --properties");
     const rendered = await renderPrompt(profile, { ...context, inputs: [{ name: "properties", path: "/run-data/reference/properties/report.md", sha256: "b".repeat(64), source_run: "20261103-120000-1234abcd" }] });
     expect(rendered).toContain('"source_run": "20261103-120000-1234abcd"');
     expect(rendered).toContain('"fuzz_budget_seconds": 2400');
-    // The suggested budget is a third of the harness time, and 4 hours at most: the longest run gives 84,300 seconds to the harness.
     const properties = { name: "properties", path: "/run-data/reference/properties/report.md", sha256: "b".repeat(64) };
     expect(await renderPrompt(profile, { ...context, timeout_seconds: 84_300, inputs: [properties] })).toContain('"fuzz_budget_seconds": 14400');
     expect(await renderPrompt(profile, { ...context, timeout_seconds: 43_200, inputs: [properties] })).toContain('"fuzz_budget_seconds": 14400');

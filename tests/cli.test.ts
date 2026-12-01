@@ -12,12 +12,11 @@ const directories: string[] = [];
 afterEach(async () => {
   delete process.env.ULTRAFUZZ_CLI_TEST_KEY;
   executors = noExecutor; publisher = undefined; timing = undefined;
-  setSystemTime(); // Back to the real clock.
+  setSystemTime();
   await Promise.all(directories.splice(0).map(path => rm(path, { recursive: true, force: true })));
 });
 
 const id = "20261103-120000-aabbccdd";
-/** A Docker-only home with one repository and no results repository. */
 async function workspace(): Promise<string> {
   const home = await mkdtemp(join(tmpdir(), "ultrafuzz-cli-")); directories.push(home);
   await initWorkspace(home);
@@ -38,7 +37,6 @@ function finished(home: string, changes: Partial<RunRecord> = {}): RunRecord {
     ...changes,
   };
 }
-/** A settled local-only run needs no executor: every read command works from the registry and the package. */
 async function settledRun(home: string, changes: Partial<RunRecord> = {}): Promise<RunRecord> {
   const record = finished(home, changes);
   await writeRun(home, record);
@@ -47,14 +45,11 @@ async function settledRun(home: string, changes: Partial<RunRecord> = {}): Promi
   await writeFile(join(home, "runs", id, "artifacts/raw/report.md"), "# Report\n");
   return record;
 }
-/** No test here may reach Docker or Modal: every executor operation fails with this text. */
 const noExecutor: ExecutorSource = async () => {
   const fail = async (): Promise<never> => { throw new Error("Simulated store failure"); };
   return { launch: fail, observe: fail, download: fail, cancel: fail, recover: fail };
 };
-/** What the next `cli` calls use in place of the real adapters. Reset after each test. */
 let executors: ExecutorSource = noExecutor, publisher: Publisher | undefined, timing: Timing | undefined;
-/** Run the command tree in-process, with the fakes above as its layers, and capture what it prints and its exit code. */
 async function cli(...args: string[]): Promise<{ out: string; err: string; code: number }> {
   return commandLineOutcome(args, { executors, publisher, timing });
 }
@@ -83,13 +78,11 @@ test("a run with no report or a failed collection says so and has a null report 
   expect(human.out).toContain(`No report was produced. Collected evidence: ${missing.collection.path}`);
   expect(JSON.parse((await cli("status", id, "--home", home, "--json")).out).report_path).toBeNull();
   expect((await cli("list", "--home", home)).out).toContain("failed (completed)  no report");
-  // An unfinished collection is retried by status. Here the retry fails again.
   await writeRun(home, finished(home, { collection: { state: "failed", path: null, report: null, error: "earlier failure" } }));
   const failed = await cli("wait", id, "--home", home, "--json");
   const json = JSON.parse(failed.out);
   expect(json).toMatchObject({ collection: "failed", report_path: null, package_path: null });
   expect(json.run.collection.error).toBe("Simulated store failure");
-  // A failed collection fails the command, while the run record stays readable.
   expect(failed.code).toBe(1);
   const status = await cli("status", id, "--home", home);
   expect(status.out).toContain("Collection failed: Simulated store failure");
@@ -118,8 +111,6 @@ test("collect downloads again only with --force, and a failed collection fails t
   expect(downloads).toBe(1);
   expect(JSON.parse(forced.out)).toMatchObject({ schema: "ultrafuzz.collect.v2", collection: "collected", report_path: record.collection.report });
   expect(await readFile(record.collection.report!, "utf8")).toContain("Download 1.");
-  // A forced collection that fails keeps the earlier report, and the command fails. The record is not changed, so
-  // the run stays collected: a store that was deleted after the collection must not make the run fail for good.
   executors = noExecutor;
   const failed = await cli("collect", id, "--force", "--home", home);
   expect(failed).toEqual({ code: 1, out: "", err: `Error: Run ${id}: the forced collection failed (Simulated store failure). The earlier package is kept, and the record is not changed.\n` });
@@ -130,7 +121,6 @@ test("collect downloads again only with --force, and a failed collection fails t
     expect(kept.out).not.toContain("Collection failed");
   }
   expect(await readFile(record.collection.report!, "utf8")).toContain("Download 1.");
-  // A run whose collection has failed is tried again by plain collect, which fails again.
   await writeRun(home, finished(home, { collection: { state: "failed", path: null, report: null, error: "earlier failure" } }));
   const again = await cli("collect", id, "--home", home);
   expect(again.code).toBe(1);
@@ -148,7 +138,6 @@ test("a run ID that the workspace does not have gives one sentence, and no comma
   expect((await cli("collect", unknown, "--force", "--home", home)).err).toBe(`Error: ${text}\n`);
   expect(await readdir(join(home, "runs")).catch(() => [])).toEqual([]);
   expect((await cli("list", "--home", home)).out).toBe("No runs yet.\n");
-  // The same with other runs in the registry.
   await settledRun(home);
   expect((await cli("status", unknown, "--home", home)).err).toBe(`Error: ${text}\n`);
   expect(await readdir(join(home, "runs"))).toEqual([id]);
@@ -158,20 +147,16 @@ test("cancel shows that the stop request was recorded, and list and the watch su
   const home = await workspace();
   const active = { status: "pending", end: null, exit_code: null, finished_at: null, collection: { state: "pending", path: null, report: null } } as const;
   await writeRun(home, finished(home, { ...active, state: "running" }));
-  // The executor knows the runtime and asked it to stop. The worker has up to five minutes.
   executors = async () => ({ ...await noExecutor("docker"), cancel: async () => true, observe: async () => ({ code: null, runtime_id: "container-1", complete: null }) });
   expect((await cli("list", "--home", home)).out).toBe(`${id}  baseline  running\n`);
   expect(await cli("cancel", id, "--home", home)).toEqual({ code: 0, err: "", out: `${id}  baseline  running (stop requested)\n` });
   expect((await cli("list", "--home", home)).out).toBe(`${id}  baseline  running (stop requested)\n`);
   expect((await cli("status", id, "--home", home)).out).toBe(`${id}  baseline  running (stop requested)\n`);
   expect((await cli("watch", id, "--once", "--home", home)).out).toContain(`${id}  baseline  https://github.com/example/source  running (stop requested)  no report\n`);
-  // The JSON fields do not change: the request is the `end` of a run that has not ended.
   expect(JSON.parse((await cli("status", id, "--json", "--home", home)).out)).toMatchObject({ state: "running", status: "pending", end: "cancelled" });
-  // A launch that was killed while it prepared the run: `cancel` and then `status` end it.
   await writeRun(home, finished(home, { ...active, state: "prepared", started_at: null }));
   expect((await cli("cancel", id, "--home", home)).out).toBe(`${id}  baseline  prepared (stop requested)\n`);
   expect((await cli("status", id, "--home", home)).out).toStartWith(`${id}  baseline  failed (cancelled)\n`);
-  // A running run that the executor does not know: nothing was stopped, and nothing is printed as a success.
   await writeRun(home, finished(home, { ...active, state: "running" }));
   executors = async () => ({ ...await noExecutor("docker"), cancel: async () => false });
   const refused = await cli("cancel", id, "--home", home);
@@ -190,20 +175,17 @@ test("a failed publication fails wait and collect, and a local-only run does not
     const failed = await cli(command, id, "--home", home);
     expect(failed.code).toBe(1);
     expect(failed.out).toContain("Publication failed: Simulated publication failure");
-    // The local report is still shown.
     expect(failed.out).toContain(`Report: ${record.collection.report}`);
   }
   const json = await cli("wait", id, "--home", home, "--json");
   expect(json.code).toBe(1);
   expect(JSON.parse(json.out)).toMatchObject({ collection: "collected", publication: "failed", report_path: record.collection.report, pr_url: null });
-  // status shows the same failure but is a read command: it does not fail.
   expect((await cli("status", id, "--home", home)).code).toBe(0);
   expect(attempts).toBe(4);
   publisher = async () => ({ pr_url: "https://github.com/owner/results/pull/7" });
   const published = await cli("collect", id, "--home", home);
   expect(published.code).toBe(0);
   expect(published.out).toContain("Results PR: https://github.com/owner/results/pull/7");
-  // With publication off, the publisher is never called and the commands succeed.
   await settledRun(home);
   publisher = async () => { throw new Error("The publisher must not run"); };
   for (const command of ["wait", "collect"]) {
@@ -213,7 +195,7 @@ test("a failed publication fails wait and collect, and a local-only run does not
   }
 });
 
-test("a run whose pull request was merged before a later collection stays published, and status says why it was not published again", async () => {
+test("a run whose pull request was merged before a later collection stays published, and status says why it was not published again, while a later publication that failed is shown as a failure next to the pull request", async () => {
   const home = await workspace();
   const reason = `Results for ${id} were already merged; these artifacts differ. Preserve the merged result and publish a new run.`;
   await settledRun(home, { publication: { state: "published", repository: "owner/results", branch: `ultrafuzz/${id}`, path: `attempts/baseline/runs/${id}`, pr_url: "https://github.com/owner/results/pull/7", error: reason } });
@@ -224,11 +206,8 @@ test("a run whose pull request was merged before a later collection stays publis
     expect(human.out).toContain(`Not published again: ${reason}\n`);
     expect(human.out).not.toContain("Publication failed");
   }
-  // A published run without such a reason has no such line.
   await settledRun(home, { publication: { state: "published", repository: "owner/results", branch: `ultrafuzz/${id}`, path: `attempts/baseline/runs/${id}`, pr_url: "https://github.com/owner/results/pull/7" } });
   expect((await cli("status", id, "--home", home)).out).not.toContain("Not published again");
-  // A run that has its pull request, and whose later publication failed: the cause is shown next to the request.
-  // This is a failure that a new attempt can repair, not a run that was not published again.
   await settledRun(home, { publication: { state: "failed", repository: "owner/results", branch: `ultrafuzz/${id}`, path: `attempts/baseline/runs/${id}`, pr_url: "https://github.com/owner/results/pull/7", error: "push failed" } });
   publisher = async () => { throw new Error("push failed"); };
   for (const command of ["status", "wait", "collect"]) {
@@ -240,28 +219,21 @@ test("a run whose pull request was merged before a later collection stays publis
 });
 
 test("the real command line ends a command that an open request holds, with its output whole", async () => {
-  // The record is larger than a pipe takes at once, so an exit that does not wait for the output cuts it.
   const home = await workspace(), text = "long error text ".repeat(20_000); await settledRun(home, { error: text });
-  // This file is loaded before the command line. It keeps the process alive for some time, as a call without an
-  // answer can. A process that is not ended before that time ends with code 99.
   const hold = join(home, "hold.ts"), entry = new URL("../src/cli.ts", import.meta.url).pathname;
   await writeFile(hold, "setTimeout(() => process.exit(99), 15_000);\n");
   const command = (...args: string[]) => [process.execPath, "--preload", hold, entry, ...args, "--home", home];
-  // `list` prints its result into the pipe of a shell and ends by itself. The shell gives the exit code of the command.
   const list = Bun.spawn(["bash", "-c", '"$@" | cat; exit "${PIPESTATUS[0]}"', "bash", ...command("list", "--json")], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   const [code, out] = await Promise.all([list.exited, new Response(list.stdout).text()]);
   expect(code).toBe(0);
   expect(out.length).toBeGreaterThan(300_000);
   expect(JSON.parse(out)).toMatchObject({ schema: "ultrafuzz.list.v2", runs: [{ id, error: text }] });
-  // A failed one-shot command keeps its exit code.
   expect(await Bun.spawn(command("status", "20200101-000000-00000000"), { stdin: "ignore", stdout: "ignore", stderr: "ignore" }).exited).toBe(1);
-  // `watch` and `wait` end with their own exit code and their output whole: a script waits for their end.
   for (const [args, expected] of [[["watch", "--once"], "No runs to watch.\n"], [["watch", id, "--once"], "Summary. Runs: 1. With a report: 1. Settled: 1. Watch failures: 0. Not settled: 0.\n"], [["wait", id], `${id}  baseline  succeeded (completed)\n`]] as const) {
     const child = Bun.spawn(["bash", "-c", '"$@" | cat; exit "${PIPESTATUS[0]}"', "bash", ...command(...args)], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
     const [ended, printed] = await Promise.all([child.exited, new Response(child.stdout).text()]);
     expect(ended).toBe(0);
     expect(printed).toStartWith(expected);
-    // The long error text of the record is the last part of the `wait` output. It is whole.
     if (args[0] === "wait") expect(printed.length).toBeGreaterThan(300_000);
   }
 }, 60_000);
@@ -281,13 +253,11 @@ test("a run that failed before it started shows its cause and does not fail wait
 
 const second = "20261103-130000-11223344", third = "20261103-140000-55667788";
 const repository = "https://github.com/example/source", otherRepository = "https://github.com/example/other";
-/** Two local records of runs that are still running, the second for another repository. */
 async function runningRuns(home: string): Promise<void> {
   const running = { state: "running", status: "pending", end: null, exit_code: null, finished_at: null, label: "nightly", collection: { state: "pending", path: null, report: null } } as const;
   await writeRun(home, { ...finished(home), ...running, id: second, created_at: "2026-11-03T13:00:00Z" });
   await writeRun(home, { ...finished(home), ...running, id: third, created_at: "2026-11-03T14:00:00Z", source: { repository: otherRepository, commit: "c".repeat(40) } });
 }
-/** An executor on which every run has ended. A run has a report, except the IDs in `empty`. `observed` runs at each status call. */
 function endedRuns(empty: string[] = [], observed: (record: RunRecord) => void = () => {}): ExecutorSource {
   return async () => ({
     ...await noExecutor("docker"),
@@ -314,7 +284,6 @@ test("watch prints one line for each change and a summary with the report of eac
     `${third}  nightly  ${otherRepository}  failed (completed)  no report`,
     "",
   ];
-  // The run that was settled before is not watched. The run without a report is a result, not a failure.
   expect(await cli("watch", "--home", home)).toEqual({ code: 0, err: "", out: [
     `${second}  nightly  ${repository}  ended (completed)`,
     `${second}  nightly  ${repository}  collected: ${report}`,
@@ -323,7 +292,6 @@ test("watch prints one line for each change and a summary with the report of eac
     ...summary,
   ].join("\n") });
   expect(await readFile(report, "utf8")).toBe("# Report\n");
-  // Now every run is settled. A label and IDs still give the summary of their runs.
   expect(await cli("watch", "--home", home)).toEqual({ code: 0, err: "", out: "No runs to watch.\n" });
   expect(await cli("watch", "--label", "nightly", "--home", home)).toEqual({ code: 0, err: "", out: summary.join("\n") });
   expect((await cli("watch", third, id, "--home", home)).out).toBe([
@@ -333,7 +301,6 @@ test("watch prints one line for each change and a summary with the report of eac
     "",
   ].join("\n"));
 
-  // With --json: JSON lines only, each with the schema and a type.
   await runningRuns(home);
   const json = await cli("watch", "--json", "--home", home);
   expect([json.code, json.err]).toEqual([0, ""]);
@@ -343,7 +310,6 @@ test("watch prints one line for each change and a summary with the report of eac
     ["ultrafuzz.watch.v2", "ended", third], ["ultrafuzz.watch.v2", "collected", third],
     ["ultrafuzz.watch.v2", "summary", undefined],
   ]);
-  // Each line has its time: the text lines have none.
   expect(lines.every(line => Math.abs(Date.parse(line.at) - Date.now()) < 60_000)).toBe(true);
   expect(lines[1]).toEqual({ schema: "ultrafuzz.watch.v2", type: "collected", at: lines[1].at, id: second, state: "finished", status: "succeeded", end: "completed", executor: "docker",
     collection: "collected", publication: "disabled", package_path: join(home, "runs", second, "artifacts"), report_path: report, pr_url: null, label: "nightly", repository });
@@ -354,10 +320,9 @@ test("watch prints one line for each change and a summary with the report of eac
   expect(JSON.parse((await cli("watch", "--json", "--home", home)).out)).toEqual({ schema: "ultrafuzz.watch.v2", type: "summary", at: expect.any(String), total: 0, reports: 0, settled: 0, failed: 0, not_settled: 0, runs: [], unknown: [] });
 });
 
-test("watch fails for a failed collection, a failed publication and an unknown ID, and not for a run that is still active", async () => {
+test("watch fails for a failed collection, a failed publication and an unknown ID, and not for a run that is still active, and an ID that is given twice is one run", async () => {
   const home = await workspace();
   await runningRuns(home);
-  // The runs ended, and their store cannot be read. --once does one cycle.
   executors = async () => ({ ...await endedRuns()("docker"), download: (await noExecutor("docker")).download });
   const failed = await cli("watch", "--once", "--home", home);
   expect(failed).toEqual({ code: 1, err: "", out: [
@@ -379,7 +344,6 @@ test("watch fails for a failed collection, a failed publication and an unknown I
     { type: "summary", total: 1, reports: 0, settled: 0, failed: 1, not_settled: 0, runs: [{ id: second, settled: false, gave_up: false }] },
   ]);
 
-  // A requested publication that fails. The local report is still in the summary.
   const publication = { state: "pending" as const, repository: "owner/results", branch: `ultrafuzz/${id}`, path: `attempts/baseline/runs/${id}`, pr_url: null };
   const record = await settledRun(home, { publication });
   publisher = async () => { throw new Error("Simulated publication failure"); };
@@ -402,9 +366,8 @@ test("watch fails for a failed collection, a failed publication and an unknown I
     "",
   ].join("\n") });
 
-  // An unknown ID fails the command. The known run is still in the summary.
   const unknown = "20200101-000000-00000000";
-  const missing = await cli("watch", unknown, id, unknown, "--home", home); // An ID that is given twice is one run.
+  const missing = await cli("watch", unknown, id, unknown, "--home", home);
   expect(missing).toEqual({ code: 1, err: `Run ${unknown}: this workspace has no such run.\n`, out: [
     "Summary. Runs: 2. With a report: 1. Settled: 1. Watch failures: 1. Not settled: 0.",
     `${unknown}  unknown run`,
@@ -414,7 +377,6 @@ test("watch fails for a failed collection, a failed publication and an unknown I
   const missingJson = await cli("watch", unknown, "--json", "--home", home);
   expect([missingJson.code, JSON.parse(missingJson.out)]).toEqual([1, { schema: "ultrafuzz.watch.v2", type: "summary", at: expect.any(String), total: 1, reports: 0, settled: 0, failed: 1, not_settled: 0, runs: [], unknown: [unknown] }]);
 
-  // A run that is still active after --once is not a failure. Its status call that fails is a diagnostic on stderr.
   await runningRuns(home);
   executors = async () => ({ ...await noExecutor("docker"), observe: async record => { if (record.id === third) throw new Error("connection lost"); return { code: null, complete: null }; } });
   expect(await cli("watch", "--once", "--home", home)).toEqual({ code: 0, err: `Run ${third}: the status check failed (connection lost). The watch tries again at each cycle.\n`, out: [
@@ -443,17 +405,14 @@ test("watch checks its arguments, and its options do not apply to other commands
   expect(JSON.parse((await cli("watch", "--interval", "4", "--json", "--home", home)).out)).toEqual({ schema: "ultrafuzz.error.v2", error: "--interval must be between 5 and 86400 seconds." });
 });
 
-test("SIGINT and SIGTERM stop watch after the run that is being refreshed, with the summary", async () => {
+test("SIGINT and SIGTERM stop watch after the run that is being refreshed, with the summary, also when the signal comes twice at once", async () => {
   const home = await workspace();
   const report = join(home, "runs", second, "artifacts/raw/report.md");
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
     await runningRuns(home);
     const listeners = process.listenerCount(signal);
     let during = 0;
-    // The signal arrives while the first run is refreshed, and again at once, as `timeout` sends it. The watch still
-    // handles the signal then, so the second one does not end the process. The collection is completed.
     executors = endedRuns([], () => { process.emit(signal, signal); during = process.listenerCount(signal); process.emit(signal, signal); });
-    // A run is not settled, so the exit code is the code of the signal.
     expect(await cli("watch", "--interval", "3600", "--home", home)).toEqual({ code: signal === "SIGINT" ? 130 : 143, err: "", out: [
       `${second}  nightly  ${repository}  ended (completed)`,
       `${second}  nightly  ${repository}  collected: ${report}`,
@@ -463,7 +422,6 @@ test("SIGINT and SIGTERM stop watch after the run that is being refreshed, with 
       "",
     ].join("\n") });
     expect([during, process.listenerCount(signal)]).toEqual([listeners + 1, listeners]);
-    // A signal during the work on the last run: each run is settled, and the exit code is 0.
     executors = endedRuns([], () => { process.emit(signal, signal); });
     expect((await cli("watch", third, "--home", home)).code).toBe(0);
   }
@@ -472,7 +430,6 @@ test("SIGINT and SIGTERM stop watch after the run that is being refreshed, with 
 test("watch pauses for the interval and shows a run that it gave up", async () => {
   const home = await workspace();
   await runningRuns(home);
-  // The store of the ended run cannot be read. Each attempt is made in the next cycle here.
   executors = async () => ({ ...await endedRuns()("docker"), download: (await noExecutor("docker")).download });
   const pauses: number[] = [];
   timing = { retry: 0, sleep: async ms => { pauses.push(ms); } };
@@ -485,7 +442,6 @@ test("watch pauses for the interval and shows a run that it gave up", async () =
     `${row}  succeeded (completed)  collection failed  no report`,
     "",
   ].join("\n") });
-  // The default interval is 60 seconds, and the option is in seconds.
   expect(pauses.splice(0)).toEqual(Array(4).fill(60_000));
   const json = (await cli("watch", second, "--interval", "3600", "--json", "--home", home)).out.trimEnd().split("\n").map(line => JSON.parse(line));
   expect(pauses.splice(0)).toEqual(Array(4).fill(3_600_000));
@@ -494,7 +450,6 @@ test("watch pauses for the interval and shows a run that it gave up", async () =
     { type: "summary", total: 1, settled: 0, failed: 1, not_settled: 0, runs: [{ id: second, settled: false, gave_up: true }] },
   ]);
 
-  // Status checks that fail for too long: each pause is three hours long here.
   executors = async () => ({ ...await noExecutor("docker"), observe: async () => { throw new Error("connection lost"); } });
   timing = { sleep: async () => { setSystemTime(new Date(Date.now() + 3 * 3_600_000)); } };
   const stuck = await cli("watch", third, "--home", home);
@@ -510,7 +465,6 @@ test("watch pauses for the interval and shows a run that it gave up", async () =
 test("watch names a run that started and a run that never started", async () => {
   const home = await workspace();
   await runningRuns(home);
-  // The first run is still in its launch. The launch of the second one was killed, and the run was cancelled.
   await writeRun(home, { ...finished(home), id: second, label: "nightly", state: "launching", status: "pending", end: null, exit_code: null, finished_at: null, collection: { state: "pending", path: null, report: null } });
   await writeRun(home, { ...finished(home), id: third, label: "nightly", state: "prepared", status: "pending", end: "cancelled", exit_code: null, started_at: null, finished_at: null, collection: { state: "pending", path: null, report: null } });
   executors = async () => ({ ...await noExecutor("docker"), observe: async () => ({ code: null, complete: null }) });
@@ -539,7 +493,6 @@ test("launch flags select the executor and publication, and are checked before l
   expect((await cli("status", id, "--publish", "--home", home)).err).toContain("Unrecognized flag: --publish in command ultrafuzz status");
   expect((await cli("status", id, "--force", "--home", home)).err).toContain("Unrecognized flag: --force in command ultrafuzz status");
   expect((await cli("list", "--executor", "docker", "--home", home)).err).toContain("Unrecognized flag: --executor in command ultrafuzz list");
-  // Nothing above reached an executor or wrote a run.
   expect((await cli("list", "--home", home)).out).toContain("No runs yet.");
 });
 
@@ -569,12 +522,11 @@ test("launch --revision audits the named commit, and the flag stays a launch fla
   };
   expect(await commit("--revision", old)).toBe(old);
   expect(await commit()).toBe(head);
-  // The check of the value is the one of the source step, and the flag applies to no other command.
   expect((await cli("launch", "example", "--label", "bad", "--revision=--upload-pack=x", "--home", home)).err).toContain("Invalid repository revision");
   for (const command of ["status", "collect", "watch"]) expect((await cli(command, id, "--revision", old, "--home", home)).err).toContain(`Unrecognized flag: --revision in command ultrafuzz ${command}`);
 });
 
-test("each documented launch rule refuses the launch with its own text, before a run is recorded", async () => {
+test("each documented launch rule refuses the launch with its own text, before a run is recorded, and the same repository named twice is not a conflict", async () => {
   const home = await workspace();
   await writeFile(join(home, "ultrafuzz.toml"), `${await readFile(join(home, "ultrafuzz.toml"), "utf8")}[repositories.other]\nurl = "https://github.com/example/other"\n`);
   await writeFile(join(home, "object.json"), "{}\n");
@@ -585,12 +537,10 @@ test("each documented launch rule refuses the launch with its own text, before a
   const refused = async (text: string, ...args: string[]) => {
     expect([args.join(" "), await cli("launch", ...args, "--home", home)]).toEqual([args.join(" "), { code: 1, out: "", err: `Error: ${text}\n` }]);
   };
-  // The key variable is not set.
   expect(process.env.ULTRAFUZZ_CLI_TEST_KEY).toBeUndefined();
   await refused("Set ULTRAFUZZ_CLI_TEST_KEY to an OpenRouter API key.", "example", "--label", "one");
   await refused("Set OTHER_ULTRAFUZZ_TEST_KEY to an OpenRouter API key.", "example", "--label", "one", "--key-env", "OTHER_ULTRAFUZZ_TEST_KEY");
   await refused("Invalid key environment variable name", "example", "--label", "one", "--key-env", "NOT A NAME");
-  // With a key, each of the other rules is the one that fails.
   process.env.ULTRAFUZZ_CLI_TEST_KEY = "not-a-real-key";
   for (const bad of ["bad label", "a/b", "..", ".", "-leading", "x".repeat(121)]) await refused(label, "example", `--label=${bad}`);
   await refused("launch requires a repository alias and --label.", "example");
@@ -607,19 +557,15 @@ test("each documented launch rule refuses the launch with its own text, before a
   await refused("Supply properties using either --properties or a named input, not both.", "example", "--label", "one", "--profile", "v2/stateful-fuzzing", "--properties", join(home, "properties.md"), "--input", `properties=${join(home, "properties.md")}`);
   await refused("--inputs must name a JSON file containing an array.", "example", "--label", "one", "--inputs", join(home, "object.json"));
   await refused("v2/stateful-fuzzing requires --properties <file | run-id>.", "example", "--label", "one", "--profile", "v2/stateful-fuzzing");
-  // The template of `init` has an empty model, so a launch without --model says what is absent.
   await writeFile(join(home, "ultrafuzz.toml"), (await readFile(join(home, "ultrafuzz.toml"), "utf8")).replace('"example/model"', '""'));
   await refused("A model is required", "example", "--label", "one");
-  // The same repository named twice is not a conflict: this launch ends at a later rule.
   await refused("A model is required", "example", "--repository", "example", "--label", "one");
-  // No rule above left a run in the registry or reached the executor.
   expect(await readdir(join(home, "runs")).catch(() => [])).toEqual([]);
   expect(launches).toBe(0);
 });
 
 test("argument errors have their own text, and with --json each one is a JSON line on standard output", async () => {
   const home = await workspace(); await settledRun(home);
-  // An option that does not exist fails in the parser, before the value of --json is known.
   const bogus = await cli("list", "--bogus", "--json", "--home", home);
   expect([bogus.code, bogus.err]).toEqual([1, ""]);
   expect(JSON.parse(bogus.out)).toEqual({ schema: "ultrafuzz.error.v2", error: expect.stringContaining("--bogus") });
@@ -644,7 +590,6 @@ test("collect refuses a run that still runs, list marks a failed collection, and
   executors = async () => ({ ...await noExecutor("docker"), observe: async () => ({ code: null, runtime_id: "container-1", complete: null }) });
   expect(await cli("collect", id, "--home", home)).toEqual({ code: 1, out: "", err: "Error: Run is still active; use status or wait.\n" });
   expect((await cli("list", "--home", home)).out).toBe(`${id}  baseline  running\n`);
-  // The last column of `list` is the report, or the reason why there is none.
   await writeRun(home, finished(home, { collection: { state: "failed", path: null, report: null, error: "Simulated store failure" } }));
   expect((await cli("list", "--home", home)).out).toBe(`${id}  baseline  succeeded (completed)  collection failed\n`);
   await writeRun(home, finished(home, { status: "failed", collection: { state: "collected", path: join(home, "runs", id, "artifacts"), report: null } }));
@@ -661,14 +606,13 @@ test("collect refuses a run that still runs, list marks a failed collection, and
 test("viewer serves on port 3000 when no port is given, as the help of viewer and docs/cli.md say", async () => {
   const home = await workspace(); await settledRun(home);
   const started = await cli("viewer", "--home", home);
-  // Another program can have the port on this machine. Then there is nothing to check.
   if (started.code !== 0 && /in use|EADDRINUSE/i.test(started.err)) return;
   try {
     expect(started).toMatchObject({ code: 0, out: "Dashboard: http://127.0.0.1:3000\n" });
     const runs = await (await fetch("http://127.0.0.1:3000/api/runs")).json() as { runs: RunRecord[] };
     expect(runs.runs.map(run => run.id)).toEqual([id]);
     expect((await cli("viewer", "--help")).out).toContain("--port <number>    The port of the dashboard on 127.0.0.1. The default is 3000.");
-  } finally { process.emit("SIGTERM"); } // The dashboard stops at this signal.
+  } finally { process.emit("SIGTERM"); }
 });
 
 test("every flag in the help of launch is accepted by launch", async () => {
@@ -676,13 +620,12 @@ test("every flag in the help of launch is accepted by launch", async () => {
   const flags = (await flagsOfCommand("launch")).map(flag => ({ name: flag.name, value: flag.takesValue }));
   expect(flags.length).toBeGreaterThan(10);
   for (const { name, value } of flags) {
-    // No key is set, so each launch ends at a later check. None may end at the check of the flag list.
     const result = await cli("launch", "example", "--label", "one", name, ...(value ? ["x"] : []), "--home", home);
     expect(result.err.includes("Unrecognized flag") ? name : "").toBe("");
   }
 });
 
-test("the version is an experimental semver that matches package.json, and docs/cli.md documents every command and flag of the command tree", async () => {
+test("the version is an experimental semver that matches package.json, and docs/cli.md has a table row for every command and, for every flag of the command tree, its own table row or a place in the list of global options", async () => {
   const root = join(import.meta.dir, "..");
   const version = (await cli("--version")).out.trim();
   expect(version).toBe(JSON.parse(await readFile(join(root, "package.json"), "utf8")).version);
@@ -695,7 +638,5 @@ test("the version is an experimental semver that matches package.json, and docs/
   for (const command of commands) expect(reference).toContain(`| \`${command}`);
   const flags = new Set([...await globalFlagsOfTheTree(), ...(await Promise.all(commands.map(flagsOfCommand))).flat()].map(flag => flag.name));
   expect(flags.size).toBeGreaterThan(15);
-  // Each flag needs its own row in the options table, or a place in the list of global options.
-  // A mention in running text does not count, and `--inputs` does not count for `--input`.
   for (const flag of flags) expect(new RegExp(`(\\| |^Global options:.*)\`${flag}(?![a-z-])`, "m").test(reference) ? "" : flag).toBe("");
 });

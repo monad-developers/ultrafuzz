@@ -33,22 +33,19 @@ test("the factory returns an adapter with the five executor operations", async (
   await expect(loadExecutor("kubernetes" as ExecutorName)).rejects.toThrow("Unknown executor kubernetes. Use one of: docker, modal.");
 });
 
-test("each executor block holds resolved settings and the handles its platform needs", () => {
+test("each executor block holds resolved settings and the handles its platform needs, and an executor without a table has no block", () => {
   expect(executorRecord(config, "docker", id, 3600)).toEqual({ name: "docker", cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "example/worker:1", container_name: `ultrafuzz-${id}`, volume_name: `ultrafuzz-${id}`, runtime_id: null });
   expect(executorRecord(config, "modal", id, 7200)).toEqual({ name: "modal", app: "ultrafuzz", environment: "main", cpu: 4, memory_mib: 8192, timeout_seconds: 7200, volume_name: id, runtime_id: null });
-  // An executor without a table has no block: the engine refuses it before it plans a run.
   expect(configuredExecutor({ ...config, modal: undefined }, "modal")).toBeUndefined();
   expect(configuredExecutor({ ...config, docker: undefined }, "docker")).toBeUndefined();
 });
 
-test("a Modal record carries the time that a run can get there", () => {
-  // Modal ends a sandbox after 24 hours, and 300 seconds of that are for the completion record.
+test("a Modal record carries the time that a run can get there, and a Docker record the time that was asked for", () => {
   expect(MODAL_MAX_RUN_SECONDS).toBe(86_100);
   expect(executorRecord(config, "modal", id, 86_400).timeout_seconds).toBe(86_100);
   expect(executorRecord(config, "modal", id, 86_101).timeout_seconds).toBe(86_100);
   expect(executorRecord(config, "modal", id, 86_100).timeout_seconds).toBe(86_100);
   expect(executorRecord({ ...config, modal: { ...config.modal!, timeout_seconds: 86_400 } }, "modal", id, 86_400).timeout_seconds).toBe(86_100);
-  // Docker has no such limit.
   expect(executorRecord(config, "docker", id, 86_400).timeout_seconds).toBe(86_400);
 });
 
@@ -79,7 +76,6 @@ test("a Docker-only host never loads the Modal client", async () => {
     return JSON.parse(out);
   };
   expect(await loaded("docker")).toEqual({ executor: "docker", modalClientLoaded: false });
-  // The same question for Modal shows that the check can see the client.
   expect(await loaded("modal")).toEqual({ executor: "modal", modalClientLoaded: true });
 });
 

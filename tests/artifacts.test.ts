@@ -76,33 +76,28 @@ test("the Modal token pattern leaves hyphenated words alone and still finds a to
   }
 });
 
-test("host environment values count as secrets only by name and from eight characters on", () => {
+test("host environment values count as secrets only by name and from eight characters on, and an exact secret of the caller has no such limit", () => {
   const environment = {
     KEYTIMEOUT: "1", TOKENIZERS_PARALLELISM: "false", ANSIBLE_HOST_KEY_CHECKING: "False", PASSWORD_STORE_CLIP_TIME: "45", SHORT_SECRET: "1234567",
     OPENROUTER_API_KEY: "sk-or-v1-example", MODAL_TOKEN_ID: "ak-example-id", MODAL_TOKEN_SECRET: "as-example-secret", GH_TOKEN: "ghp_example", GITHUB_TOKEN: "github_pat_example",
     AWS_SECRET_ACCESS_KEY: "aws-secret-example", DB_PASSWORD: "12345678", PATH: "/usr/bin:/bin", HOME: "/home/operator", EMPTY_KEY: "", UNSET_TOKEN: undefined,
   };
   expect(environmentSecrets(environment).sort()).toEqual(["12345678", "ak-example-id", "as-example-secret", "aws-secret-example", "ghp_example", "github_pat_example", "sk-or-v1-example"]);
-  // A key that the caller knows exactly has no such limit.
   expect(redactText("key=short", ["short"]).text).toBe("key=[REDACTED]");
 });
 
-test("a redaction pass can be stopped before a file, replaces files whole and keeps their mode", async () => {
+test("a redaction pass can be stopped before a file, replaces files whole, keeps their mode and does not write through a link at the name of its temporary file", async () => {
   const { source } = await fixture();
   for (const name of ["a.txt", "b.txt", "c.txt"]) await writeFile(join(source, name), "known-secret\n");
   await chmod(join(source, "a.txt"), 0o644);
   const inodes = async () => Promise.all(["a.txt", "b.txt", "c.txt", "prompt.txt"].map(async name => (await lstat(join(source, name))).ino));
   const before = await inodes();
-  // The pass is stopped when it comes to the third file. The files after it stay as they are.
   let asked = 0;
   expect(await redactDirectory(source, ["known-secret"], () => ++asked > 2)).toBe(2);
   expect(await Promise.all(["a.txt", "b.txt", "c.txt"].map(name => readFile(join(source, name), "utf8")))).toEqual(["[REDACTED]\n", "[REDACTED]\n", "known-secret\n"]);
   expect((await lstat(join(source, "a.txt"))).mode & 0o777).toBe(0o644);
-  // A changed file is a new file that took the place of the old one, so a reader never sees a file that is half written.
-  // A file that the pass did not change is the same file as before.
   const after = await inodes();
   expect(after.map((inode, index) => inode !== before[index])).toEqual([true, true, false, false]);
-  // No temporary file is left, and a link at the name of the temporary file is not written through.
   expect((await readdir(source)).sort()).toEqual(["a.txt", "b.txt", "c.txt", "prompt.txt", "raw"]);
   const outside = join(source, "..", "outside.txt");
   await writeFile(outside, "untouched");
@@ -112,9 +107,8 @@ test("a redaction pass can be stopped before a file, replaces files whole and ke
   expect(await readFile(join(source, "c.txt"), "utf8")).toBe("[REDACTED]\n");
 });
 
-test("a file that an interrupted redaction pass left is not packaged and does not fail the package", async () => {
+test("a file that an interrupted redaction pass left is not packaged and does not fail the package, also when its name starts like a mandatory artifact", async () => {
   const { source, destination } = await fixture();
-  // Its name starts like a transcript, which is a mandatory artifact.
   await writeFile(join(source, "raw/transcript.jsonl.ultrafuzz-redact-4242.tmp"), '{"message":"half');
   expect(await redactDirectory(source, ["half"])).toBe(0);
   const result = await prepareArtifacts(source, destination, record());
@@ -172,7 +166,7 @@ test("a rejected mandatory artifact leaves previous bundle and original output i
   expect((await readFile(join(source, "raw/report.md"))).length).toBe(3);
 });
 
-test("recollection metadata is stable across observation, collection and publication updates", async () => {
+test("recollection metadata is stable across observation, collection and publication updates, and carries no host path", async () => {
   const { source, destination } = await fixture();
   const run = record();
   await prepareArtifacts(source, destination, run);
@@ -180,7 +174,6 @@ test("recollection metadata is stable across observation, collection and publica
   run.last_observed_at = "2026-11-03T14:00:00Z";
   run.publication.state = "published";
   run.publication.pr_url = "https://github.com/example/results/pull/1";
-  // Host paths belong to the local record only; the package must not carry them.
   run.collection = { state: "collected", path: "/home/operator/.ultrafuzz/runs/x/artifacts", report: "/home/operator/.ultrafuzz/runs/x/artifacts/raw/report.md" };
   await prepareArtifacts(source, destination, run);
   expect(await readFile(join(destination, "run.yml"), "utf8")).toBe(before);

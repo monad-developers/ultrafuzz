@@ -22,7 +22,6 @@
   },
   "lintPaths": ["plugins", "scripts", "src", "tests", "web"],
   "lintExemptTestFilesFromBeforeTheEffectMigration": [
-    "tests/artifacts.test.ts",
     "tests/cli.test.ts",
     "tests/config-store.test.ts",
     "tests/dashboard.test.ts",
