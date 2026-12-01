@@ -9,7 +9,9 @@ import { type HarnessEvent, isAccountingEvent, sessionFromEvent, usageFromEvents
 import {
   asThrownByTheSystem,
   capture,
+  type Captured,
   defectAsFailure,
+  exitedWithZero,
   HARNESS_UID,
   pathExists,
   copyDirectory,
@@ -365,6 +367,10 @@ const sentenceOf = (thrown: unknown): string => thrown instanceof Error ? thrown
 
 const asTheSystemPrintsIt = (failure: unknown): string => String(asThrownByTheSystem(failure))
 
+const errorOutputOf = (captured: Captured): string => captured._tag === "NotRun" ? captured.reason : captured.stderr
+
+const saidInsteadOfAVersion = (captured: Captured): string => captured._tag === "NotRun" ? captured.reason : captured.stderr || captured.stdout
+
 export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const fs = yield* FileSystem.FileSystem
   const subprocess = yield* Subprocess
@@ -554,7 +560,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       limitMs: Math.min(VERSION_CHECK_LIMIT_MS, plan.initial - (yield* Clock.currentTimeMillis)),
       runAs: "harness"
     })
-    if (version.code !== 0) return yield* new HarnessUnavailable({ said: version.stderr || version.stdout })
+    if (version._tag === "NotRun" || !exitedWithZero(version)) return yield* new HarnessUnavailable({ said: saidInsteadOfAVersion(version) })
     record.harness.version = version.stdout.trim()
     const prompt = yield* readTextAsNodeDoes(job.prompt_path)
     yield* fs.writeFileString(join(job.output_dir, "prompt.txt"), prompt)
@@ -711,7 +717,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
         limitMs: Duration.toMillis(limits.syncTimeout),
         runAs: "worker"
       })
-      if (result.code !== 0) yield* logBestEffort(`Unable to synchronize run output (${command.join(" ")}): ${result.stderr.trim() || "time limit reached"}`)
+      if (!exitedWithZero(result)) yield* logBestEffort(`Unable to synchronize run output (${command.join(" ")}): ${errorOutputOf(result).trim() || "time limit reached"}`)
     }
   })
 

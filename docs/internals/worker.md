@@ -59,7 +59,8 @@ The worker is the program that runs inside the sandbox of a run. `scripts/build.
 
 - The version check, each `opencode export` and each `sync` run through `Subprocess.spawn` with a time limit. At the limit the worker sends SIGKILL to the group. The result is there when the output is closed.
 - The output is decoded as one stream, so a character that arrives in two parts is one character. A byte order mark at the start is kept: an exported session is written as the harness printed it.
-- A command that cannot start gives the sentence of the system as its error text and no exit code. The worker never fails because of it: the version check reports `Harness unavailable: <text>`, an export is listed in `omitted`, and a sync is logged.
+- The result of a short command is one of two values: the command closed, with its ending and its two outputs, or it did not run, with the sentence of the system. A command that cannot start, or whose output cannot be read, did not run. The worker never fails because of it: the version check reports `Harness unavailable: <text>`, an export is listed in `omitted`, and a sync is logged.
+- A sync that ends without exit code 0 and without error output is logged as `time limit reached`, also when another signal ended it.
 - A harness command runs as the harness user, also `--version`: as root it would leave files in the harness home that the harness cannot open.
 
 ## The record on disk

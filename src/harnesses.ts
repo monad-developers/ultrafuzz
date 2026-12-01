@@ -18,7 +18,7 @@ import {
   usageOfOpenCodeSteps
 } from "./harness-adapters"
 import { redactText } from "./redaction"
-import { type Command, exitCode, type PipeError, Subprocess } from "./subprocess"
+import { type Command, type Ending, exitCode, type PipeError, Subprocess } from "./subprocess"
 import type { Harness, Usage, WorkerJob } from "./types"
 
 export const WorkerEnvironment = Context.Reference<Readonly<Record<string, string | undefined>>>("ultrafuzz/WorkerEnvironment", {
@@ -243,11 +243,11 @@ export const harnessCommand = (context: HarnessContext, sessionId?: string): Com
   ...adapterOf(context.name).arguments({ model: context.model, effort: context.effort }, sessionId)
 ]
 
-export interface Captured {
-  readonly code: number | null
-  readonly stdout: string
-  readonly stderr: string
-}
+export type Captured =
+  | { readonly _tag: "Closed"; readonly ending: Ending; readonly stdout: string; readonly stderr: string }
+  | { readonly _tag: "NotRun"; readonly reason: string }
+
+export const exitedWithZero = (captured: Captured): boolean => captured._tag === "Closed" && exitCode(captured.ending) === 0
 
 const decodedAsOneStream = (stream: Stream.Stream<Uint8Array, PipeError>) =>
   Effect.suspend(() => {
@@ -265,15 +265,15 @@ export const capture = Effect.fn("Harnesses.capture")(function*(call: {
   readonly runAs: "harness" | "worker"
 }) {
   const subprocess = yield* Subprocess
-  const notStarted = (reason: string): Captured => ({ code: null, stdout: "", stderr: reason })
+  const notRun = (reason: string): Captured => ({ _tag: "NotRun", reason })
   const started = yield* Effect.result(subprocess.spawn(call.command, { cwd: call.cwd, env: call.env, ...(call.runAs === "harness" ? harnessUser() : {}) }))
-  if (Result.isFailure(started)) return notStarted(started.failure.reason)
+  if (Result.isFailure(started)) return notRun(started.failure.reason)
   const handle = started.success
   yield* Effect.forkScoped(Effect.andThen(Effect.sleep(Math.max(SHORTEST_COMMAND_LIMIT_MS, call.limitMs)), handle.signal("SIGKILL")))
   const output = yield* Effect.result(Effect.all([decodedAsOneStream(handle.stdout), decodedAsOneStream(handle.stderr)], { concurrency: "unbounded" }))
-  if (Result.isFailure(output)) return notStarted(output.failure.reason)
+  if (Result.isFailure(output)) return notRun(output.failure.reason)
   const [stdout, stderr] = output.success
-  const captured: Captured = { code: exitCode(yield* handle.closed), stdout, stderr }
+  const captured: Captured = { _tag: "Closed", ending: yield* handle.closed, stdout, stderr }
   return captured
 }, Effect.scoped)
 
@@ -329,7 +329,7 @@ const exportEverySessionOfPrivateHome = Effect.fn("Harnesses.exportEverySessionO
       limitMs: Math.min(SESSION_EXPORT_LIMIT_MS, limit - now),
       runAs: "harness"
     })
-    if (output.code === 0) yield* writePrivately(join(destination, `${id}.json`), redactText(output.stdout, [context.key]).text)
+    if (output._tag === "Closed" && exitedWithZero(output)) yield* writePrivately(join(destination, `${id}.json`), redactText(output.stdout, [context.key]).text)
     else run.omit(exported, "Session export failed; native database retained in the run store")
   }
   return Option.some(usageOfOpenCodeSteps(store.finishedSteps, "OpenCode native completed step-finish.cost across all sessions; estimate, unfinished steps may be absent"))
