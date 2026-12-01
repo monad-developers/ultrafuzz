@@ -1,32 +1,36 @@
 import { createHash, randomBytes } from "node:crypto"
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { Console, Context, type Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
-import { create as createArchive } from "tar"
 import type { Config } from "./config"
 import { type CopiedPath, unpackDockerCopy } from "./docker-archive"
 import { type DockerAnswer, type DockerArguments, DockerCli, type DockerCommand } from "./docker-cli"
 import {
+  admitStagedInputs,
   type CancelAnswer,
   type Executor,
   ExecutorFailure,
+  INVALID_RUN_ID,
   jobWithDeadlineFromNow,
   LaunchNotStarted,
   LaunchUnconfirmed,
+  notConfigured,
   type Observation,
   type OmittedOutput,
   PackageRoot,
+  reportUnusableRecord,
   RUN_STORE_MOUNT,
   stageRuntime,
-  type StoredRecordInvalid,
-  type StoredRecordNotJson,
+  STORED_RECORD_MAX_BYTES,
+  type StoredRecordFile,
   storedRunRecord,
   type Submission,
+  tarOfDirectory,
+  unusableStoredRecord,
   WORKER_COMMAND,
-  WorkerBundleMissing
+  workerBundleMissing
 } from "./executor"
-import { failInSystemWords, type FileSystemFailure, isFile, textWithByteOrderMarkKept } from "./files"
-import { sentenceOf } from "./thrown"
-import { checked, type ExecutorRecord, type ExecutorResources, RunId, RunRecord } from "./types"
+import { failInSystemWords, isFile, sizeOfRegularFile, textWithByteOrderMarkKept } from "./files"
+import { checked, type ExecutorRecord, type ExecutorResources, isRunId, RunId, RunRecord } from "./types"
 
 export const RUN_ID_LABEL = "ultrafuzz.run"
 export const RECORD_SCHEMA_LABEL = "ultrafuzz.schema"
@@ -41,21 +45,18 @@ const RECORD_SCHEMA = RunRecord.fields.schema.literal
 const SIGTERM_TO_SIGKILL_SECONDS = 300
 const CONTAINER_TIMER_MARGIN_SECONDS = 120
 const BYTES_PER_MEBIBYTE = 1024 * 1024
-const MAX_STORED_RECORD_BYTES = 16 * BYTES_PER_MEBIBYTE
 const TAR_OVERHEAD_ALLOWANCE_BYTES = BYTES_PER_MEBIBYTE
-const RECORD_ARCHIVE_MAX_BYTES = MAX_STORED_RECORD_BYTES + TAR_OVERHEAD_ALLOWANCE_BYTES
+const RECORD_ARCHIVE_MAX_BYTES = STORED_RECORD_MAX_BYTES + TAR_OVERHEAD_ALLOWANCE_BYTES
 const FAILURE_DETAIL_CHARACTERS = 2000
 
 const DOCKER_RESOURCE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 const CONTAINER_ID = /^[a-f0-9]{12,64}$/
 const VERBS_OF_TWO_WORDS = ["container", "volume", "image"]
-const STATUSES_OF_A_LIVE_CONTAINER = ["running", "paused", "restarting"]
-const STATUS_OF_A_CONTAINER_THAT_NEVER_STARTED = "created"
 
 const DAEMON_DID_NOT_ANSWER = /cannot connect to the docker daemon|docker daemon socket|error during connect/i
 const NO_SUCH_CONTAINER = /no such (container|object)/i
 const NO_SUCH_VOLUME = /no such volume/i
-const WORDINGS_OF_DOCKER_CP_FOR_A_MISSING_SOURCE = /no such container:path|could not find the file|no such file or directory/i
+const NO_SUCH_CP_SOURCE = /no such container:path|could not find the file|no such file or directory/i
 
 const HOST_CAPACITY_FORMAT = "{{.NCPU}} {{.MemTotal}} {{.OSType}}"
 const CONTAINER_FORMAT = `{{.Id}} {{.State.Status}} {{.State.ExitCode}} {{index .Config.Labels "${RUN_ID_LABEL}"}}`
@@ -65,162 +66,26 @@ const LABELLED_VOLUME_FORMAT = `{{.Name}} {{.Label "${RUN_ID_LABEL}"}}`
 const KEY_PASSED_BY_NAME = ["--env", "OPENROUTER_API_KEY"]
 const START_AS_ROOT = ["--user", "0:0"]
 const INIT_REAPS_ORPHANS = "--init"
-const READABLE_BY_THE_HARNESS_USER = { directory: 0o755, executable: 0o755, file: 0o644 }
-const ANY_EXECUTE_BIT = 0o111
-const withoutTheOwnerOfTheHost = { portable: true } as const
 const SHOWN_ON_STDERR = { _tag: "ShownOnStderr" } as const
 
-export class DockerDaemonUnreachable extends Schema.TaggedError<DockerDaemonUnreachable>()("DockerDaemonUnreachable", { detail: Schema.String }) {
-  override get message() {
-    return `The Docker daemon did not answer. Start Docker, and check that this user may use it. Docker said: ${this.detail}`
-  }
-}
+class DockerFailure extends Schema.TaggedError<DockerFailure>()("DockerFailure", { message: Schema.String }) {}
 
-export class DockerCommandFailed extends Schema.TaggedError<DockerCommandFailed>()("DockerCommandFailed", {
-  verb: Schema.String,
-  exitCode: Schema.Number,
-  detail: Schema.String
-}) {
-  override get message() {
-    return `docker ${this.verb} failed (exit ${this.exitCode}): ${this.detail}`
-  }
-}
-
-export class NotADockerRun extends Schema.TaggedError<NotADockerRun>()("NotADockerRun", { id: Schema.String, executor: Schema.String }) {
-  override get message() {
-    return `Run ${this.id} belongs to the ${this.executor} executor, not Docker.`
-  }
-}
-
-export class DockerResourceNamesInvalid extends Schema.TaggedError<DockerResourceNamesInvalid>()("DockerResourceNamesInvalid", { id: Schema.String }) {
-  override get message() {
-    return `Run ${this.id} has invalid Docker resource names.`
-  }
-}
-
-export class InputSymlinkEscapes extends Schema.TaggedError<InputSymlinkEscapes>()("InputSymlinkEscapes", {}) {
-  override get message() {
-    return "Input symlink escapes the staged run"
-  }
-}
-
-export class InputNotRegular extends Schema.TaggedError<InputNotRegular>()("InputNotRegular", { name: Schema.String }) {
-  override get message() {
-    return `Cannot upload non-regular input: ${this.name}`
-  }
-}
-
-export class ArchiveNotWritten extends Schema.TaggedError<ArchiveNotWritten>()("ArchiveNotWritten", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
-
-export class NotLinuxContainers extends Schema.TaggedError<NotLinuxContainers>()("NotLinuxContainers", { os: Schema.String }) {
-  override get message() {
-    return `This Docker Engine runs ${this.os} containers. Ultrafuzz needs Linux containers.`
-  }
-}
-
-export class HostHasTooFewCpus extends Schema.TaggedError<HostHasTooFewCpus>()("HostHasTooFewCpus", { available: Schema.String, asked: Schema.Number }) {
-  override get message() {
-    return `The Docker host has ${this.available} CPUs, but the run asks for ${this.asked}. Lower cpu under [docker] in ultrafuzz.toml.`
-  }
-}
-
-export class HostHasTooLittleMemory extends Schema.TaggedError<HostHasTooLittleMemory>()("HostHasTooLittleMemory", {
-  availableMib: Schema.Number,
-  askedMib: Schema.Number
-}) {
-  override get message() {
-    return `The Docker host has ${this.availableMib} MiB of memory, but the run asks for ${this.askedMib} MiB. Lower memory_mib under [docker] in ultrafuzz.toml.`
-  }
-}
-
-export class ImagePullFailed extends Schema.TaggedError<ImagePullFailed>()("ImagePullFailed", { image: Schema.String, exitCode: Schema.Number }) {
-  override get message() {
-    return `docker pull ${this.image} failed (exit ${this.exitCode}). Check image under [docker] in ultrafuzz.toml. The output of docker is above.`
-  }
-}
-
-export class ImageBuildFailed extends Schema.TaggedError<ImageBuildFailed>()("ImageBuildFailed", { exitCode: Schema.Number }) {
-  override get message() {
-    return `docker build failed (exit ${this.exitCode}). The output of docker is above.`
-  }
-}
-
-export class BuiltImageNotInLocalStore extends Schema.TaggedError<BuiltImageNotInLocalStore>()("BuiltImageNotInLocalStore", { tag: Schema.String }) {
-  override get message() {
-    return `docker build finished, but image ${this.tag} is not in the local image store. Use the default docker builder, or set image under [docker] in ultrafuzz.toml.`
-  }
-}
-
-export class ContainerAnswerUnexpected extends Schema.TaggedError<ContainerAnswerUnexpected>()("ContainerAnswerUnexpected", { name: Schema.String }) {
-  override get message() {
-    return `docker container inspect returned an unexpected answer for ${this.name}.`
-  }
-}
-
-export class ContainerOfAnotherOwner extends Schema.TaggedError<ContainerOfAnotherOwner>()("ContainerOfAnotherOwner", { name: Schema.String, id: Schema.String }) {
-  override get message() {
-    return `Docker container ${this.name} does not carry the label of run ${this.id}. It is left alone.`
-  }
-}
-
-export class VolumeOfAnotherOwner extends Schema.TaggedError<VolumeOfAnotherOwner>()("VolumeOfAnotherOwner", { name: Schema.String, id: Schema.String }) {
-  override get message() {
-    return `Docker volume ${this.name} does not carry the label of run ${this.id}. It is left alone.`
-  }
-}
-
-export class StoredRecordUnusable extends Schema.TaggedError<StoredRecordUnusable>()("StoredRecordUnusable", {}) {
-  override get message() {
-    return "Invalid stored run record"
-  }
-}
-
-export class CompletionRecordOfAnotherRun extends Schema.TaggedError<CompletionRecordOfAnotherRun>()("CompletionRecordOfAnotherRun", {}) {
-  override get message() {
-    return "Completion record belongs to another run"
-  }
-}
-
-export class VolumeNotFound extends Schema.TaggedError<VolumeNotFound>()("VolumeNotFound", { volume: Schema.String, id: Schema.String }) {
-  override get message() {
-    return `Docker volume ${this.volume} was not found. The outputs of run ${this.id} cannot be collected.`
-  }
-}
-
-export class DockerNotConfigured extends Schema.TaggedError<DockerNotConfigured>()("DockerNotConfigured", {}) {
-  override get message() {
-    return "Executor docker is not configured. Add a [docker] table to ultrafuzz.toml."
-  }
-}
-
-export class RecoveryIdInvalid extends Schema.TaggedError<RecoveryIdInvalid>()("RecoveryIdInvalid", {}) {
-  override get message() {
-    return "Invalid run id"
-  }
-}
+const failed = (message: string): DockerFailure => new DockerFailure({ message })
 
 type DockerRecord = Extract<ExecutorRecord, { name: "docker" }>
 
 const DockerResourceName = Schema.String.check(Schema.isPattern(DOCKER_RESOURCE_NAME))
 
-const NamesThatCannotBeReadAsAnOptionOrAPath = Schema.Struct({
+const hasSafeDockerNames = checked(Schema.Struct({
   id: RunId,
   executor: Schema.Struct({ container_name: DockerResourceName, volume_name: DockerResourceName })
-})
-
-const hasNamesThatCannotBeReadAsAnOptionOrAPath = checked(NamesThatCannotBeReadAsAnOptionOrAPath)
-
-const isRunId = Schema.is(RunId)
+}))
 
 const isDockerResourceName = Schema.is(DockerResourceName)
 
-const handlesOf = (record: RunRecord): Result.Result<DockerRecord, NotADockerRun | DockerResourceNamesInvalid> => {
-  if (record.executor.name !== "docker") return Result.fail(new NotADockerRun({ id: record.id, executor: record.executor.name }))
-  if (!hasNamesThatCannotBeReadAsAnOptionOrAPath(record)) return Result.fail(new DockerResourceNamesInvalid({ id: record.id }))
+const handlesOf = (record: RunRecord): Result.Result<DockerRecord, DockerFailure> => {
+  if (record.executor.name !== "docker") return Result.fail(failed(`Run ${record.id} belongs to the ${record.executor.name} executor, not Docker.`))
+  if (!hasSafeDockerNames(record)) return Result.fail(failed(`Run ${record.id} has invalid Docker resource names.`))
   return Result.succeed(record.executor)
 }
 
@@ -230,30 +95,38 @@ interface ClientExit {
   readonly stderr: string
 }
 
-const EXIT_CODE_OF_A_CLIENT_STOPPED_AT_ITS_OUTPUT_LIMIT = 1
+const OUTPUT_LIMIT_EXIT_CODE = 1
 
 const exitOf = (answer: DockerAnswer): ClientExit =>
-  answer._tag === "Exited" ? answer : { code: EXIT_CODE_OF_A_CLIENT_STOPPED_AT_ITS_OUTPUT_LIMIT, stdout: "", stderr: answer.stderr }
+  answer._tag === "Exited" ? answer : { code: OUTPUT_LIMIT_EXIT_CODE, stdout: "", stderr: answer.stderr }
 
 const verbOf = (args: DockerArguments): string => VERBS_OF_TWO_WORDS.includes(args[0]) ? args.slice(0, 2).join(" ") : args[0]
 
-const failureOf = (args: DockerArguments, exit: Pick<ClientExit, "code" | "stderr">): DockerDaemonUnreachable | DockerCommandFailed => {
+const failureOf = (args: DockerArguments, exit: Pick<ClientExit, "code" | "stderr">): DockerFailure => {
   const detail = exit.stderr.trim().slice(-FAILURE_DETAIL_CHARACTERS) || "no error output"
-  return DAEMON_DID_NOT_ANSWER.test(detail) ? new DockerDaemonUnreachable({ detail }) : new DockerCommandFailed({ verb: verbOf(args), exitCode: exit.code, detail })
+  return failed(
+    DAEMON_DID_NOT_ANSWER.test(detail)
+      ? `The Docker daemon did not answer. Start Docker, and check that this user may use it. Docker said: ${detail}`
+      : `docker ${verbOf(args)} failed (exit ${exit.code}): ${detail}`
+  )
 }
 
-type HostRefusal = DockerDaemonUnreachable | DockerCommandFailed | NotLinuxContainers | HostHasTooFewCpus | HostHasTooLittleMemory
-
-const hostRefusal = (resources: ExecutorResources, info: ClientExit): HostRefusal | undefined => {
+const hostRefusal = (resources: ExecutorResources, info: ClientExit): DockerFailure | undefined => {
   const [cpus, bytes, os] = info.stdout.trim().split(/\s+/)
   if (info.code !== 0 || !(Number(cpus) > 0) || !(Number(bytes) > 0)) {
     const printed = info.stdout.trim() || "nothing"
     return failureOf(["info"], { code: info.code, stderr: info.stderr.trim() || `Cannot connect to the Docker daemon (docker info printed: ${printed})` })
   }
-  if (os !== "linux") return new NotLinuxContainers({ os: String(os) })
-  if (resources.cpu > Number(cpus)) return new HostHasTooFewCpus({ available: String(cpus), asked: resources.cpu })
+  if (os !== "linux") return failed(`This Docker Engine runs ${os} containers. Ultrafuzz needs Linux containers.`)
+  if (resources.cpu > Number(cpus)) {
+    return failed(`The Docker host has ${cpus} CPUs, but the run asks for ${resources.cpu}. Lower cpu under [docker] in ultrafuzz.toml.`)
+  }
   const availableMib = Math.floor(Number(bytes) / BYTES_PER_MEBIBYTE)
-  if (resources.memory_mib > availableMib) return new HostHasTooLittleMemory({ availableMib, askedMib: resources.memory_mib })
+  if (resources.memory_mib > availableMib) {
+    return failed(
+      `The Docker host has ${availableMib} MiB of memory, but the run asks for ${resources.memory_mib} MiB. Lower memory_mib under [docker] in ultrafuzz.toml.`
+    )
+  }
   return undefined
 }
 
@@ -265,19 +138,22 @@ interface Container {
   readonly exit: number
 }
 
-const lifecycleOf = (status: string): Lifecycle => {
-  if (status === STATUS_OF_A_CONTAINER_THAT_NEVER_STARTED) return "never-started"
-  return STATUSES_OF_A_LIVE_CONTAINER.includes(status) ? "alive" : "ended"
-}
+const LIFECYCLE_OF_STATUS = new Map<string, Lifecycle>([["created", "never-started"], ["running", "alive"], ["paused", "alive"], ["restarting", "alive"]])
+
+const lifecycleOf = (status: string): Lifecycle => LIFECYCLE_OF_STATUS.get(status) ?? "ended"
 
 const containerOf = (inspection: {
   readonly answer: string
   readonly name: string
   readonly run: string
-}): Result.Result<Container, ContainerAnswerUnexpected | ContainerOfAnotherOwner> => {
+}): Result.Result<Container, DockerFailure> => {
   const [id, status, exit, owner] = inspection.answer.trim().split(/\s+/)
-  if (!id || !status || !Number.isInteger(Number(exit))) return Result.fail(new ContainerAnswerUnexpected({ name: inspection.name }))
-  if (owner !== inspection.run) return Result.fail(new ContainerOfAnotherOwner({ name: inspection.name, id: inspection.run }))
+  if (!id || !status || !Number.isInteger(Number(exit))) {
+    return Result.fail(failed(`docker container inspect returned an unexpected answer for ${inspection.name}.`))
+  }
+  if (owner !== inspection.run) {
+    return Result.fail(failed(`Docker container ${inspection.name} does not carry the label of run ${inspection.run}. It is left alone.`))
+  }
   return Result.succeed({ id, lifecycle: lifecycleOf(status), exit: Number(exit) })
 }
 
@@ -343,23 +219,9 @@ export const createArguments = (creation: { readonly id: string; readonly docker
   ]
 }
 
-type UnusableStoredRecord = StoredRecordUnusable | StoredRecordNotJson | StoredRecordInvalid
-
-const UNUSABLE_STORED_RECORD_TAGS: ReadonlyArray<string> = ["StoredRecordUnusable", "StoredRecordNotJson", "StoredRecordInvalid"] satisfies ReadonlyArray<
-  UnusableStoredRecord["_tag"]
->
-
-const givesTheSameAnswerAtEachRead = <E extends { readonly _tag: string }>(failure: E): failure is Extract<E, UnusableStoredRecord> =>
-  UNUSABLE_STORED_RECORD_TAGS.includes(failure._tag)
-
-const skippedInAScanOfAllStores = (namedRun: string | undefined) => <E extends { readonly _tag: string }>(failure: E): failure is Extract<E, UnusableStoredRecord> =>
-  !namedRun && givesTheSameAnswerAtEachRead(failure)
-
 type LeftByAFailedLaunch = "nothing-left" | "may-have-run"
 
 const MAY_HAVE_RUN: LeftByAFailedLaunch = "may-have-run"
-
-type StoredRecordFile = "complete.json" | "run.json"
 
 export const dockerExecutor = Effect.gen(function*() {
   const cli = yield* DockerCli
@@ -375,13 +237,13 @@ export const dockerExecutor = Effect.gen(function*() {
     return exit.stdout.trim()
   })
 
-  const removedFileWithinTheTimeLimit = (file: string) =>
-    Effect.flatMap(CleanupTimeLimit, (limit) => Effect.ignore(Effect.timeoutOption(fs.remove(file, { force: true }), limit)))
+  const withinCleanupLimit = <A, E>(cleanup: Effect.Effect<A, E>) =>
+    Effect.flatMap(CleanupTimeLimit, (limit) => Effect.ignore(Effect.timeoutOption(cleanup, limit)))
 
-  const removedDirectoryWithinTheTimeLimit = (directory: string) =>
-    Effect.flatMap(CleanupTimeLimit, (limit) => Effect.ignore(Effect.timeoutOption(fs.remove(directory, { recursive: true, force: true }), limit)))
+  const removedFile = (file: string) => withinCleanupLimit(fs.remove(file, { force: true }))
 
-  const privateDirectory = (prefix: string) => Effect.acquireRelease(fs.makeTempDirectory({ prefix }), removedDirectoryWithinTheTimeLimit)
+  const privateDirectory = (prefix: string) =>
+    Effect.acquireRelease(fs.makeTempDirectory({ prefix }), (directory) => withinCleanupLimit(fs.remove(directory, { recursive: true, force: true })))
 
   const requireHostCapacity = Effect.fn("Docker.requireHostCapacity")(function*(resources: ExecutorResources) {
     const refusal = hostRefusal(resources, yield* exited({ args: ["info", "--format", HOST_CAPACITY_FORMAT] }))
@@ -395,7 +257,9 @@ export const dockerExecutor = Effect.gen(function*() {
     if (yield* isInLocalImageStore(image)) return image
     yield* Console.error(`Pulling worker image ${image}.`)
     const pulled = yield* exited({ args: ["pull", image], stdout: SHOWN_ON_STDERR })
-    if (pulled.code !== 0) return yield* new ImagePullFailed({ image, exitCode: pulled.code })
+    if (pulled.code !== 0) {
+      return yield* failed(`docker pull ${image} failed (exit ${pulled.code}). Check image under [docker] in ultrafuzz.toml. The output of docker is above.`)
+    }
     return image
   })
 
@@ -417,14 +281,18 @@ export const dockerExecutor = Effect.gen(function*() {
     const sha256 = createHash("sha256").update(yield* fs.readFile(dockerfile)).digest("hex")
     const tag = `ultrafuzz-worker:${sha256.slice(0, 16)}`
     if (yield* isInLocalImageStore(tag)) return tag
-    if (!(yield* onDisk(isFile(bundle)))) return yield* new WorkerBundleMissing()
+    if (!(yield* onDisk(isFile(bundle)))) return yield* workerBundleMissing()
     yield* Effect.scoped(Effect.gen(function*() {
       const context = yield* buildContextWithOnlyTheRuntime({ dockerfile, bundle })
       yield* Console.error(`Building worker image ${tag}. The first build can take a long time.`)
       const built = yield* exited({ args: ["build", "--tag", tag, "--label", `${DOCKERFILE_SHA256_LABEL}=${sha256}`, context], stdout: SHOWN_ON_STDERR })
-      if (built.code !== 0) return yield* new ImageBuildFailed({ exitCode: built.code })
+      if (built.code !== 0) return yield* failed(`docker build failed (exit ${built.code}). The output of docker is above.`)
     }))
-    if (!(yield* isInLocalImageStore(tag))) return yield* new BuiltImageNotInLocalStore({ tag })
+    if (!(yield* isInLocalImageStore(tag))) {
+      return yield* failed(
+        `docker build finished, but image ${tag} is not in the local image store. Use the default docker builder, or set image under [docker] in ultrafuzz.toml.`
+      )
+    }
     return tag
   })
 
@@ -443,12 +311,11 @@ export const dockerExecutor = Effect.gen(function*() {
       if (NO_SUCH_VOLUME.test(exit.stderr)) return false
       return yield* failureOf(["volume", "inspect"], exit)
     }
-    if (exit.stdout.trim() !== owned.run) return yield* new VolumeOfAnotherOwner({ name: owned.volume, id: owned.run })
+    if (exit.stdout.trim() !== owned.run) {
+      return yield* failed(`Docker volume ${owned.volume} does not carry the label of run ${owned.run}. It is left alone.`)
+    }
     return true
   })
-
-  const removedReaderWithinTheTimeLimit = (reader: string) =>
-    Effect.flatMap(CleanupTimeLimit, (limit) => Effect.ignore(Effect.timeoutOption(cli.run({ args: ["rm", "--force", reader] }), limit)))
 
   const unstartedReadOnlyReader = Effect.fn("Docker.unstartedReadOnlyReader")(function*(store: {
     readonly volume: string
@@ -461,17 +328,14 @@ export const dockerExecutor = Effect.gen(function*() {
     const created = stdoutOrFail({
       args: ["create", "--name", name, "--label", `${READER_RUN_ID_LABEL}=${store.run}`, "--network", "none", "--mount", mount, image]
     })
-    const createdUnlessInterrupted = Effect.onInterrupt(Effect.as(created, name), () => removedReaderWithinTheTimeLimit(name))
-    return yield* Effect.acquireRelease(createdUnlessInterrupted, removedReaderWithinTheTimeLimit, { interruptible: true })
+    const removed = withinCleanupLimit(cli.run({ args: ["rm", "--force", name] }))
+    const createdUnlessInterrupted = Effect.onInterrupt(Effect.as(created, name), () => removed)
+    return yield* Effect.acquireRelease(createdUnlessInterrupted, () => removed, { interruptible: true })
   })
 
   const uploaded = Effect.fn("Docker.uploaded")(function*(upload: { readonly container: string; readonly directory: string; readonly archive: string }) {
-    yield* Effect.addFinalizer(() => removedFileWithinTheTimeLimit(upload.archive))
-    const entries = (yield* fs.readDirectory(upload.directory)).map((name) => `./${name}`)
-    yield* Effect.tryPromise({
-      try: () => createArchive({ file: upload.archive, cwd: upload.directory, ...withoutTheOwnerOfTheHost }, entries),
-      catch: (cause) => new ArchiveNotWritten({ cause })
-    })
+    yield* Effect.addFinalizer(() => removedFile(upload.archive))
+    yield* onDisk(tarOfDirectory(upload))
     yield* stdoutOrFail({ args: ["cp", "-", `${upload.container}:${RUN_STORE_MOUNT}`], stdin: { file: upload.archive } })
   }, Effect.scoped)
 
@@ -483,18 +347,15 @@ export const dockerExecutor = Effect.gen(function*() {
       args: ["cp", `${source.container}:${RUN_STORE_MOUNT}/${source.file}`, "-"],
       stdout: { _tag: "BoundedFile", file: archive, maxBytes: RECORD_ARCHIVE_MAX_BYTES }
     })
-    if (copied._tag === "OutputLimitReached") return yield* new StoredRecordUnusable()
+    if (copied._tag === "OutputLimitReached") return yield* unusableStoredRecord()
     if (copied.code !== 0) {
-      if (WORDINGS_OF_DOCKER_CP_FOR_A_MISSING_SOURCE.test(copied.stderr)) return Option.none<RunRecord>()
+      if (NO_SUCH_CP_SOURCE.test(copied.stderr)) return Option.none<RunRecord>()
       return yield* failureOf(["cp"], copied)
     }
     const oneRecordFile: CopiedPath = { _tag: "RecordFile", name: source.file }
     const omitted = yield* onDisk(unpackDockerCopy({ archive, destination: files, copied: oneRecordFile }))
-    const size = yield* Effect.match(fs.lstat(join(files, source.file)), {
-      onFailure: () => undefined,
-      onSuccess: (info) => info.type === "File" ? Number(info.size) : undefined
-    })
-    if (omitted.length > 0 || size === undefined || size > MAX_STORED_RECORD_BYTES) return yield* new StoredRecordUnusable()
+    const size = yield* onDisk(sizeOfRegularFile(join(files, source.file)))
+    if (omitted.length > 0 || size === undefined || size > STORED_RECORD_MAX_BYTES) return yield* unusableStoredRecord()
     const text = textWithByteOrderMarkKept(yield* fs.readFile(join(files, source.file)))
     return Option.some(yield* Effect.fromResult(storedRunRecord(text)))
   }, Effect.scoped)
@@ -502,14 +363,14 @@ export const dockerExecutor = Effect.gen(function*() {
   const copiedOutputsOfStore = Effect.fn("Docker.copiedOutputsOfStore")(function*(copy: { readonly container: string; readonly destination: string }) {
     const archiveBesideDestination = `${copy.destination}.tar`
     yield* fs.makeDirectory(dirname(archiveBesideDestination), { recursive: true })
-    yield* Effect.addFinalizer(() => removedFileWithinTheTimeLimit(archiveBesideDestination))
+    yield* Effect.addFinalizer(() => removedFile(archiveBesideDestination))
     const copied = yield* exited({
       args: ["cp", `${copy.container}:${RUN_STORE_MOUNT}/outputs`, "-"],
       stdout: { _tag: "File", file: archiveBesideDestination }
     })
     yield* fs.makeDirectory(copy.destination, { recursive: true })
     if (copied.code !== 0) {
-      if (WORDINGS_OF_DOCKER_CP_FOR_A_MISSING_SOURCE.test(copied.stderr)) return Array.of<OmittedOutput>()
+      if (NO_SUCH_CP_SOURCE.test(copied.stderr)) return Array.of<OmittedOutput>()
       return yield* failureOf(["cp"], copied)
     }
     const outputsDirectory: CopiedPath = { _tag: "Directory", name: "outputs" }
@@ -527,30 +388,6 @@ export const dockerExecutor = Effect.gen(function*() {
     },
     Effect.catch(() => Effect.succeed(MAY_HAVE_RUN)),
     Effect.catchDefect(() => Effect.succeed(MAY_HAVE_RUN))
-  )
-
-  const admitInputsReadableByTheHarnessUser: (
-    directory: string,
-    stagedRun: string
-  ) => Effect.Effect<void, InputSymlinkEscapes | InputNotRegular | FileSystemFailure> = Effect.fn("Docker.admitInputsReadableByTheHarnessUser")(
-    function*(directory: string, stagedRun: string) {
-      for (const entry of yield* fs.readDirectoryEntries(directory)) {
-        const path = join(directory, entry.name)
-        if (entry.type === "SymbolicLink") {
-          const link = yield* fs.readLink(path)
-          const fromStagedRun = relative(stagedRun, resolve(directory, link))
-          const escapes = isAbsolute(link) || fromStagedRun === ".." || fromStagedRun.startsWith(`..${sep}`) || isAbsolute(fromStagedRun)
-          if (escapes) return yield* new InputSymlinkEscapes()
-        } else if (entry.type === "Directory") {
-          yield* fs.chmod(path, READABLE_BY_THE_HARNESS_USER.directory)
-          yield* admitInputsReadableByTheHarnessUser(path, stagedRun)
-        } else if (entry.type === "File") {
-          const isExecutable = ((yield* fs.stat(path)).mode & ANY_EXECUTE_BIT) !== 0
-          yield* fs.chmod(path, isExecutable ? READABLE_BY_THE_HARNESS_USER.executable : READABLE_BY_THE_HARNESS_USER.file)
-        } else return yield* new InputNotRegular({ name: entry.name })
-      }
-    },
-    failInSystemWords
   )
 
   const beforeAnythingIsCreated = <A, E>(checks: Effect.Effect<A, E>) => Effect.mapError(checks, (cause) => new LaunchNotStarted({ cause }))
@@ -591,13 +428,13 @@ export const dockerExecutor = Effect.gen(function*() {
           left === "nothing-left" ? Effect.fail(new LaunchNotStarted({ cause: failure })) : Effect.fail(new LaunchUnconfirmed({ cause: failure }))
       ))
 
-    const untilTheCallThatCreatesTheContainer = Effect.gen(function*() {
+    const beforeCreate = Effect.gen(function*() {
       const docker = yield* unconfirmed(Effect.fromResult(handlesOf(record)))
       const image = yield* beforeAnythingIsCreated(failInSystemWords(Effect.gen(function*() {
         yield* requireHostCapacity(docker)
         const usable = yield* usableImage(docker.image)
         yield* onDisk(stageRuntime({ stagingDirectory, packageRoot }))
-        yield* admitInputsReadableByTheHarnessUser(stagingDirectory, stagingDirectory)
+        yield* onDisk(admitStagedInputs(stagingDirectory, stagingDirectory))
         return usable
       })))
       const privateStartDirectory = yield* unconfirmed(failInSystemWords(privateDirectory("ultrafuzz-start-")))
@@ -608,8 +445,8 @@ export const dockerExecutor = Effect.gen(function*() {
       return { docker, image, privateStartDirectory }
     })
 
-    const { docker, image, privateStartDirectory } = yield* Effect.interruptible(untilTheCallThatCreatesTheContainer)
-    const fromTheCallThatCreatesTheContainer = Effect.gen(function*() {
+    const { docker, image, privateStartDirectory } = yield* Effect.interruptible(beforeCreate)
+    const createFillAndStart = Effect.gen(function*() {
       const answer = yield* stdoutOrFail({
         args: createArguments({ id: record.id, docker, image }),
         clientEnvironment: { OPENROUTER_API_KEY: apiKey }
@@ -617,7 +454,7 @@ export const dockerExecutor = Effect.gen(function*() {
       yield* fillStoreThenStart({ docker, stagingDirectory, privateStartDirectory })
       return runtimeIdOf({ answer, containerName: docker.container_name })
     })
-    return yield* Effect.uninterruptible(Effect.catch(fromTheCallThatCreatesTheContainer, nothingLeftOrUnconfirmed(docker)))
+    return yield* Effect.uninterruptible(Effect.catch(createFillAndStart, nothingLeftOrUnconfirmed(docker)))
   }, Effect.scoped)
 
   const completionRecord = Effect.fn("Docker.completionRecord")(function*(place: {
@@ -634,20 +471,15 @@ export const dockerExecutor = Effect.gen(function*() {
     ))
   })
 
-  const announceUnusableRecordUnlessTheRunHasEnded = (record: RunRecord, failure: UnusableStoredRecord) =>
-    record.state === "finished"
-      ? Effect.void
-      : Console.error(`The completion record of run ${record.id} cannot be used (${failure.message}). The run is handled as a run without one.`)
-
   const observe = Effect.fn("Docker.observe")(function*(record: RunRecord) {
     const docker = yield* Effect.fromResult(handlesOf(record))
     const container = yield* inspected({ container: docker.container_name, run: record.id })
-    const complete = yield* Effect.catchIf(
+    const complete = yield* Effect.catchTag(
       completionRecord({ docker, run: record.id, container }),
-      givesTheSameAnswerAtEachRead,
-      (failure) => Effect.as(announceUnusableRecordUnlessTheRunHasEnded(record, failure), Option.none<RunRecord>())
+      "StoredRecordUnusable",
+      (failure) => Effect.as(reportUnusableRecord(record, failure), Option.none<RunRecord>())
     )
-    if (Option.isSome(complete) && complete.value.id !== record.id) return yield* new CompletionRecordOfAnotherRun()
+    if (Option.isSome(complete) && complete.value.id !== record.id) return yield* failed("Completion record belongs to another run")
     return observationOf({ container, complete })
   }, failInSystemWords, Effect.mapError((cause) => new ExecutorFailure({ cause })))
 
@@ -658,7 +490,7 @@ export const dockerExecutor = Effect.gen(function*() {
       return yield* copiedOutputsOfStore({ container: docker.container_name, destination })
     }
     if (!(yield* ownedVolumeExists({ volume: docker.volume_name, run: record.id }))) {
-      return yield* new VolumeNotFound({ volume: docker.volume_name, id: record.id })
+      return yield* failed(`Docker volume ${docker.volume_name} was not found. The outputs of run ${record.id} cannot be collected.`)
     }
     return yield* Effect.scoped(Effect.flatMap(
       unstartedReadOnlyReader({ volume: docker.volume_name, run: record.id, image: docker.image }),
@@ -691,17 +523,18 @@ export const dockerExecutor = Effect.gen(function*() {
   const recoverRecords = Effect.fn("Docker.recoverRecords")(function*(request: { readonly config: Config; readonly id?: string | undefined }) {
     const { id } = request
     const settings = request.config.docker
-    if (!settings) return yield* new DockerNotConfigured()
-    if (id && !isRunId(id)) return yield* new RecoveryIdInvalid()
+    if (!settings) return yield* failed(notConfigured("docker"))
+    if (id && !isRunId(id)) return yield* failed(INVALID_RUN_ID)
     const filter = `label=${RUN_ID_LABEL}${id ? `=${id}` : ""}`
     const listing = yield* stdoutOrFail({ args: ["volume", "ls", "--filter", filter, "--format", LABELLED_VOLUME_FORMAT] })
     const records: Array<RunRecord> = []
     for (const { run, volume } of labelledVolumes(listing)) {
-      const stored = yield* Effect.catchIf(
-        recordOfStore({ volume, run, image: settings.image }),
-        skippedInAScanOfAllStores(id),
+      const read = recordOfStore({ volume, run, image: settings.image })
+      const stored = yield* (id ? read : Effect.catchTag(
+        read,
+        "StoredRecordUnusable",
         (failure) => Effect.as(Console.error(`Skipped Docker volume ${volume}: ${failure.message}`), Option.none<RunRecord>())
-      )
+      ))
       if (Option.isNone(stored)) continue
       const record = stored.value
       if (record.id === run && record.executor.name === "docker" && record.executor.volume_name === volume) records.push(record)

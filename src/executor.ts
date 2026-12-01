@@ -1,7 +1,8 @@
-import { join, resolve } from "node:path"
-import { Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
+import { isAbsolute, join, resolve } from "node:path"
+import { Console, Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
+import { create as createTar } from "tar"
 import type { Config } from "./config"
-import { failInSystemWords } from "./files"
+import { failInSystemWords, type FileSystemFailure, isFile, isInside } from "./files"
 import { sentenceOf } from "./thrown"
 import { checked, ExecutorName, type ExecutorRecord, RunId, RunRecord, WorkerJob } from "./types"
 
@@ -48,35 +49,15 @@ export class ExecutorFailure extends Schema.TaggedError<ExecutorFailure>()("Exec
   }
 }
 
-export class UnknownExecutor extends Schema.TaggedError<UnknownExecutor>()("UnknownExecutor", { name: Schema.String }) {
-  override get message() {
-    return `Unknown executor ${this.name}. Use one of: ${ExecutorName.literals.join(", ")}.`
-  }
-}
+export class ExecutorRefused extends Schema.TaggedError<ExecutorRefused>()("ExecutorRefused", { message: Schema.String }) {}
 
-export class WorkerBundleMissing extends Schema.TaggedError<WorkerBundleMissing>()("WorkerBundleMissing", {}) {
-  override get message() {
-    return "Worker bundle missing. Run bun run build before launching."
-  }
-}
+export class StoredRecordUnusable extends Schema.TaggedError<StoredRecordUnusable>()("StoredRecordUnusable", { message: Schema.String }) {}
 
-export class StagedJobInvalid extends Schema.TaggedError<StagedJobInvalid>()("StagedJobInvalid", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
+export const INVALID_RUN_ID = "Invalid run id"
 
-export class StoredRecordNotJson extends Schema.TaggedError<StoredRecordNotJson>()("StoredRecordNotJson", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
+export const notConfigured = (name: ExecutorName): string => `Executor ${name} is not configured. Add a [${name}] table to ultrafuzz.toml.`
 
-export class StoredRecordInvalid extends Schema.TaggedError<StoredRecordInvalid>()("StoredRecordInvalid", {}) {
-  override get message() {
-    return "Invalid v0.2 run record"
-  }
-}
+export const workerBundleMissing = (): ExecutorRefused => new ExecutorRefused({ message: "Worker bundle missing. Run bun run build before launching." })
 
 export interface Submission {
   readonly record: RunRecord
@@ -93,10 +74,10 @@ export interface Executor {
   readonly recoverRecords: (request: { readonly config: Config; readonly id?: string | undefined }) => Effect.Effect<Array<RunRecord>, ExecutorFailure>
 }
 
-export type ExecutorLoader<R = never> = (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | UnknownExecutor, R>
+export type ExecutorLoader<R = never> = (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | ExecutorRefused, R>
 
 export class ExecutorRegistry extends Context.Service<ExecutorRegistry, {
-  readonly get: (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | UnknownExecutor>
+  readonly get: (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | ExecutorRefused>
 }>()("ultrafuzz/ExecutorRegistry") {
   static readonly loadedOnceBy = <R = never>(load: ExecutorLoader<R>): Layer.Layer<ExecutorRegistry, never, R> =>
     Layer.effect(
@@ -113,7 +94,7 @@ export class ExecutorRegistry extends Context.Service<ExecutorRegistry, {
               case "modal":
                 return modal
               default:
-                return Effect.fail(new UnknownExecutor({ name: String(name satisfies never) }))
+                return Effect.fail(new ExecutorRefused({ message: `Unknown executor ${String(name satisfies never)}. Use one of: ${ExecutorName.literals.join(", ")}.` }))
             }
           }
         })
@@ -167,20 +148,54 @@ export const stageRuntime = Effect.fn("Executor.stageRuntime")(function*(place: 
   const destination = join(place.stagingDirectory, "runtime")
   yield* fs.makeDirectory(destination, { recursive: true })
   const bundle = join(place.packageRoot, "dist/worker.js")
-  const isBundled = yield* Effect.match(fs.stat(bundle), { onFailure: () => false, onSuccess: (info) => info.type === "File" })
-  if (!isBundled) return yield* new WorkerBundleMissing()
+  if (!(yield* isFile(bundle))) return yield* workerBundleMissing()
   yield* fs.copyFile(bundle, join(destination, "worker.js"))
   yield* fs.copy(join(place.packageRoot, "plugins"), join(destination, "plugins"), { overwrite: true })
 }, failInSystemWords)
 
-const PropertiesThatTheDeadlineChanges = Schema.Struct({
+const READABLE_BY_THE_HARNESS_USER = { directory: 0o755, executable: 0o755, file: 0o644 }
+const ANY_EXECUTE_BIT = 0o111
+
+export const admitStagedInputs: (
+  directory: string,
+  stagedRun: string
+) => Effect.Effect<void, ExecutorRefused | FileSystemFailure, FileSystem.FileSystem> = Effect.fn("Executor.admitStagedInputs")(
+  function*(directory: string, stagedRun: string) {
+    const fs = yield* FileSystem.FileSystem
+    for (const entry of yield* fs.readDirectoryEntries(directory)) {
+      const path = join(directory, entry.name)
+      if (entry.type === "SymbolicLink") {
+        const link = yield* fs.readLink(path)
+        if (isAbsolute(link) || !isInside(stagedRun, resolve(directory, link))) {
+          return yield* new ExecutorRefused({ message: "Input symlink escapes the staged run" })
+        }
+      } else if (entry.type === "Directory") {
+        yield* fs.chmod(path, READABLE_BY_THE_HARNESS_USER.directory)
+        yield* admitStagedInputs(path, stagedRun)
+      } else if (entry.type === "File") {
+        const isExecutable = ((yield* fs.stat(path)).mode & ANY_EXECUTE_BIT) !== 0
+        yield* fs.chmod(path, isExecutable ? READABLE_BY_THE_HARNESS_USER.executable : READABLE_BY_THE_HARNESS_USER.file)
+      } else return yield* new ExecutorRefused({ message: `Cannot upload non-regular input: ${entry.name}` })
+    }
+  },
+  failInSystemWords
+)
+
+export const tarOfDirectory = Effect.fn("Executor.tarOfDirectory")(function*(pack: { readonly directory: string; readonly archive: string }) {
+  const fs = yield* FileSystem.FileSystem
+  const names = yield* fs.readDirectory(pack.directory)
+  yield* Effect.tryPromise({
+    try: () => createTar({ file: pack.archive, cwd: pack.directory, portable: true }, names.map((name) => `./${name}`)),
+    catch: (cause) => new ExecutorRefused({ message: sentenceOf(cause) })
+  })
+}, failInSystemWords)
+
+const isStagedJob = checked(Schema.Struct({
   deadline_at: WorkerJob.fields.deadline_at,
   record: Schema.Struct({ state: RunRecord.fields.state, started_at: RunRecord.fields.started_at })
-})
+}))
 
-const hasThePropertiesThatTheDeadlineChanges = checked(PropertiesThatTheDeadlineChanges)
-
-const isTrustedAsWorkerJob = (staged: unknown): staged is WorkerJob => hasThePropertiesThatTheDeadlineChanges(staged)
+const isTrustedAsWorkerJob = (staged: unknown): staged is WorkerJob => isStagedJob(staged)
 
 export const jobWithDeadlineFromNow = Effect.fn("Executor.jobWithDeadlineFromNow")(function*(start: {
   readonly stagingDirectory: string
@@ -188,8 +203,8 @@ export const jobWithDeadlineFromNow = Effect.fn("Executor.jobWithDeadlineFromNow
 }) {
   const fs = yield* FileSystem.FileSystem
   const text = yield* fs.readFileString(join(start.stagingDirectory, "job.json"))
-  const staged = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => new StagedJobInvalid({ cause }) })
-  if (!isTrustedAsWorkerJob(staged)) return yield* new StagedJobInvalid({ cause: "The staged job.json is not a worker job." })
+  const staged = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => new ExecutorRefused({ message: sentenceOf(cause) }) })
+  if (!isTrustedAsWorkerJob(staged)) return yield* new ExecutorRefused({ message: "The staged job.json is not a worker job." })
   const now = yield* DateTime.now
   staged.deadline_at = DateTime.formatIso(DateTime.add(now, { seconds: start.timeoutSeconds }))
   staged.record.started_at = DateTime.formatIso(now)
@@ -197,18 +212,29 @@ export const jobWithDeadlineFromNow = Effect.fn("Executor.jobWithDeadlineFromNow
   return staged
 }, failInSystemWords)
 
-const PropertiesThatMarkAStoredRecord = Schema.Struct({
+export const STORED_RECORD_MAX_BYTES = 16 * 1024 * 1024
+
+export type StoredRecordFile = "complete.json" | "run.json"
+
+const hasStoredRecordMarks = checked(Schema.Struct({
   schema: RunRecord.fields.schema,
   id: RunId,
   executor: Schema.Struct({ name: ExecutorName })
-})
+}))
 
-const hasTheMarksOfAStoredRecord = checked(PropertiesThatMarkAStoredRecord)
+const isTrustedAsStoredRecord = (stored: unknown): stored is RunRecord => hasStoredRecordMarks(stored)
 
-const isTrustedAsStoredRecord = (stored: unknown): stored is RunRecord => hasTheMarksOfAStoredRecord(stored)
+const unusable = (message: string): StoredRecordUnusable => new StoredRecordUnusable({ message })
 
-export const storedRunRecord = (text: string): Result.Result<RunRecord, StoredRecordNotJson | StoredRecordInvalid> =>
+export const unusableStoredRecord = (): StoredRecordUnusable => unusable("Invalid stored run record")
+
+export const storedRunRecord = (text: string): Result.Result<RunRecord, StoredRecordUnusable> =>
   Result.flatMap(
-    Result.try({ try: (): unknown => JSON.parse(text), catch: (cause) => new StoredRecordNotJson({ cause }) }),
-    (stored) => isTrustedAsStoredRecord(stored) ? Result.succeed(stored) : Result.fail(new StoredRecordInvalid())
+    Result.try({ try: (): unknown => JSON.parse(text), catch: (cause) => unusable(sentenceOf(cause)) }),
+    (stored) => isTrustedAsStoredRecord(stored) ? Result.succeed(stored) : Result.fail(unusable("Invalid v0.2 run record"))
   )
+
+export const reportUnusableRecord = (record: RunRecord, failure: StoredRecordUnusable): Effect.Effect<void> =>
+  record.state === "finished"
+    ? Effect.void
+    : Console.error(`The completion record of run ${record.id} cannot be used (${failure.message}). The run is handled as a run without one.`)

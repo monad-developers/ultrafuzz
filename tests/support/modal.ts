@@ -1,11 +1,12 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { onTestFinished } from "bun:test"
-import { Effect, FileSystem, Layer, ManagedRuntime, Result } from "effect"
+import { Effect, FileSystem, Layer, ManagedRuntime, Predicate, Result } from "effect"
 import type { ModalClient } from "modal"
 import type { Config } from "../../src/config"
 import { ProcessConsole } from "../../src/console"
 import { type Executor, type Observation, PackageRoot } from "../../src/executor"
-import { contextFreeDockerInstructions, makeModalExecutor, ModalClientRefused, ModalSdk, ModalSettings } from "../../src/modal"
+import { contextFreeDockerInstructions, makeModalExecutor, ModalFailure, ModalSdk, ModalSettings } from "../../src/modal"
+import { sentenceOf } from "../../src/thrown"
 import type { RunRecord } from "../../src/types"
 import { asThrownBeforeTheContract } from "./platform-fakes"
 
@@ -61,17 +62,24 @@ const answerAsBefore = (seen: Observation): ObservationAsBefore => {
   }
 }
 
+const SDK_FAILURE_TAGS: ReadonlyArray<unknown> = ["ModalObjectNotFound", "UntranslatedGrpcFailure", "SandboxFileNotFound", "SandboxFileTooLarge", "ModalRequestFailed"]
+
+const asThrownBySdk = (failure: unknown): unknown => {
+  const own = asThrownBeforeTheContract(failure)
+  return Predicate.hasProperty(own, "_tag") && SDK_FAILURE_TAGS.includes(own._tag) && Predicate.hasProperty(own, "cause") ? own.cause : own
+}
+
 export const modalExecutorOfTests = (errors: SdkErrorClasses) => (world: ModalWorld): ModalExecutorAsBefore => {
   const sdk = Layer.succeed(
     ModalSdk,
-    ModalSdk.of({ client: Effect.try({ try: world.connect, catch: (cause) => new ModalClientRefused({ cause }) }), errors })
+    ModalSdk.of({ client: Effect.try({ try: world.connect, catch: (cause) => new ModalFailure({ message: sentenceOf(cause) }) }), errors })
   )
   const runtime = ManagedRuntime.make(Layer.mergeAll(world.files ?? BunFileSystem.layer, ProcessConsole, sdk, Layer.succeed(PackageRoot, world.packageRoot)))
   if (world.lives !== "until-the-process-ends") onTestFinished(() => runtime.dispose())
 
   const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
     runtime.runPromise(effect).catch((failure: unknown) => {
-      throw asThrownBeforeTheContract(failure)
+      throw asThrownBySdk(failure)
     })
 
   const making = Effect.flatMap(ModalSettings, (production) =>
@@ -80,7 +88,7 @@ export const modalExecutorOfTests = (errors: SdkErrorClasses) => (world: ModalWo
   const once: { executor?: Promise<Executor> } = {}
   const executor = (): Promise<Executor> =>
     once.executor ??= runtime.runPromise(making).catch((failure: unknown) => {
-      throw asThrownBeforeTheContract(failure)
+      throw asThrownBySdk(failure)
     })
 
   return {

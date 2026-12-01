@@ -6,13 +6,8 @@ import {
   type Executor,
   ExecutorRegistry,
   jobWithDeadlineFromNow,
-  StagedJobInvalid,
   stageRuntime,
-  StoredRecordInvalid,
-  StoredRecordNotJson,
-  storedRunRecord,
-  UnknownExecutor,
-  WorkerBundleMissing
+  storedRunRecord
 } from "../src/executor"
 import type { ExecutorName, RunRecord } from "../src/types"
 import * as it from "./support/effect"
@@ -85,7 +80,6 @@ it.effect("the registry refuses a name that is no executor with the sentence tha
     const registry = yield* Effect.provide(Effect.map(ExecutorRegistry, (service) => service), ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executorThatIsNeverAsked)))
     const noExecutor: ExecutorName = JSON.parse('"kubernetes"')
     const refused = yield* Effect.flip(registry.get(noExecutor))
-    expect(refused).toBeInstanceOf(UnknownExecutor)
     expect(refused.message).toBe("Unknown executor kubernetes. Use one of: docker, modal.")
   }))
 
@@ -97,7 +91,6 @@ live("the staged runtime is the worker bundle and the plugins of the package, an
     const stagingDirectory = join(root, "staging")
     yield* fs.makeDirectory(join(packageRoot, "plugins/opencode"), { recursive: true })
     yield* fs.writeFileString(join(packageRoot, "plugins/opencode/plugin.js"), "export {}\n")
-    expect(yield* Effect.flip(stageRuntime({ stagingDirectory, packageRoot }))).toBeInstanceOf(WorkerBundleMissing)
     expect((yield* Effect.flip(stageRuntime({ stagingDirectory, packageRoot }))).message).toBe("Worker bundle missing. Run bun run build before launching.")
     yield* fs.makeDirectory(join(packageRoot, "dist"))
     yield* fs.writeFileString(join(packageRoot, "dist/worker.js"), "worker\n")
@@ -106,17 +99,15 @@ live("the staged runtime is the worker bundle and the plugins of the package, an
     expect(yield* fs.readFileString(join(stagingDirectory, "runtime/plugins/opencode/plugin.js"))).toBe("export {}\n")
   }))
 
-it.effect("a stored record keeps each key that the check does not know, and text that is no record is refused in one of two ways", () =>
+it.effect("a stored record keeps each key that the check does not know, and text that is no record is refused as unusable with one of two sentences", () =>
   Effect.gen(function*() {
     const text = JSON.stringify({ zebra: 1, schema: "ultrafuzz.run.v2", id: ID, executor: { name: "docker", later: true }, added_in_a_later_version: { n: 1 } })
     const stored = Result.getOrThrow(storedRunRecord(text))
     expect(JSON.stringify(stored)).toBe(text)
     const notJson = yield* Effect.flip(Effect.fromResult(storedRunRecord('{"schema":')))
-    expect(notJson).toBeInstanceOf(StoredRecordNotJson)
-    expect(notJson.cause).toBeInstanceOf(SyntaxError)
+    expect(notJson).toMatchObject({ _tag: "StoredRecordUnusable", message: "JSON Parse error: Unexpected EOF" })
     const noRecord = yield* Effect.flip(Effect.fromResult(storedRunRecord(JSON.stringify({ schema: "ultrafuzz.run.v1", id: ID, executor: { name: "docker" } }))))
-    expect(noRecord).toBeInstanceOf(StoredRecordInvalid)
-    expect(noRecord.message).toBe("Invalid v0.2 run record")
+    expect(noRecord).toMatchObject({ _tag: "StoredRecordUnusable", message: "Invalid v0.2 run record" })
   }))
 
 live("the starting job is the staged job with its deadline counted from now, and a staged job that is missing, cut or no job is refused", () =>
@@ -127,8 +118,7 @@ live("the starting job is the staged job with its deadline counted from now, and
     expect(yield* Effect.flip(starting)).toMatchObject({ _tag: "FileSystemFailure", code: "ENOENT" })
     yield* fs.writeFileString(join(stagingDirectory, "job.json"), '{"deadline_at":')
     const cut = yield* Effect.flip(starting)
-    expect(cut).toBeInstanceOf(StagedJobInvalid)
-    expect(cut).toMatchObject({ message: "JSON Parse error: Unexpected EOF", cause: expect.any(SyntaxError) })
+    expect(cut.message).toBe("JSON Parse error: Unexpected EOF")
     yield* fs.writeFileString(join(stagingDirectory, "job.json"), JSON.stringify({ deadline_at: "2000-01-01T00:00:00.000Z", record: { id: ID } }))
     expect((yield* Effect.flip(starting)).message).toBe("The staged job.json is not a worker job.")
     yield* fs.writeFileString(join(stagingDirectory, "job.json"), JSON.stringify({ deadline_at: "2000-01-01T00:00:00.000Z", record: { ...record, state: "prepared" } }))

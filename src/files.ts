@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto"
 import { cp } from "node:fs/promises"
-import { Effect, FileSystem, PlatformError, Schema } from "effect"
+import { isAbsolute, relative, sep } from "node:path"
+import { Effect, FileSystem, PlatformError, Schema, Stream } from "effect"
 import { sentenceOf, systemCode } from "./thrown"
 
 export class FileSystemFailure extends Schema.TaggedError<FileSystemFailure>()("FileSystemFailure", {
@@ -22,6 +24,11 @@ const inSystemWords = (error: PlatformError.PlatformError): FileSystemFailure =>
 const utf8WithoutMarkRemoval = new TextDecoder("utf-8", { ignoreBOM: true })
 
 export const textWithByteOrderMarkKept = (bytes: Uint8Array): string => utf8WithoutMarkRemoval.decode(bytes)
+
+export const isInside = (root: string, path: string): boolean => {
+  const fromRoot = relative(root, path)
+  return fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot)
+}
 
 export const isMissing = (error: PlatformError.PlatformError): boolean => error.reason._tag === "NotFound"
 
@@ -54,3 +61,15 @@ export const isNonemptyFile = Effect.fn("Files.isNonemptyFile")(function*(path: 
   const fs = yield* FileSystem.FileSystem
   return (yield* isFile(path)) && (yield* fs.readFileString(path)).trim().length > 0
 })
+
+export const sizeOfRegularFile = Effect.fn("Files.sizeOfRegularFile")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return yield* Effect.match(fs.lstat(path), { onFailure: () => undefined, onSuccess: (info) => info.type === "File" ? Number(info.size) : undefined })
+})
+
+export const sha256OfFile = Effect.fn("Files.sha256OfFile")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  const hash = createHash("sha256")
+  yield* Stream.runForEach(fs.stream(path), (chunk) => Effect.sync(() => hash.update(chunk)))
+  return hash.digest("hex")
+}, failInSystemWords)

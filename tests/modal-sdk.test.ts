@@ -36,7 +36,7 @@ it.live("the layer of the SDK loads the modal package, and the first use makes t
 
 it.live("a client that the SDK refuses to make fails each use with the sentence of the SDK, and the layer is built all the same", () =>
   Effect.gen(function*() {
-    const refusal = "ModalClientRefused: Modal token credentials and OAuth credentials cannot both be configured."
+    const refusal = "ModalFailure: Modal token credentials and OAuth credentials cannot both be configured."
     expect(yield* sdkLayerIn({ MODAL_TOKEN_ID: "ak-test", MODAL_TOKEN_SECRET: "as-test", MODAL_OAUTH_REFRESH_TOKEN: "refresh" })).toEqual({
       loadedBeforeTheLayer: false,
       loadedByTheLayer: true,

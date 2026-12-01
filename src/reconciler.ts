@@ -1,7 +1,7 @@
 import { join } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
 import { OutputPackage } from "./artifacts"
-import { type ExecutorFailure, ExecutorRegistry, type Observation, type OmittedOutput, type UnknownExecutor } from "./executor"
+import { type ExecutorFailure, ExecutorRegistry, type Observation, type OmittedOutput, type ExecutorRefused } from "./executor"
 import { failInSystemWords, type FileSystemFailure, isFile as isFileOnDisk, isNonemptyFile as isNonemptyFileOnDisk } from "./files"
 import { WorkspaceHome } from "./home"
 import type { LockFailed } from "./lock"
@@ -53,7 +53,7 @@ export class RunStillActive extends Schema.TaggedError<RunStillActive>()("RunSti
 
 export type RegistryFailure = InvalidRunId | RunNotFound | RunRecordDamaged | RunRegistryDamaged | FileSystemFailure | RunBusy | LockFailed
 
-export type StatusFailure = RegistryFailure | ExecutorFailure | UnknownExecutor | ForcedCollectionFailed
+export type StatusFailure = RegistryFailure | ExecutorFailure | ExecutorRefused | ForcedCollectionFailed
 
 export type CollectFailure = StatusFailure | RunStillActive
 

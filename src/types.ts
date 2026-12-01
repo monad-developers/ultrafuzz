@@ -12,6 +12,7 @@ export type ExecutorName = typeof ExecutorName.Type
 
 export const RunId = Schema.String.check(Schema.isPattern(/^\d{8}-\d{6}-[a-f0-9]{8}$/))
 export type RunId = typeof RunId.Type
+export const isRunId = Schema.is(RunId)
 
 type Untransformed<S extends Schema.Constraint> = [S["Type"]] extends [S["Encoded"]] ? ([S["Encoded"]] extends [S["Type"]] ? S : never) : never
 

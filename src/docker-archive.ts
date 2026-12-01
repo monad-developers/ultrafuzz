@@ -2,7 +2,7 @@ import { dirname, join } from "node:path"
 import { Effect, FileSystem, Schema, Stream } from "effect"
 import { extract, ReadEntry } from "tar"
 import type { OmittedOutput } from "./executor"
-import { failInSystemWords } from "./files"
+import { failInSystemWords, sizeOfRegularFile } from "./files"
 import { sentenceOf } from "./thrown"
 
 export class ArchiveRefused extends Schema.TaggedError<ArchiveRefused>()("ArchiveRefused", { cause: Schema.Defect() }) {
@@ -109,9 +109,6 @@ export const unpackDockerCopy = Effect.fn("DockerArchive.unpackDockerCopy")(func
   const [firstForeign] = sorted.foreign
   if (firstForeign !== undefined) return yield* new UnexpectedArchiveEntry({ path: firstForeign })
 
-  const sizeOfRegularFile = (path: string) =>
-    Effect.match(fs.lstat(path), { onFailure: () => null, onSuccess: (info) => info.type === "File" ? Number(info.size) : null })
-
   const copyAsNewRegularFile = Effect.fn("DockerArchive.copyAsNewRegularFile")(function*(copy: { readonly from: string; readonly to: string }) {
     yield* fs.makeDirectory(dirname(copy.to), { recursive: true })
     yield* Stream.run(fs.stream(copy.from), fs.sink(copy.to, { flag: EXCLUSIVE_CREATE, mode: FILE_MODE }))
@@ -122,14 +119,14 @@ export const unpackDockerCopy = Effect.fn("DockerArchive.unpackDockerCopy")(func
   const hardLinkCopyBytes = { left: copiesHardLinks && sorted.hardLinkEntries.length > 0 ? Number((yield* fs.stat(archive)).size) : 0 }
   for (const link of sorted.hardLinkEntries) {
     const from = copiesHardLinks && link.target !== null && sorted.regularFilesWritten.has(link.target) ? join(destination, link.target) : null
-    const size = from === null ? null : yield* sizeOfRegularFile(from)
-    if (from !== null && size !== null && size <= hardLinkCopyBytes.left && (yield* copyAsNewRegularFile({ from, to: join(destination, link.path) }))) {
+    const size = from === null ? undefined : yield* sizeOfRegularFile(from)
+    if (from !== null && size !== undefined && size <= hardLinkCopyBytes.left && (yield* copyAsNewRegularFile({ from, to: join(destination, link.path) }))) {
       sorted.regularFilesWritten.add(link.path)
       hardLinkCopyBytes.left -= size
     } else {
       sorted.omitted.push({
         path: link.path,
-        reason: size !== null && size > hardLinkCopyBytes.left ? HARD_LINK_COPIES_REACHED_LIMIT : HARD_LINK_EXCLUDED
+        reason: size !== undefined && size > hardLinkCopyBytes.left ? HARD_LINK_COPIES_REACHED_LIMIT : HARD_LINK_EXCLUDED
       })
     }
   }

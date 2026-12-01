@@ -13,7 +13,7 @@ import {
   type WatchRow as WatchRowCase,
   type WatchSelection
 } from "../../src/engine"
-import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, UnknownExecutor } from "../../src/executor"
+import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, ExecutorRefused } from "../../src/executor"
 import { FileSystemFailure } from "../../src/files"
 import { WorkspaceHome } from "../../src/home"
 import { LockFailed } from "../../src/lock"
@@ -96,7 +96,7 @@ const STATUS_FAILURES = [
   RunBusy,
   LockFailed,
   ExecutorFailure,
-  UnknownExecutor,
+  ExecutorRefused,
   ForcedCollectionFailed
 ]
 

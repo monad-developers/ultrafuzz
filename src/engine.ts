@@ -10,7 +10,7 @@ import {
   ExecutorRegistry,
   LaunchNotStarted,
   RUN_STORE_MOUNT,
-  type UnknownExecutor
+  type ExecutorRefused
 } from "./executor"
 import { failInSystemWords, ifPresent, isNonemptyFile } from "./files"
 import { WorkspaceHome } from "./home"
@@ -225,9 +225,9 @@ type ListFailure = Extract<RegistryFailure, { readonly _tag: "RunRecordDamaged" 
 
 export type LaunchFailure = LaunchRefused | LaunchFailed | ProfileError | RegistryFailure
 
-export type CancelFailure = RegistryFailure | ExecutorFailure | UnknownExecutor | CancelFoundNoRuntime
+export type CancelFailure = RegistryFailure | ExecutorFailure | ExecutorRefused | CancelFoundNoRuntime
 
-export type RecoverFailure = RunIdRefused | RecoveryRefused | RegistryFailure | ExecutorFailure | UnknownExecutor
+export type RecoverFailure = RunIdRefused | RecoveryRefused | RegistryFailure | ExecutorFailure | ExecutorRefused
 
 export type WaitFailure = RegistryFailure | WaitGaveUp
 

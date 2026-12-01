@@ -471,7 +471,7 @@ live("an answer of docker info without an operating system is refused in the wor
     expect(failure.message).toBe("This Docker Engine runs undefined containers. Ultrafuzz needs Linux containers.")
   }))
 
-live("a failed command, pull or build carries the exit code of its client as exitCode, and none has the property code that callers read for a system code", () =>
+live("a failed command, pull or build names the exit code of its client in its sentence, and none has the property code that callers read for a system code", () =>
   Effect.gen(function*() {
     const absent = () => Effect.succeed(exited({ code: 1, stderr: "Error response from daemon: No such image" }))
     const refused = (code: number) => () => Effect.succeed(exited({ code, stderr: "Error response from daemon: refused" }))
@@ -484,11 +484,6 @@ live("a failed command, pull or build carries the exit code of its client as exi
       yield* Effect.flip((yield* executorOn(dockerThatAnswers({ "image inspect": absent, "pull": refused(7) }))).prepare(launching)),
       yield* Effect.flip((yield* executorOn(dockerThatAnswers({ "image inspect": absent, "build": refused(9) }))).prepare(builtFromTheDockerfile))
     ]
-    expect(failures.map((failure) => failure.cause)).toMatchObject([
-      { _tag: "DockerCommandFailed", exitCode: 125 },
-      { _tag: "ImagePullFailed", exitCode: 7 },
-      { _tag: "ImageBuildFailed", exitCode: 9 }
-    ])
     for (const failure of failures) expect(failure.cause).not.toHaveProperty("code")
     expect(failures.map((failure) => failure.message)).toEqual([
       "docker info failed (exit 125): Error response from daemon: refused",

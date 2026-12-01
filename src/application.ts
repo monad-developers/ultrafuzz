@@ -16,10 +16,7 @@ const loadedAtFirstUse = <Module>(load: () => Promise<Module>): Effect.Effect<Mo
 const dockerExecutorOfThisMachine = Effect.flatMap(loadedAtFirstUse(() => import("./docker")), (docker) => docker.dockerExecutor)
 
 const modalExecutorOfThisMachine = Effect.flatMap(loadedAtFirstUse(() => import("./modal")), (modal) =>
-  Effect.mapError(
-    Effect.provide(modal.makeModalExecutor, modal.ModalSdk.layer),
-    (failure) => failure instanceof ExecutorFailure ? failure : new ExecutorFailure({ cause: failure.cause })
-  ))
+  Effect.mapError(Effect.provide(modal.makeModalExecutor, modal.ModalSdk.layer), (cause) => new ExecutorFailure({ cause })))
 
 const executorOfThisMachine = {
   docker: dockerExecutorOfThisMachine,

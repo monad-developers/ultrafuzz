@@ -1,34 +1,41 @@
-import { createHash, randomBytes } from "node:crypto"
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
+import { randomBytes } from "node:crypto"
+import { basename, dirname, join, resolve } from "node:path"
 import { Clock, Console, Context, Deferred, Duration, Effect, Exit, FileSystem, Layer, Option, Result, Schema, Stream } from "effect"
 import type { App, Image, ModalClient, Sandbox, Volume } from "modal"
-import { c as createTar, ReadEntry, t as listTar, x as extractTar } from "tar"
+import { ReadEntry, t as listTar, x as extractTar } from "tar"
 import type { Config } from "./config"
 import {
+  admitStagedInputs,
   type CancelAnswer,
   COMPLETION_RECORD_SLACK_SECONDS,
   type Executor,
   ExecutorFailure,
+  type ExecutorRefused,
+  INVALID_RUN_ID,
   jobWithDeadlineFromNow,
   LaunchNotStarted,
   LaunchUnconfirmed,
   MODAL_MAX_RUN_SECONDS,
+  notConfigured,
   type Observation,
   type OmittedOutput,
   PackageRoot,
+  reportUnusableRecord,
   RUN_STORE_MOUNT,
   stageRuntime,
-  type StoredRecordInvalid,
-  type StagedJobInvalid,
-  type StoredRecordNotJson,
+  STORED_RECORD_MAX_BYTES,
+  type StoredRecordFile,
+  type StoredRecordUnusable,
   storedRunRecord,
   type Submission,
+  tarOfDirectory,
+  unusableStoredRecord,
   WORKER_COMMAND,
-  WorkerBundleMissing
+  workerBundleMissing
 } from "./executor"
-import { failInSystemWords, type FileSystemFailure, textWithByteOrderMarkKept } from "./files"
+import { failInSystemWords, type FileSystemFailure, isFile, sha256OfFile, textWithByteOrderMarkKept } from "./files"
 import { sentenceOf } from "./thrown"
-import { type ExecutorRecord, RunId, type RunRecord } from "./types"
+import { type ExecutorRecord, isRunId, type RunRecord } from "./types"
 
 const MODAL_OBJECT_NAME = /^[A-Za-z0-9._-]{1,64}$/
 const COPY_PART_SIZE = /^[1-9]\d*[KMG]?$/
@@ -53,7 +60,6 @@ const LATE_COMMIT_RELOADS = 5
 const LOG_TAIL_ENTRIES = 40
 const LOG_TAIL_CHARACTERS = 4000
 const COMMAND_STDERR_CHARACTERS = 500
-const STORED_RECORD_MAX_BYTES = 16 * 1024 * 1024
 const VOLUME_LIST_PAGE = 100
 
 const HELPER_IMAGE = "debian:bookworm-slim"
@@ -99,7 +105,7 @@ const GRPC_DEADLINE_EXCEEDED = 4
 const GRPC_NOT_FOUND = 5
 const GRPC_INTERNAL = 13
 const GRPC_UNAVAILABLE = 14
-const GRPC_STATUSES_OF_A_REQUEST_THAT_MAY_HAVE_REACHED_MODAL: ReadonlySet<number> = new Set([
+const AMBIGUOUS_GRPC_STATUSES: ReadonlySet<number> = new Set([
   GRPC_CANCELLED,
   GRPC_UNKNOWN,
   GRPC_DEADLINE_EXCEEDED,
@@ -113,17 +119,9 @@ const untranslatedGrpcStatus = Schema.decodeUnknownOption(UntranslatedGrpcError)
 const isBuildFailureInWordsOfSdk = Schema.is(Schema.TemplateLiteral(["Image build for ", Schema.String]))
 const isTimeLimitInWordsOfSdk = Schema.is(Schema.String.check(Schema.isPattern(/deadline exceeded/i)))
 
-export class ModalSdkNotLoaded extends Schema.TaggedError<ModalSdkNotLoaded>()("ModalSdkNotLoaded", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
+export class ModalFailure extends Schema.TaggedError<ModalFailure>()("ModalFailure", { message: Schema.String }) {}
 
-export class ModalClientRefused extends Schema.TaggedError<ModalClientRefused>()("ModalClientRefused", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
+const failed = (message: string): ModalFailure => new ModalFailure({ message })
 
 class ModalObjectNotFound extends Schema.TaggedError<ModalObjectNotFound>()("ModalObjectNotFound", { cause: Schema.Defect() }) {
   override get message() {
@@ -158,98 +156,11 @@ class ModalRequestFailed extends Schema.TaggedError<ModalRequestFailed>()("Modal
   }
 }
 
-class ArchiveFailed extends Schema.TaggedError<ArchiveFailed>()("ArchiveFailed", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
-
-class ModalCredentialsMissing extends Schema.TaggedError<ModalCredentialsMissing>()("ModalCredentialsMissing", {}) {
-  override get message() {
-    return "Modal credentials were not found. Set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET, or run `modal token new` to write them to ~/.modal.toml. To run on this machine instead, use --executor docker."
-  }
-}
-
-class ModalRecordRefused extends Schema.TaggedError<ModalRecordRefused>()("ModalRecordRefused", { message: Schema.String }) {}
-
-class WorkerDockerfileRefused extends Schema.TaggedError<WorkerDockerfileRefused>()("WorkerDockerfileRefused", { message: Schema.String }) {}
-
-class ImageNotBuilt extends Schema.TaggedError<ImageNotBuilt>()("ImageNotBuilt", { message: Schema.String }) {}
-
-class StagedInputRefused extends Schema.TaggedError<StagedInputRefused>()("StagedInputRefused", { message: Schema.String }) {}
-
-class HelperCommandFailed extends Schema.TaggedError<HelperCommandFailed>()("HelperCommandFailed", {
-  step: Schema.String,
-  exitCode: Schema.Number,
-  lastStderr: Schema.String
-}) {
-  override get message() {
-    return `${this.step} (exit ${this.exitCode})${this.lastStderr ? `: ${this.lastStderr}` : ""}`
-  }
-}
-
-class StoredRecordUnusable extends Schema.TaggedError<StoredRecordUnusable>()("StoredRecordUnusable", {}) {
-  override get message() {
-    return "Invalid stored run record"
-  }
-}
-
-class CompletionRecordOfAnotherRun extends Schema.TaggedError<CompletionRecordOfAnotherRun>()("CompletionRecordOfAnotherRun", {}) {
-  override get message() {
-    return "Completion record belongs to another run"
-  }
-}
-
-class OutputsNotCollected extends Schema.TaggedError<OutputsNotCollected>()("OutputsNotCollected", { message: Schema.String }) {}
-
-class ModalRecoveryRefused extends Schema.TaggedError<ModalRecoveryRefused>()("ModalRecoveryRefused", { message: Schema.String }) {}
-
-class ArchivePartSizeInvalid extends Schema.TaggedError<ArchivePartSizeInvalid>()("ArchivePartSizeInvalid", {}) {
-  override get message() {
-    return "Invalid archive part size"
-  }
-}
-
 type SdkFailure = ModalObjectNotFound | UntranslatedGrpcFailure | SandboxFileNotFound | SandboxFileTooLarge | ModalRequestFailed
 
-type DamagedStoredRecord = StoredRecordUnusable | StoredRecordNotJson | StoredRecordInvalid
+type Failure = SdkFailure | ModalFailure | StoredRecordUnusable | ExecutorRefused | FileSystemFailure
 
-type ModalFailure =
-  | SdkFailure
-  | ModalClientRefused
-  | ArchiveFailed
-  | DamagedStoredRecord
-  | ModalCredentialsMissing
-  | ModalRecordRefused
-  | WorkerDockerfileRefused
-  | ImageNotBuilt
-  | StagedInputRefused
-  | HelperCommandFailed
-  | CompletionRecordOfAnotherRun
-  | OutputsNotCollected
-  | ModalRecoveryRefused
-  | WorkerBundleMissing
-  | StagedJobInvalid
-  | FileSystemFailure
-
-const thrownValueOrOwnFailure = (failure: ModalFailure): unknown => {
-  switch (failure._tag) {
-    case "ModalObjectNotFound":
-    case "UntranslatedGrpcFailure":
-    case "SandboxFileNotFound":
-    case "SandboxFileTooLarge":
-    case "ModalRequestFailed":
-    case "ModalClientRefused":
-    case "ArchiveFailed":
-      return failure.cause
-    default:
-      return failure
-  }
-}
-
-const failingAsExecutor = Effect.fn("ModalExecutor.failingAsExecutor")(<A, R>(self: Effect.Effect<A, ModalFailure, R>) =>
-  Effect.mapError(self, (failure) => new ExecutorFailure({ cause: thrownValueOrOwnFailure(failure) }))
-)
+const asExecutorFailure = Effect.mapError((cause: Failure) => new ExecutorFailure({ cause }))
 
 type SdkPackage = typeof import("modal")
 
@@ -269,25 +180,25 @@ const modalDoesNotKnowIt = (failure: SdkFailure): boolean =>
   failure._tag === "ModalObjectNotFound" || (failure._tag === "UntranslatedGrpcFailure" && failure.status === GRPC_NOT_FOUND)
 
 const mayHaveReachedModal = (failure: SdkFailure): boolean =>
-  failure._tag === "UntranslatedGrpcFailure" && GRPC_STATUSES_OF_A_REQUEST_THAT_MAY_HAVE_REACHED_MODAL.has(failure.status)
+  failure._tag === "UntranslatedGrpcFailure" && AMBIGUOUS_GRPC_STATUSES.has(failure.status)
 
-const isTimeLimitOfSdkCommand = (failure: SdkFailure | HelperCommandFailed): boolean =>
-  failure._tag !== "HelperCommandFailed" && failure.cause instanceof Error && isTimeLimitInWordsOfSdk(failure.cause.message)
+const isTimeLimitOfSdkCommand = (failure: SdkFailure | ModalFailure): boolean =>
+  !(failure instanceof ModalFailure) && failure.cause instanceof Error && isTimeLimitInWordsOfSdk(failure.cause.message)
 
 const oneClientForTheProcess: { client?: ModalClient } = {}
 
 export class ModalSdk extends Context.Service<ModalSdk, {
-  readonly client: Effect.Effect<ModalClient, ModalClientRefused>
+  readonly client: Effect.Effect<ModalClient, ModalFailure>
   readonly errors: SdkErrorClasses
 }>()("ultrafuzz/ModalSdk") {
-  static readonly layer: Layer.Layer<ModalSdk, ModalSdkNotLoaded> = Layer.effect(
+  static readonly layer: Layer.Layer<ModalSdk, ModalFailure> = Layer.effect(
     ModalSdk,
     Effect.gen(function*() {
-      const sdk = yield* Effect.tryPromise({ try: () => import("modal"), catch: (cause) => new ModalSdkNotLoaded({ cause }) })
+      const sdk = yield* Effect.tryPromise({ try: () => import("modal"), catch: (cause) => failed(sentenceOf(cause)) })
       return ModalSdk.of({
         client: Effect.try({
           try: () => oneClientForTheProcess.client ??= new sdk.ModalClient(),
-          catch: (cause) => new ModalClientRefused({ cause })
+          catch: (cause) => failed(sentenceOf(cause))
         }),
         errors: sdk
       })
@@ -320,14 +231,10 @@ interface Place {
 
 const environmentOf = (place: Place): { environment?: string } => place.environment === undefined ? {} : { environment: place.environment }
 
-const isRunId = Schema.is(RunId)
-
-const modalRecordOf = (record: RunRecord): Result.Result<ModalRecord, ModalRecordRefused> => {
-  if (record.executor.name !== "modal") {
-    return Result.fail(new ModalRecordRefused({ message: `Run ${record.id} belongs to the ${record.executor.name} executor, not Modal.` }))
-  }
+const modalRecordOf = (record: RunRecord): Result.Result<ModalRecord, ModalFailure> => {
+  if (record.executor.name !== "modal") return Result.fail(failed(`Run ${record.id} belongs to the ${record.executor.name} executor, not Modal.`))
   if (!isRunId(record.id) || !MODAL_OBJECT_NAME.test(record.executor.volume_name)) {
-    return Result.fail(new ModalRecordRefused({ message: `Run ${record.id} has invalid Modal resource names.` }))
+    return Result.fail(failed(`Run ${record.id} has invalid Modal resource names.`))
   }
   return Result.succeed(record.executor)
 }
@@ -337,15 +244,13 @@ interface DockerInstructions {
   readonly commands: Array<string>
 }
 
-export const contextFreeDockerInstructions = (text: string): Result.Result<DockerInstructions, WorkerDockerfileRefused> => {
+export const contextFreeDockerInstructions = (text: string): Result.Result<DockerInstructions, ModalFailure> => {
   const lines = text.replace(/\\\r?\n/g, " ").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"))
   const from = lines.shift()
-  if (!from?.startsWith("FROM ")) return Result.fail(new WorkerDockerfileRefused({ message: "Worker Dockerfile must start with FROM" }))
+  if (!from?.startsWith("FROM ")) return Result.fail(failed("Worker Dockerfile must start with FROM"))
   const commands = lines.filter((line) => !/^(COPY|CMD|ENTRYPOINT)\s/i.test(line))
   const unsupported = commands.find((line) => !/^(ARG|ENV|RUN|USER|WORKDIR)\s/i.test(line))
-  if (unsupported) {
-    return Result.fail(new WorkerDockerfileRefused({ message: `Unsupported worker Dockerfile instruction: ${unsupported.slice(0, 80)}` }))
-  }
+  if (unsupported) return Result.fail(failed(`Unsupported worker Dockerfile instruction: ${unsupported.slice(0, 80)}`))
   return Result.succeed({ base: from.slice(5).trim(), commands })
 }
 
@@ -428,11 +333,6 @@ const modeOnThisMachine = (entry: ReadEntry): number => {
 
 const escapedForRecord = (name: string): string => JSON.stringify(name).slice(1, -1)
 
-const isOutside = (root: string, path: string): boolean => {
-  const fromRoot = relative(root, path)
-  return fromRoot === ".." || fromRoot.startsWith(`..${sep}`) || isAbsolute(fromRoot)
-}
-
 const millisSince = (isoTime: string | null | undefined, now: number): number => now - Date.parse(isoTime ?? "")
 
 const nameOfListedVolume = (item: { readonly label: string; readonly metadata?: { readonly name: string } | undefined }): string =>
@@ -448,10 +348,10 @@ export const makeModalExecutor = Effect.gen(function*() {
   const sdk = yield* ModalSdk
   const settings = yield* ModalSettings
   const packageRoot = yield* PackageRoot
-  if (!COPY_PART_SIZE.test(settings.copyPartSize)) return yield* new ExecutorFailure({ cause: new ArchivePartSizeInvalid() })
+  if (!COPY_PART_SIZE.test(settings.copyPartSize)) return yield* failed("Invalid archive part size")
 
   const checked: { client?: ModalClient } = {}
-  const imageBuilds = new Map<string, Deferred.Deferred<Image, ModalFailure>>()
+  const imageBuilds = new Map<string, Deferred.Deferred<Image, Failure>>()
   const storeLookedAtByRun = new Map<string, number>()
   const runsReportedUnknown = new Set<string>()
 
@@ -463,12 +363,14 @@ export const makeModalExecutor = Effect.gen(function*() {
 
   const removedQuietly = (path: string): Effect.Effect<void> => Effect.ignore(Effect.timeoutOption(fs.remove(path, { force: true }), LOCAL_CLEANUP_TIMEOUT))
 
-  const clientWithCredentials: Effect.Effect<ModalClient, ModalCredentialsMissing | ModalClientRefused> = Effect.suspend(() =>
+  const clientWithCredentials: Effect.Effect<ModalClient, ModalFailure> = Effect.suspend(() =>
     checked.client === undefined
       ? Effect.flatMap(sdk.client, (client) => {
         const profile = client.profile
         if (!(profile.tokenId && profile.tokenSecret) && !(profile.oauthRefreshToken && profile.oauthClientId)) {
-          return Effect.fail(new ModalCredentialsMissing())
+          return Effect.fail(failed(
+            "Modal credentials were not found. Set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET, or run `modal token new` to write them to ~/.modal.toml. To run on this machine instead, use --executor docker."
+          ))
         }
         checked.client = client
         return Effect.succeed(client)
@@ -528,14 +430,10 @@ export const makeModalExecutor = Effect.gen(function*() {
       const failure = built.failure
       if (!mayHaveReachedModal(failure)) {
         if (!isBuildFailureInWordsOfSdk(failure.message)) return yield* failure
-        return yield* new ImageNotBuilt({
-          message: `${failure.message} The build log is on the page of app ${config.app} in the Modal dashboard.`
-        })
+        return yield* failed(`${failure.message} The build log is on the page of app ${config.app} in the Modal dashboard.`)
       }
       if (attempt === IMAGE_BUILD_ATTEMPTS) {
-        return yield* new ImageNotBuilt({
-          message: `${failure.message} The connection to Modal failed ${attempt} times. The build can still run on Modal; a new launch joins it.`
-        })
+        return yield* failed(`${failure.message} The connection to Modal failed ${attempt} times. The build can still run on Modal; a new launch joins it.`)
       }
       yield* Effect.sleep(settings.retryPause)
     }
@@ -545,12 +443,12 @@ export const makeModalExecutor = Effect.gen(function*() {
     readonly client: ModalClient
     readonly config: ModalRecord
     readonly app: App
-  }): Effect.Effect<Image, ModalFailure> =>
+  }): Effect.Effect<Image, Failure> =>
     Effect.suspend(() => {
       const key = `${wanted.app.appId} ${wanted.config.image ?? ""}`
       const inFlightOrBuilt = imageBuilds.get(key)
       if (inFlightOrBuilt !== undefined) return Deferred.await(inFlightOrBuilt)
-      const building = Deferred.makeUnsafe<Image, ModalFailure>()
+      const building = Deferred.makeUnsafe<Image, Failure>()
       imageBuilds.set(key, building)
       return Effect.onExit(buildImage(wanted), (exit) => {
         if (!Exit.isSuccess(exit)) imageBuilds.delete(key)
@@ -608,64 +506,30 @@ export const makeModalExecutor = Effect.gen(function*() {
     const exitCode = yield* asked(() => child.wait())
     if (exitCode === 0) return
     const stderr = yield* Effect.orElseSucceed(asked(() => child.stderr.readText()), () => "")
-    return yield* new HelperCommandFailed({ step: run.failure, exitCode, lastStderr: stderr.trim().slice(-COMMAND_STDERR_CHARACTERS) })
+    const lastStderr = stderr.trim().slice(-COMMAND_STDERR_CHARACTERS)
+    return yield* failed(`${run.failure} (exit ${exitCode})${lastStderr ? `: ${lastStderr}` : ""}`)
   })
 
   const commitStore = (sandbox: Sandbox) =>
     execOrFail({ sandbox, command: ["sync", RUN_STORE_MOUNT], failure: "Could not persist run inputs", timeout: HELPER_COMMAND_TIMEOUT })
 
-  const readStoredRecord = Effect.fn("ModalExecutor.readStoredRecord")(function*(sandbox: Sandbox, name: "complete.json" | "run.json") {
+  const readStoredRecord = Effect.fn("ModalExecutor.readStoredRecord")(function*(sandbox: Sandbox, name: StoredRecordFile) {
     const path = `${RUN_STORE_MOUNT}/${name}`
     return yield* Effect.gen(function*() {
       const info = yield* asked(() => sandbox.filesystem.stat(path))
-      if (info.type !== "file" || info.size > STORED_RECORD_MAX_BYTES) return yield* new StoredRecordUnusable()
+      if (info.type !== "file" || info.size > STORED_RECORD_MAX_BYTES) return yield* unusableStoredRecord()
       return yield* Effect.fromResult(storedRunRecord(yield* asked(() => sandbox.filesystem.readText(path))))
     }).pipe(Effect.asSome, Effect.catchTag("SandboxFileNotFound", () => Effect.succeedNone))
   })
 
-  const refuseUnsafeInputsAndSetModes: (
-    directory: string,
-    root: string
-  ) => Effect.Effect<void, StagedInputRefused | FileSystemFailure> = Effect.fn("ModalExecutor.refuseUnsafeInputsAndSetModes")(
-    function*(directory: string, root: string) {
-      for (const entry of yield* fs.readDirectoryEntries(directory)) {
-        const path = join(directory, entry.name)
-        if (entry.type === "SymbolicLink") {
-          const target = yield* fs.readLink(path)
-          if (isAbsolute(target) || isOutside(root, resolve(directory, target))) {
-            return yield* new StagedInputRefused({ message: "Input symlink escapes the staged run" })
-          }
-        } else if (entry.type === "Directory") {
-          yield* fs.chmod(path, 0o755)
-          yield* refuseUnsafeInputsAndSetModes(path, root)
-        } else if (entry.type === "File") {
-          yield* fs.chmod(path, (yield* fs.stat(path)).mode & 0o111 ? 0o755 : 0o644)
-        } else {
-          return yield* new StagedInputRefused({ message: `Cannot upload non-regular input: ${entry.name}` })
-        }
-      }
-    },
-    failInSystemWords
-  )
-
-  const sha256OfFile = Effect.fn("ModalExecutor.sha256OfFile")(function*(path: string) {
-    const hash = createHash("sha256")
-    yield* Stream.runForEach(fs.stream(path), (chunk) => Effect.sync(() => hash.update(chunk)))
-    return hash.digest("hex")
-  }, failInSystemWords)
-
   const uploadAsOneArchive = Effect.fn("ModalExecutor.uploadAsOneArchive")(function*(sandbox: Sandbox, staging: string) {
     const archive = `${staging}.tar`
     yield* Effect.addFinalizer(() => removedQuietly(archive))
-    const names = yield* failInSystemWords(fs.readDirectory(staging))
-    yield* Effect.tryPromise({
-      try: () => createTar({ file: archive, cwd: staging, portable: true }, names.map((name) => `./${name}`)),
-      catch: (cause) => new ArchiveFailed({ cause })
-    })
+    yield* withFiles(tarOfDirectory({ directory: staging, archive }))
     yield* asked(() => sandbox.filesystem.copyFromLocal(archive, STAGING_ARCHIVE_ON_HELPER_DISK))
     yield* execOrFail({
       sandbox,
-      command: unpackVerifiedArchiveCommand({ sha256: yield* sha256OfFile(archive), archive: STAGING_ARCHIVE_ON_HELPER_DISK, store: RUN_STORE_MOUNT }),
+      command: unpackVerifiedArchiveCommand({ sha256: yield* withFiles(sha256OfFile(archive)), archive: STAGING_ARCHIVE_ON_HELPER_DISK, store: RUN_STORE_MOUNT }),
       failure: "Could not unpack the run inputs in the store",
       timeout: HELPER_COMMAND_TIMEOUT
     })
@@ -694,9 +558,9 @@ export const makeModalExecutor = Effect.gen(function*() {
         })
         return { omitted, namesLeaveTheDestination: names.leaveTheDestination }
       },
-      catch: (cause) => new ArchiveFailed({ cause })
+      catch: (cause) => failed(sentenceOf(cause))
     })
-    if (listed.namesLeaveTheDestination) return yield* new OutputsNotCollected({ message: "Invalid remote artifact path" })
+    if (listed.namesLeaveTheDestination) return yield* failed("Invalid remote artifact path")
     yield* Effect.tryPromise({
       try: () =>
         extractTar({
@@ -711,7 +575,7 @@ export const makeModalExecutor = Effect.gen(function*() {
             return Boolean(mode)
           }
         }),
-      catch: (cause) => new ArchiveFailed({ cause })
+      catch: (cause) => failed(sentenceOf(cause))
     })
     return listed.omitted
   })
@@ -762,7 +626,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     return (yield* Clock.currentTimeMillis) / 1000 - info.value.modifiedTime
   })
 
-  const exitCodeAfterStopOfOverstayingSandbox = Effect.fn("ModalExecutor.exitCodeAfterStopOfOverstayingSandbox")(
+  const stopOverstayingSandbox = Effect.fn("ModalExecutor.stopOverstayingSandbox")(
     function*(sandbox: Sandbox, record: RunRecord) {
       const recordedLongAgo = (yield* secondsSinceWritten(sandbox, "complete.json")) > Duration.toSeconds(EXIT_AFTER_RECORD_SLACK)
       const cancelGraceIsOver = !recordedLongAgo && record.end === "cancelled" &&
@@ -788,13 +652,7 @@ export const makeModalExecutor = Effect.gen(function*() {
         yield* Effect.ignore(asked(() => look.reader.reloadVolumes()))
       }
     })
-    return yield* Effect.catchTag(looks, ["StoredRecordUnusable", "StoredRecordNotJson", "StoredRecordInvalid"], (damage) =>
-      Effect.as(
-        hostHasNotEndedTheRun
-          ? Console.error(`The completion record of run ${look.record.id} cannot be used (${damage.message}). The run is handled as a run without one.`)
-          : Effect.void,
-        Option.none<RunRecord>()
-      ))
+    return yield* Effect.catchTag(looks, "StoredRecordUnusable", (damage) => Effect.as(reportUnusableRecord(look.record, damage), Option.none<RunRecord>()))
   })
 
   const workerStillWritesItsRecord = Effect.fn("ModalExecutor.workerStillWritesItsRecord")(function*(reader: Sandbox) {
@@ -835,45 +693,41 @@ export const makeModalExecutor = Effect.gen(function*() {
 
   const prepare = Effect.fn("ModalExecutor.prepare")(function*(record: RunRecord) {
     const config = yield* Effect.fromResult(modalRecordOf(record))
-    const isBundled = yield* Effect.match(fs.stat(join(packageRoot, "dist/worker.js")), { onFailure: () => false, onSuccess: (info) => info.type === "File" })
-    const hasPlugins = isBundled &&
+    const hasPlugins = (yield* withFiles(isFile(join(packageRoot, "dist/worker.js")))) &&
       (yield* Effect.match(fs.stat(join(packageRoot, "plugins")), { onFailure: () => false, onSuccess: (info) => info.type === "Directory" }))
-    if (!hasPlugins) return yield* new WorkerBundleMissing()
+    if (!hasPlugins) return yield* workerBundleMissing()
     const client = yield* clientWithCredentials
     yield* imageOf({ client, config, app: yield* appOf(client, config) })
-  }, failingAsExecutor)
+  }, asExecutorFailure)
 
   const launch = Effect.fn("ModalExecutor.launch")(function*(submission: Submission) {
     const { record } = submission
     const config = yield* Effect.mapError(Effect.fromResult(modalRecordOf(record)), (cause) => new LaunchUnconfirmed({ cause }))
     const staging = resolve(submission.stagingDirectory)
-    const runSecondsThatEndBeforeTheSandbox = Math.min(config.timeout_seconds, MODAL_MAX_RUN_SECONDS)
+    const runSeconds = Math.min(config.timeout_seconds, MODAL_MAX_RUN_SECONDS)
 
     const beforeAnythingIsCreated = Effect.gen(function*() {
       const client = yield* clientWithCredentials
       const app = yield* appOf(client, config)
       const image = yield* imageOf({ client, config, app })
       yield* withFiles(stageRuntime({ stagingDirectory: staging, packageRoot }))
-      yield* refuseUnsafeInputsAndSetModes(staging, staging)
+      yield* withFiles(admitStagedInputs(staging, staging))
       return { client, app, image }
     })
-    const { app, client, image } = yield* Effect.mapError(
-      Effect.interruptible(beforeAnythingIsCreated),
-      (failure) => new LaunchNotStarted({ cause: thrownValueOrOwnFailure(failure) })
-    )
+    const { app, client, image } = yield* Effect.mapError(Effect.interruptible(beforeAnythingIsCreated), (cause) => new LaunchNotStarted({ cause }))
 
     const fillStore = Effect.gen(function*() {
       const store = yield* asked(() => client.volumes.fromName(config.volume_name, { ...environmentOf(config), createIfMissing: true, version: 2 }))
       const helper = yield* helperSandbox({ client, app, store, mount: "read-write", lifetime: HELPER_SANDBOX_LIFETIME })
       yield* uploadAsOneArchive(helper, staging)
-      const job = yield* withFiles(jobWithDeadlineFromNow({ stagingDirectory: staging, timeoutSeconds: runSecondsThatEndBeforeTheSandbox }))
+      const job = yield* withFiles(jobWithDeadlineFromNow({ stagingDirectory: staging, timeoutSeconds: runSeconds }))
       yield* asked(() => helper.filesystem.writeText(JSON.stringify(job), `${RUN_STORE_MOUNT}/job.json`))
       yield* asked(() => helper.filesystem.writeText(JSON.stringify(job.record), `${RUN_STORE_MOUNT}/run.json`))
       yield* commitStore(helper)
       return store
     }).pipe(Effect.scoped)
 
-    const submitted: Effect.Effect<string, FailedSubmission<ModalFailure>> = Effect.gen(function*() {
+    const submitted: Effect.Effect<string, FailedSubmission<Failure>> = Effect.gen(function*() {
       const store = yield* Effect.mapError(Effect.interruptible(fillStore), stoppedBeforeWorkerRequest)
       return yield* Effect.uninterruptible(Effect.gen(function*() {
         const secret = yield* Effect.mapError(asked(() => client.secrets.fromObject({ OPENROUTER_API_KEY: submission.apiKey })), stoppedBeforeWorkerRequest)
@@ -889,7 +743,7 @@ export const makeModalExecutor = Effect.gen(function*() {
               cpuLimit: config.cpu,
               memoryMiB: config.memory_mib,
               memoryLimitMiB: config.memory_mib,
-              timeoutMs: Duration.toMillis(Duration.sum(Duration.seconds(runSecondsThatEndBeforeTheSandbox), Duration.seconds(COMPLETION_RECORD_SLACK_SECONDS)))
+              timeoutMs: Duration.toMillis(Duration.sum(Duration.seconds(runSeconds), Duration.seconds(COMPLETION_RECORD_SLACK_SECONDS)))
             })
           ),
           workerRequestFailed
@@ -898,9 +752,9 @@ export const makeModalExecutor = Effect.gen(function*() {
       }))
     })
 
-    return yield* Effect.catch(submitted, (failed) => {
-      const cause = thrownValueOrOwnFailure(failed.failure)
-      const store = storeAfter(failed)
+    return yield* Effect.catch(submitted, (stopped) => {
+      const cause = stopped.failure
+      const store = storeAfter(stopped)
       switch (store) {
         case "keep":
           return Effect.fail(failedLaunchOf("kept", cause))
@@ -924,7 +778,7 @@ export const makeModalExecutor = Effect.gen(function*() {
       const handle = Option.isSome(sandbox) ? sandbox.value.handle : undefined
       const atFirst: Liveness = Option.isSome(sandbox) ? livenessOf(sandbox.value.exitCode) : { _tag: "NotKnownToModal" }
       const afterStop: Liveness = handle !== undefined && atFirst._tag === "Running" && (yield* claimStoreLook(record.id))
-        ? livenessOf(yield* exitCodeAfterStopOfOverstayingSandbox(handle, record))
+        ? livenessOf(yield* stopOverstayingSandbox(handle, record))
         : atFirst
       const readsStore = afterStop._tag === "Ended" ||
         (afterStop._tag === "NotKnownToModal" && (Boolean(config.runtime_id) || (yield* claimStoreLook(record.id))))
@@ -949,7 +803,7 @@ export const makeModalExecutor = Effect.gen(function*() {
       return { ...fromStore, runtimeId: handle?.sandboxId ?? config.runtime_id ?? undefined }
     }).pipe(Effect.scoped)
 
-    if (Option.isSome(seen.complete) && seen.complete.value.id !== record.id) return yield* new CompletionRecordOfAnotherRun()
+    if (Option.isSome(seen.complete) && seen.complete.value.id !== record.id) return yield* failed("Completion record belongs to another run")
     if (seen.liveness._tag !== "NotKnownToModal" || !config.runtime_id || Option.isSome(seen.complete)) runsReportedUnknown.delete(record.id)
     else if (!runsReportedUnknown.has(record.id)) {
       runsReportedUnknown.add(record.id)
@@ -960,9 +814,7 @@ export const makeModalExecutor = Effect.gen(function*() {
       )
     }
     return observationOf(seen)
-  }, failingAsExecutor)
-
-  const makeDestinationSoThatAFailedCopyRemovesNothing = (directory: string) => failInSystemWords(fs.makeDirectory(directory, { recursive: true }))
+  }, asExecutorFailure)
 
   const removeLeftoverCopyFiles = Effect.fn("ModalExecutor.removeLeftoverCopyFiles")(function*(archive: string) {
     const directory = dirname(archive)
@@ -984,9 +836,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     const client = yield* clientWithCredentials
     const store = yield* existingVolume({ client, place: config, name: config.volume_name })
     if (Option.isNone(store)) {
-      return yield* new OutputsNotCollected({
-        message: `Modal Volume ${config.volume_name} was not found. The outputs of run ${record.id} cannot be collected.`
-      })
+      return yield* failed(`Modal Volume ${config.volume_name} was not found. The outputs of run ${record.id} cannot be collected.`)
     }
     const stayInVolume = `They stay in Modal Volume ${config.volume_name}.`
     const copyEndsAt = (yield* Clock.currentTimeMillis) + Duration.toMillis(settings.copyTimeout)
@@ -1000,7 +850,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     const archive = `${destination}.tar`
     const part = `${archive}.${randomBytes(4).toString("hex")}.part`
     yield* Effect.addFinalizer(() => Effect.ignore(Effect.timeoutOption(removeLeftoverCopyFiles(archive), LOCAL_CLEANUP_TIMEOUT)))
-    yield* makeDestinationSoThatAFailedCopyRemovesNothing(destination)
+    yield* failInSystemWords(fs.makeDirectory(destination, { recursive: true }))
 
     const packedCopiedAndUnpacked = Effect.gen(function*() {
       yield* Effect.catchIf(
@@ -1015,12 +865,7 @@ export const makeModalExecutor = Effect.gen(function*() {
           timeout: PACK_TIMEOUT
         }),
         isTimeLimitOfSdkCommand,
-        () =>
-          Effect.fail(
-            new OutputsNotCollected({
-              message: `The outputs of run ${record.id} were not packed in ${Duration.toMinutes(PACK_TIMEOUT)} minutes. ${stayInVolume}`
-            })
-          )
+        () => Effect.fail(failed(`The outputs of run ${record.id} were not packed in ${Duration.toMinutes(PACK_TIMEOUT)} minutes. ${stayInVolume}`))
       )
       for (let index = 0;; index++) {
         const timeLeft = Duration.millis(Math.max(0, copyEndsAt - (yield* Clock.currentTimeMillis)))
@@ -1036,9 +881,9 @@ export const makeModalExecutor = Effect.gen(function*() {
           return yield* copied.failure
         }
         if (Option.isNone(copied.success)) {
-          return yield* new OutputsNotCollected({
-            message: `The outputs of run ${record.id} were not copied in ${Math.round(Duration.toMinutes(settings.copyTimeout))} minutes. ${stayInVolume}`
-          })
+          return yield* failed(
+            `The outputs of run ${record.id} were not copied in ${Math.round(Duration.toMinutes(settings.copyTimeout))} minutes. ${stayInVolume}`
+          )
         }
         yield* failInSystemWords(Stream.run(fs.stream(part), fs.sink(archive, { flag: index === 0 ? "w" : "a" })))
       }
@@ -1046,12 +891,8 @@ export const makeModalExecutor = Effect.gen(function*() {
     })
 
     return yield* Effect.catchTag(packedCopiedAndUnpacked, "SandboxFileTooLarge", () =>
-      Effect.fail(
-        new OutputsNotCollected({
-          message: `A part of the outputs archive of run ${record.id} is too large to copy. The outputs stay in Modal Volume ${config.volume_name}.`
-        })
-      ))
-  }, Effect.scoped, failingAsExecutor)
+      Effect.fail(failed(`A part of the outputs archive of run ${record.id} is too large to copy. The outputs stay in Modal Volume ${config.volume_name}.`)))
+  }, Effect.scoped, asExecutorFailure)
 
   const cancel = Effect.fn("ModalExecutor.cancel")(function*(record: RunRecord) {
     const config = yield* Effect.fromResult(modalRecordOf(record))
@@ -1079,7 +920,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     }
     const noRuntime: CancelAnswer = "runtime-unknown"
     return noRuntime
-  }, failingAsExecutor)
+  }, asExecutorFailure)
 
   const namesOfListedRunVolumes = Effect.fn("ModalExecutor.namesOfListedRunVolumes")(function*(client: ModalClient, place: Place) {
     const names = new Set<string>()
@@ -1107,9 +948,9 @@ export const makeModalExecutor = Effect.gen(function*() {
     readonly id?: string | undefined
   }) {
     const place = request.config.modal
-    if (!place) return yield* new ModalRecoveryRefused({ message: "Executor modal is not configured. Add a [modal] table to ultrafuzz.toml." })
+    if (!place) return yield* failed(notConfigured("modal"))
     const named = request.id ? request.id : undefined
-    if (named !== undefined && !isRunId(named)) return yield* new ModalRecoveryRefused({ message: "Invalid run id" })
+    if (named !== undefined && !isRunId(named)) return yield* failed(INVALID_RUN_ID)
     const client = yield* clientWithCredentials
     const names = named === undefined ? yield* namesOfListedRunVolumes(client, place) : new Set([named])
     const app = yield* Effect.cached(appOf(client, place))
@@ -1123,7 +964,7 @@ export const makeModalExecutor = Effect.gen(function*() {
         return Option.isSome(complete) ? complete : yield* readStoredRecord(reader, "run.json")
       }).pipe(Effect.scoped)
       const record = yield* (named === undefined
-        ? Effect.catchTag(stored, ["StoredRecordUnusable", "StoredRecordNotJson", "StoredRecordInvalid"], (damage) =>
+        ? Effect.catchTag(stored, "StoredRecordUnusable", (damage) =>
           Effect.as(Console.error(`Skipped Modal Volume ${name}: ${damage.message}`), Option.none<RunRecord>()))
         : stored)
       if (Option.isSome(record) && record.value.id === name && record.value.executor.name === "modal" && record.value.executor.volume_name === name) {
@@ -1131,7 +972,7 @@ export const makeModalExecutor = Effect.gen(function*() {
       }
     }
     return records
-  }, failingAsExecutor)
+  }, asExecutorFailure)
 
   const executor: Executor = { prepare, launch, observe, downloadOutputs, cancel, recoverRecords }
   return executor
