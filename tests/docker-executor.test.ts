@@ -274,6 +274,35 @@ live("the key travels in the environment of the one client that creates the cont
     ])
   }))
 
+live("a directory at the place of the archive of the staging tree is still there after the launch", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const docker = dockerThatAnswers({})
+    const executor = yield* executorOn(docker)
+    const stagingDirectory = yield* stagedRun
+    const kept = join(`${stagingDirectory}.tar`, "keep.txt")
+    yield* fs.makeDirectory(dirname(kept))
+    yield* fs.writeFileString(kept, "not ours")
+    const failure = yield* Effect.flip(executor.launch({ record: launching, stagingDirectory, apiKey: KEY }))
+    expect(failure).toBeInstanceOf(LaunchNotStarted)
+    expect(docker.verbs).toEqual(["info", "image inspect", "volume create", "create", "container inspect", "rm", "volume rm"])
+    expect(yield* fs.readFileString(kept)).toBe("not ours")
+  }))
+
+live("a directory at the place of the archive of the outputs is still there after the download", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const destination = join(yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-docker-executor-test-" }), "collected/outputs")
+    const kept = join(`${destination}.tar`, "keep.txt")
+    yield* fs.makeDirectory(dirname(kept), { recursive: true })
+    yield* fs.writeFileString(kept, "not ours")
+    const docker = dockerThatAnswers({})
+    const failure = yield* Effect.flip((yield* executorOn(docker)).downloadOutputs({ record: finished, destination }))
+    expect(failure).toBeInstanceOf(ExecutorFailure)
+    expect(docker.verbs).toEqual(["container inspect", "cp"])
+    expect(yield* fs.readFileString(kept)).toBe("not ours")
+  }))
+
 const withoutContainer: Answers = { "container inspect": () => Effect.succeed(exited({ code: 1, stderr: `Error response from daemon: No such container: ${NAME}` })) }
 
 live("the reader container is removed after a read that failed, and a removal that fails does not replace the result", () =>

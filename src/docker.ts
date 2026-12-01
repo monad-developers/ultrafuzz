@@ -374,10 +374,13 @@ export const dockerExecutor = Effect.gen(function*() {
     return exit.stdout.trim()
   })
 
-  const removedWithinTheTimeLimit = (path: string) =>
-    Effect.flatMap(CleanupTimeLimit, (limit) => Effect.ignore(Effect.timeoutOption(fs.remove(path, { recursive: true, force: true }), limit)))
+  const removedFileWithinTheTimeLimit = (file: string) =>
+    Effect.flatMap(CleanupTimeLimit, (limit) => Effect.ignore(Effect.timeoutOption(fs.remove(file, { force: true }), limit)))
 
-  const privateDirectory = (prefix: string) => Effect.acquireRelease(fs.makeTempDirectory({ prefix }), removedWithinTheTimeLimit)
+  const removedDirectoryWithinTheTimeLimit = (directory: string) =>
+    Effect.flatMap(CleanupTimeLimit, (limit) => Effect.ignore(Effect.timeoutOption(fs.remove(directory, { recursive: true, force: true }), limit)))
+
+  const privateDirectory = (prefix: string) => Effect.acquireRelease(fs.makeTempDirectory({ prefix }), removedDirectoryWithinTheTimeLimit)
 
   const requireHostCapacity = Effect.fn("Docker.requireHostCapacity")(function*(resources: ExecutorResources) {
     const refusal = hostRefusal(resources, yield* exited({ args: ["info", "--format", HOST_CAPACITY_FORMAT] }))
@@ -462,7 +465,7 @@ export const dockerExecutor = Effect.gen(function*() {
   })
 
   const uploaded = Effect.fn("Docker.uploaded")(function*(upload: { readonly container: string; readonly directory: string; readonly archive: string }) {
-    yield* Effect.addFinalizer(() => removedWithinTheTimeLimit(upload.archive))
+    yield* Effect.addFinalizer(() => removedFileWithinTheTimeLimit(upload.archive))
     const entries = (yield* fs.readDirectory(upload.directory)).map((name) => `./${name}`)
     yield* Effect.tryPromise({
       try: () => createArchive({ file: upload.archive, cwd: upload.directory, ...withoutTheOwnerOfTheHost }, entries),
@@ -498,7 +501,7 @@ export const dockerExecutor = Effect.gen(function*() {
   const copiedOutputsOfStore = Effect.fn("Docker.copiedOutputsOfStore")(function*(copy: { readonly container: string; readonly destination: string }) {
     const archiveBesideDestination = `${copy.destination}.tar`
     yield* fs.makeDirectory(dirname(archiveBesideDestination), { recursive: true })
-    yield* Effect.addFinalizer(() => removedWithinTheTimeLimit(archiveBesideDestination))
+    yield* Effect.addFinalizer(() => removedFileWithinTheTimeLimit(archiveBesideDestination))
     const copied = yield* exited({
       args: ["cp", `${copy.container}:${RUN_STORE_MOUNT}/outputs`, "-"],
       stdout: { _tag: "File", file: archiveBesideDestination }
