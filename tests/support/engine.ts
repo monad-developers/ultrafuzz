@@ -3,7 +3,16 @@ import { onTestFinished } from "bun:test"
 import { Clock, Deferred, Duration, Effect, Layer, Logger, ManagedRuntime } from "effect"
 import { Workspace } from "../../src/config"
 import { ProcessConsole } from "../../src/console"
-import { Engine, type WatchEvent as WatchEventCase, type WatchRow as WatchRowCase, type WatchSelection } from "../../src/engine"
+import {
+  Engine,
+  type WaitLimitValues,
+  WaitLimits,
+  type WatchEvent as WatchEventCase,
+  type WatchLimitValues,
+  WatchLimits,
+  type WatchRow as WatchRowCase,
+  type WatchSelection
+} from "../../src/engine"
 import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, UnknownExecutor } from "../../src/executor"
 import { FileSystemFailure } from "../../src/files"
 import { WorkspaceHome } from "../../src/home"
@@ -11,6 +20,7 @@ import { LockFailed } from "../../src/lock"
 import { ProfileCatalog } from "../../src/profiles"
 import type { Publisher as PublisherService } from "../../src/publish"
 import { ForcedCollectionFailed, RunReconciler, type StatusFailure } from "../../src/reconciler"
+import { FirstRetryDelayMs } from "../../src/retry"
 import type { StopSignal } from "../../src/runtime"
 import { InvalidRunId, RunBusy, RunNotFound, RunRecordDamaged, RunRegistry, RunRegistryDamaged } from "../../src/store"
 import type { ExecutorName, LaunchOptions, RunRecord } from "../../src/types"
@@ -150,19 +160,39 @@ const withPauseOfCaller = <A, E, R>(watching: Effect.Effect<A, E, R>, pause: { r
         Duration.toMillis(duration) === pause.interval ? Effect.promise(() => pause.sleep(pause.interval, pause.signal)) : clock.sleep(duration)
     }))
 
+type Given<Limits> = { readonly [Name in keyof Limits]?: Limits[Name] | undefined }
+
+export const withWaitLimits = <A, E, R>(waiting: Effect.Effect<A, E, R>, given: Given<WaitLimitValues>) =>
+  Effect.flatMap(WaitLimits, (limits) =>
+    Effect.provideService(waiting, WaitLimits, {
+      pollIntervalMs: given.pollIntervalMs ?? limits.pollIntervalMs,
+      failurePatienceMs: given.failurePatienceMs ?? limits.failurePatienceMs,
+      busyLockPatienceMs: given.busyLockPatienceMs ?? limits.busyLockPatienceMs
+    }))
+
+export const withWatchLimits = <A, E, R>(watching: Effect.Effect<A, E, R>, given: Given<WatchLimitValues & { readonly firstRetryDelayMs: number }>) =>
+  Effect.flatMap(Effect.all([WatchLimits, FirstRetryDelayMs], { concurrency: 1 }), ([limits, firstRetryDelayMs]) =>
+    watching.pipe(
+      Effect.provideService(WatchLimits, {
+        statusFailurePatienceMs: given.statusFailurePatienceMs ?? limits.statusFailurePatienceMs,
+        maxFailedAttemptsInARow: given.maxFailedAttemptsInARow ?? limits.maxFailedAttemptsInARow
+      }),
+      Effect.provideService(FirstRetryDelayMs, given.firstRetryDelayMs ?? firstRetryDelayMs)
+    ))
+
 export const watchAsBefore = Effect.fn("watchAsBefore")(function*(engine: Engine["Service"], options: WatchOptions = {}) {
   const { on, sleep } = options
   const interval = options.interval ?? 60_000
-  const watching = engine.watch({
-    selection: selectionOf(options),
-    intervalMs: interval,
-    once: options.once,
-    maxFailedAttemptsInARow: options.attempts,
-    firstRetryDelayMs: options.retry,
-    statusFailurePatienceMs: options.patience,
-    stopAfterCurrentRun: stopRequestOf(options.signal),
-    onEvent: on === undefined ? undefined : (event) => Effect.sync(() => on(eventAsBefore(event)))
-  })
+  const watching = withWatchLimits(
+    engine.watch({
+      selection: selectionOf(options),
+      intervalMs: interval,
+      once: options.once,
+      stopAfterCurrentRun: stopRequestOf(options.signal),
+      onEvent: on === undefined ? undefined : (event) => Effect.sync(() => on(eventAsBefore(event)))
+    }),
+    { maxFailedAttemptsInARow: options.attempts, firstRetryDelayMs: options.retry, statusFailurePatienceMs: options.patience }
+  )
   const rows = yield* (sleep === undefined ? watching : withPauseOfCaller(watching, { interval, sleep, signal: options.signal }))
   return rows.map(rowAsBefore)
 })
@@ -174,7 +204,7 @@ export const promiseEngine = (engine: Engine["Service"], run: Run) => ({
   status: (id: string) => run(engine.status(id)),
   collect: (id: string, force = false) => run(engine.collect({ id, downloadAgain: force })),
   wait: (id: string, given: { interval?: number; patience?: number; busy?: number } = {}) =>
-    run(engine.wait(id, { pollIntervalMs: given.interval, failurePatienceMs: given.patience, busyLockPatienceMs: given.busy })),
+    run(withWaitLimits(engine.wait(id), { pollIntervalMs: given.interval, failurePatienceMs: given.patience, busyLockPatienceMs: given.busy })),
   watch: (options: WatchOptions = {}) => run(watchAsBefore(engine, options)),
   cancel: (id: string) => run(engine.cancel(id)),
   recover: (id?: string, name?: ExecutorName) => run(engine.recover({ id, executor: name })),

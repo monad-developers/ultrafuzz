@@ -2,7 +2,6 @@ import { DateTime, Deferred, Effect, Option } from "effect"
 import { Argument, Command } from "effect/cli"
 import { Engine, type WatchSelection } from "../engine"
 import { emit, OutputFormatInUse } from "../output"
-import { FirstRetryDelayMs } from "../retry"
 import { ProcessExit, signalExitCode, Stop } from "../runtime"
 import { ArgumentRefused, positiveInteger, runId } from "./arguments"
 import { watchEventResult, watchSummary } from "./render"
@@ -46,7 +45,6 @@ const watchRuns = Effect.fn("Commands.watch")(function*(given: WatchArguments) {
     selection: selectionOf(ids, given.label),
     intervalMs: seconds * 1000,
     once: given.once,
-    firstRetryDelayMs: yield* FirstRetryDelayMs,
     stopAfterCurrentRun: stopRequest,
     onEvent: (event) => Effect.provideService(Effect.flatMap(now, (at) => emit(watchEventResult(event, at))), OutputFormatInUse, format)
   })

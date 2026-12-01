@@ -93,14 +93,14 @@ export const deadlines = (run: { readonly start: number; readonly end: number; r
 const COMPLETION_RECORD_MAX_BYTES = 1024 * 1024
 const LONGEST_ERROR_IN_A_LARGE_RECORD = 4000
 
-export const boundRecord = (record: RunRecord, limit = COMPLETION_RECORD_MAX_BYTES): RunRecord => {
+export const boundRecord = (record: RunRecord): RunRecord => {
   const size = (): number => Buffer.byteLength(JSON.stringify(record, null, 2))
-  if (size() <= limit) return record
+  if (size() <= COMPLETION_RECORD_MAX_BYTES) return record
   if (record.error !== undefined && record.error.length > LONGEST_ERROR_IN_A_LARGE_RECORD) {
     record.error = `${record.error.slice(0, LONGEST_ERROR_IN_A_LARGE_RECORD)} [shortened]`
   }
   const all = record.omitted
-  for (let keep = all.length; size() > limit && keep > 0;) {
+  for (let keep = all.length; size() > COMPLETION_RECORD_MAX_BYTES && keep > 0;) {
     keep = Math.floor(keep / 2)
     record.omitted = [...all.slice(0, keep), { path: ".", reason: `${all.length - keep} more omitted entries are not listed; the files stay in the run store` }]
   }

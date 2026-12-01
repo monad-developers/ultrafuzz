@@ -3,15 +3,29 @@ import { expect, setSystemTime, test } from "bun:test"
 import { chmod, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
-import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, LaunchRefused, RecoveryRefused, statusFailureSentence, WaitGaveUp, type WatchEvent } from "../src/engine"
+import {
+  afterFailedPoll,
+  afterStatus,
+  Engine,
+  HostEnvironment,
+  LaunchFailed,
+  LaunchRefused,
+  RecoveryRefused,
+  statusFailureSentence,
+  WaitGaveUp,
+  WaitLimits,
+  type WatchEvent,
+  WatchLimits
+} from "../src/engine"
 import { type CancelAnswer, type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, type Observation, storedRunRecord, type Submission } from "../src/executor"
 import { PublicationFailed, Publisher } from "../src/publish"
 import { ForcedCollectionFailed, RunReconciler } from "../src/reconciler"
+import { FirstRetryDelayMs } from "../src/retry"
 import { RunBusy, RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import * as it from "./support/effect"
-import { engineWith, executorOf, type FakeExecutor, registryOf } from "./support/engine"
+import { engineWith, executorOf, type FakeExecutor, registryOf, withWaitLimits, withWatchLimits } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
 import { temporaryDirectory, workspaceAt } from "./support/workspace"
 
@@ -639,14 +653,12 @@ live("a completion record with the three marks only makes each status call throw
       const other = yield* engine.launch({ repository: "example", label: "other" })
       bare.id = run.id
       const thrown = Result.getOrThrow(Exit.findDefect(yield* Effect.exit(engine.status(run.id))))
-      const gaveUp = yield* Effect.flip(engine.wait(run.id, { pollIntervalMs: 1 }))
+      const gaveUp = yield* Effect.flip(withWaitLimits(engine.wait(run.id), { pollIntervalMs: 1 }))
       const asked = bare.asked
-      const rows = yield* engine.watch({
-        selection: { _tag: "Ids", ids: [run.id, other.id] },
-        intervalMs: 1,
-        statusFailurePatienceMs: 8 * MINUTE,
-        onEvent: told(events)
-      })
+      const rows = yield* withWatchLimits(
+        engine.watch({ selection: { _tag: "Ids", ids: [run.id, other.id] }, intervalMs: 1, onEvent: told(events) }),
+        { statusFailurePatienceMs: 8 * MINUTE }
+      )
       return { run, other, thrown, gaveUp, asked, rows }
     }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
     const { value, err } = yield* processOutput(worked)
@@ -688,14 +700,11 @@ live("a completion record without the list of omitted paths is a failed collecti
       const run = yield* engine.launch({ repository: "example", label: "incomplete" })
       const other = yield* engine.launch({ repository: "example", label: "other" })
       incomplete.id = run.id
-      const rows = yield* engine.watch({
-        selection: { _tag: "Ids", ids: [run.id, other.id] },
-        intervalMs: 1,
-        firstRetryDelayMs: 0,
-        maxFailedAttemptsInARow: 3,
-        onEvent: told(events)
-      })
-      return { run, other, rows, waited: yield* engine.wait(run.id, { pollIntervalMs: 1 }) }
+      const rows = yield* withWatchLimits(
+        engine.watch({ selection: { _tag: "Ids", ids: [run.id, other.id] }, intervalMs: 1, onEvent: told(events) }),
+        { firstRetryDelayMs: 0, maxFailedAttemptsInARow: 3 }
+      )
+      return { run, other, rows, waited: yield* withWaitLimits(engine.wait(run.id), { pollIntervalMs: 1 }) }
     }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
     const { value, err } = yield* processOutput(worked)
     expect(events).toEqual([
@@ -713,6 +722,47 @@ live("a completion record without the list of omitted paths is a failed collecti
     ])
     expect(value.waited).toMatchObject({ state: "finished", collection: { state: "failed" } })
     expect(err).toBe("Runs watched: 2. Not settled: 1. A cycle starts every 0 seconds.\n")
+  }))
+
+live("a wait and a watch read their limits and the first retry delay from the context of the command that calls them, and the defaults are the limits of the commands", () =>
+  Effect.gen(function*() {
+    expect(yield* WaitLimits).toEqual({ pollIntervalMs: 5000, failurePatienceMs: 10 * MINUTE, busyLockPatienceMs: 120 * MINUTE })
+    expect(yield* WatchLimits).toEqual({ statusFailurePatienceMs: 120 * MINUTE, maxFailedAttemptsInARow: 5 })
+    expect(yield* FirstRetryDelayMs).toBe(2 * MINUTE)
+    const { home } = yield* workspace
+    const unanswered = { id: "" }
+    const executor = fake({
+      launch: async ({ record }) => `runtime-of-${record.label}`,
+      observe: async (record): Promise<Observation> => {
+        if (record.id === unanswered.id) throw new Error("the platform gave no answer")
+        const { omitted: _omitted, ...withoutOmitted } = { ...record, ...END_OF_A_WORKER }
+        return { _tag: "Completed", record: completionRecordThatAnAdapterAccepts(withoutOmitted) }
+      },
+      downloadOutputs: async ({ destination }) => outputsOfAWorker(destination)
+    })
+    const limitsOfTheCaller = Layer.mergeAll(
+      Layer.succeed(WaitLimits, { pollIntervalMs: 1, failurePatienceMs: 0, busyLockPatienceMs: 0 }),
+      Layer.succeed(WatchLimits, { statusFailurePatienceMs: 0, maxFailedAttemptsInARow: 2 }),
+      Layer.succeed(FirstRetryDelayMs, 0)
+    )
+    const events: Array<string> = []
+    const worked = Effect.gen(function*() {
+      const engine = yield* Engine
+      const incomplete = yield* engine.launch({ repository: "example", label: "incomplete" })
+      const silent = yield* engine.launch({ repository: "example", label: "silent" })
+      unanswered.id = silent.id
+      const rows = yield* engine.watch({ selection: { _tag: "Ids", ids: [incomplete.id] }, intervalMs: 1, onEvent: told(events) })
+      return { incomplete, silent, rows, gaveUp: yield* Effect.flip(engine.wait(silent.id)) }
+    }).pipe(
+      Effect.provide(Layer.merge(engineWith({ home, executors: registryOf(async () => executor) }), limitsOfTheCaller)),
+      Effect.provideService(HostEnvironment, environment)
+    )
+    const { value, err } = yield* processOutput(worked)
+    expect(events).toEqual(["incomplete Ended", "incomplete CollectionFailed 1", "incomplete CollectionFailed 2", "incomplete GaveUpAfterFailedAttempts 2"])
+    expect(value.rows).toMatchObject([{ _tag: "Watched", id: value.incomplete.id, gaveUp: true, run: { collection: { state: "failed" } } }])
+    expect(value.gaveUp).toBeInstanceOf(WaitGaveUp)
+    expect(value.gaveUp.message).toBe(`Run ${value.silent.id}: the status check failed (the platform gave no answer).`)
+    expect(err).toBe("Runs watched: 1. Not settled: 1. A cycle starts every 0 seconds.\n")
   }))
 
 live("an executor that throws when it is asked again does not fail the status of a run that has ended, and its throw is passed on for a run that is active", () =>
@@ -965,7 +1015,7 @@ live("a secret of the host is redacted in the sentence of a failed status check,
       const engine = yield* Engine
       const registry = yield* RunRegistry
       const run = yield* engine.launch({ repository: "example", label: "redacted", publish: true })
-      const gaveUp = yield* Effect.flip(engine.wait(run.id, { pollIntervalMs: 1, failurePatienceMs: 0 }))
+      const gaveUp = yield* Effect.flip(withWaitLimits(engine.wait(run.id), { pollIntervalMs: 1, failurePatienceMs: 0 }))
       platform.answers = true
       const uncollected = yield* engine.status(run.id)
       platform.packs = true
@@ -1003,14 +1053,16 @@ live("a watch redacts a secret of the host in the line of a record that cannot b
       const engine = yield* Engine
       const run = yield* engine.launch({ repository: "example", label: "given-up" })
       yield* fs.writeFileString(join(home, "runs", noDirectory), "")
-      const rows = yield* engine.watch({
-        intervalMs: 1,
-        statusFailurePatienceMs: 0,
-        onEvent: (event) =>
-          Effect.sync(() => {
-            if (event._tag === "GaveUpAfterFailedStatusChecks") errors.push(event.error)
-          })
-      })
+      const rows = yield* withWatchLimits(
+        engine.watch({
+          intervalMs: 1,
+          onEvent: (event) =>
+            Effect.sync(() => {
+              if (event._tag === "GaveUpAfterFailedStatusChecks") errors.push(event.error)
+            })
+        }),
+        { statusFailurePatienceMs: 0 }
+      )
       return { run, rows }
     }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
     const { value, err } = yield* processOutput(worked)

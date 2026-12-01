@@ -25,6 +25,7 @@ import {
   settled,
   type StatusFailure
 } from "./reconciler"
+import { FirstRetryDelayMs } from "./retry"
 import type { StopSignal } from "./runtime"
 import { type InputToStage, SourceStaging } from "./source"
 import { isRunId, RunRegistry } from "./store"
@@ -42,6 +43,25 @@ const SECONDS_KEPT_FOR_CONTINUATION_AND_EXPORT = 1800
 
 export const HostEnvironment = Context.Reference<Readonly<Record<string, string | undefined>>>("ultrafuzz/HostEnvironment", {
   defaultValue: () => process.env
+})
+
+export interface WaitLimitValues {
+  readonly pollIntervalMs: number
+  readonly failurePatienceMs: number
+  readonly busyLockPatienceMs: number
+}
+
+export const WaitLimits = Context.Reference<WaitLimitValues>("ultrafuzz/WaitLimits", {
+  defaultValue: () => ({ pollIntervalMs: 5000, failurePatienceMs: 10 * MILLIS_PER_MINUTE, busyLockPatienceMs: 120 * MILLIS_PER_MINUTE })
+})
+
+export interface WatchLimitValues {
+  readonly statusFailurePatienceMs: number
+  readonly maxFailedAttemptsInARow: number
+}
+
+export const WatchLimits = Context.Reference<WatchLimitValues>("ultrafuzz/WatchLimits", {
+  defaultValue: () => ({ statusFailurePatienceMs: 120 * MILLIS_PER_MINUTE, maxFailedAttemptsInARow: WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW })
 })
 
 export class LaunchRefused extends Schema.TaggedError<LaunchRefused>()("LaunchRefused", { message: Schema.String }) {}
@@ -97,19 +117,10 @@ export type WatchSelection =
 
 export interface WatchOptions {
   readonly selection?: WatchSelection | undefined
-  readonly intervalMs?: number | undefined
+  readonly intervalMs: number
   readonly once?: boolean | undefined
-  readonly maxFailedAttemptsInARow?: number | undefined
-  readonly firstRetryDelayMs?: number | undefined
-  readonly statusFailurePatienceMs?: number | undefined
   readonly stopAfterCurrentRun?: Deferred.Deferred<StopSignal> | undefined
   readonly onEvent?: ((event: WatchEvent) => Effect.Effect<void>) | undefined
-}
-
-export interface WaitPatience {
-  readonly pollIntervalMs?: number | undefined
-  readonly failurePatienceMs?: number | undefined
-  readonly busyLockPatienceMs?: number | undefined
 }
 
 interface FailedPolls {
@@ -240,8 +251,8 @@ export class Engine extends Context.Service<Engine, {
   readonly list: Effect.Effect<Array<RunRecord>, ListFailure>
   readonly status: (id: string) => Effect.Effect<RunRecord, StatusFailure>
   readonly collect: (request: { readonly id: string; readonly downloadAgain: boolean }) => Effect.Effect<RunRecord, CollectFailure>
-  readonly wait: (id: string, patience?: WaitPatience) => Effect.Effect<RunRecord, WaitFailure>
-  readonly watch: (options?: WatchOptions) => Effect.Effect<Array<WatchRow>, WatchFailure>
+  readonly wait: (id: string) => Effect.Effect<RunRecord, WaitFailure>
+  readonly watch: (options: WatchOptions) => Effect.Effect<Array<WatchRow>, WatchFailure>
   readonly cancel: (id: string) => Effect.Effect<RunRecord, CancelFailure>
   readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Array<RunRecord>, RecoverFailure>
   readonly launch: (request: LaunchRequest) => Effect.Effect<RunRecord, LaunchFailure>
@@ -491,12 +502,8 @@ export class Engine extends Context.Service<Engine, {
         return yield* launch(body)
       })
 
-      const wait = Effect.fn("Engine.wait")(function*(id: string, patience: WaitPatience = {}) {
-        const pollIntervalMs = patience.pollIntervalMs ?? 5000
-        const limits = {
-          failurePatienceMs: patience.failurePatienceMs ?? 10 * MILLIS_PER_MINUTE,
-          busyLockPatienceMs: patience.busyLockPatienceMs ?? 120 * MILLIS_PER_MINUTE
-        }
+      const wait = Effect.fn("Engine.wait")(function*(id: string) {
+        const limits = yield* WaitLimits
         yield* registry.read(id)
         const polls = { failed: NO_FAILED_POLL }
         while (true) {
@@ -513,7 +520,7 @@ export class Engine extends Context.Service<Engine, {
             const minutes = Math.round((lockBusy ? limits.busyLockPatienceMs : limits.failurePatienceMs) / MILLIS_PER_MINUTE)
             if (verdict !== "stay-silent") yield* Console.error(`${sentence} Still waiting; this command tries again for up to ${minutes} minutes.`)
           }
-          yield* Effect.sleep(pollIntervalMs)
+          yield* Effect.sleep(limits.pollIntervalMs)
         }
       })
 
@@ -528,14 +535,11 @@ export class Engine extends Context.Service<Engine, {
         return yield* Effect.ensuring(reconciler.status(id), Fiber.interrupt(notice))
       })
 
-      const watch = Effect.fn("Engine.watch")(function*(options: WatchOptions = {}) {
+      const watch = Effect.fn("Engine.watch")(function*(options: WatchOptions) {
         const selection = options.selection ?? { _tag: "Unsettled" }
-        const intervalMs = options.intervalMs ?? 60_000
-        const statusFailurePatienceMs = options.statusFailurePatienceMs ?? 120 * MILLIS_PER_MINUTE
-        const retries = {
-          firstRetryDelayMs: options.firstRetryDelayMs ?? 2 * MILLIS_PER_MINUTE,
-          maxFailedAttemptsInARow: options.maxFailedAttemptsInARow ?? WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW
-        }
+        const { intervalMs } = options
+        const { statusFailurePatienceMs, maxFailedAttemptsInARow } = yield* WatchLimits
+        const retries = { firstRetryDelayMs: yield* FirstRetryDelayMs, maxFailedAttemptsInARow }
         const stop = options.stopAfterCurrentRun
         const stopRequested = stop === undefined ? Effect.succeed(false) : Deferred.isDone(stop)
         const pauseThatAStopRequestEnds = stop === undefined ? Effect.sleep(intervalMs) : Effect.raceFirst(Effect.sleep(intervalMs), Deferred.await(stop))
