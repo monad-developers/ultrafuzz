@@ -1,13 +1,15 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
-import { join } from "node:path"
+import { basename, join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
-import { Effect, FileSystem } from "effect"
+import { Clock, Effect, FileSystem, PlatformError } from "effect"
 import { parse } from "yaml"
 import { collectedOutputs, packaged } from "./support/artifacts"
 import * as it from "./support/effect"
+import { TestTime } from "./support/time"
 
 const live = it.liveLayer(BunFileSystem.layer)
+const timed = it.layer(BunFileSystem.layer)
 
 const MiB = 1024 * 1024
 
@@ -150,3 +152,42 @@ live("the package drops workspace files first when it is over the run limit", ()
     expect(kept.filter((name) => name.startsWith("raw/evidence/")).length).toBe(19)
     expect(parse(yield* fs.readFileString(join(destination, "run.yml"))).omitted).toEqual(result.omitted)
   }), 120_000)
+
+const isStagingDirectory = (path: string): boolean => basename(path).startsWith(".ultrafuzz-artifacts-")
+
+timed("the removal of the staging directory of a refused package is given up after 5 minutes, and the refusal stays", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "raw/profile/tool.bin"), Uint8Array.from([0, 1, 255]))
+    const whoseRemovalOfTheStageNeverEnds: FileSystem.FileSystem = { ...fs, remove: (path, options) => isStagingDirectory(path) ? Effect.never : fs.remove(path, options) }
+    const started = yield* Clock.currentTimeMillis
+    const refused = Effect.flip(Effect.provideService(packaged({ source, destination }), FileSystem.FileSystem, whoseRemovalOfTheStageNeverEnds))
+    const failure = yield* time.pace(refused, 300_000)
+    expect([failure._tag, failure.message]).toEqual(["ArtifactRefused", refusal("raw/profile/tool.bin", "not valid UTF-8 text")])
+    expect((yield* Clock.currentTimeMillis) - started).toBe(300_000)
+    expect((yield* fs.readDirectory(join(destination, ".."))).filter((name) => !isStagingDirectory(name))).toEqual(["source"])
+  }))
+
+live("a staging directory that cannot be removed does not replace the refusal of a package", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "raw/profile/tool.bin"), Uint8Array.from([0, 1, 255]))
+    const whoseRemovalOfTheStageIsRefused: FileSystem.FileSystem = {
+      ...fs,
+      remove: (path, options) =>
+        isStagingDirectory(path)
+          ? Effect.fail(PlatformError.systemError({
+            _tag: "PermissionDenied",
+            module: "FileSystem",
+            method: "remove",
+            pathOrDescriptor: path,
+            cause: Object.assign(new Error(`EACCES: permission denied, rm '${path}'`), { code: "EACCES" })
+          }))
+          : fs.remove(path, options)
+    }
+    const failure = yield* Effect.flip(Effect.provideService(packaged({ source, destination }), FileSystem.FileSystem, whoseRemovalOfTheStageIsRefused))
+    expect([failure._tag, failure.message]).toEqual(["ArtifactRefused", refusal("raw/profile/tool.bin", "not valid UTF-8 text")])
+  }))

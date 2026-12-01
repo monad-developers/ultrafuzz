@@ -1,6 +1,6 @@
 import { dirname, join, resolve, sep } from "node:path"
 import { gzipSync } from "node:zlib"
-import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
+import { Context, type Duration, Effect, Exit, FileSystem, Layer, Option, Schema } from "effect"
 import { stringify } from "yaml"
 import type { OmittedOutput } from "./executor"
 import { failInSystemWords } from "./files"
@@ -11,6 +11,7 @@ const MiB = 1024 * 1024
 const COMPRESS_TEXT_ABOVE_BYTES = 10 * MiB
 const FILE_LIMIT_BYTES = 50 * MiB
 const RUN_LIMIT_BYTES = 200 * MiB
+const STAGE_REMOVAL_LIMIT: Duration.Input = "5 minutes"
 
 export class PackagingFailed extends Schema.TaggedError<PackagingFailed>()("PackagingFailed", { cause: Schema.Defect() }) {
   override get message() {
@@ -87,7 +88,13 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   }
   if ((yield* fs.lstat(source)).type === "SymbolicLink") return yield* new PackagePlaceRefused({ fault: "source-is-a-link" })
   yield* fs.makeDirectory(dirname(destination), { recursive: true })
-  const stage = yield* fs.makeTempDirectoryScoped({ directory: dirname(destination), prefix: ".ultrafuzz-artifacts-" })
+  const stage = yield* Effect.acquireRelease(
+    fs.makeTempDirectory({ directory: dirname(destination), prefix: ".ultrafuzz-artifacts-" }),
+    (path, exit) => {
+      const removed = fs.remove(path, { recursive: true, force: true })
+      return (Exit.isSuccess(exit) ? Effect.orDie(removed) : Effect.ignore(removed)).pipe(Effect.timeoutOption(STAGE_REMOVAL_LIMIT))
+    }
+  )
   const omitted = record.omitted.map((item) => ({ ...item, path: redactText(item.path, secrets).text }))
   const forget = (safePath: string): void => {
     const listed = omitted.findIndex((item) => item.path === safePath)

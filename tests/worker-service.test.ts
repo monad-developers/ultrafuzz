@@ -11,9 +11,11 @@ import { exitCode, Subprocess } from "../src/subprocess"
 import { HARNESSES } from "../src/types"
 import { JobInvalid, JobNotJson, splitAtSafeCut, WorkerLimits } from "../src/worker"
 import * as it from "./support/effect"
+import { TestTime } from "./support/time"
 import { FIXTURE_KEY, preparedHarness, stagedJob, stagedRun, workerOn } from "./support/worker"
 
 const live = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
+const timed = it.layer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
 
 const WORKER_ENTRY = resolve(import.meta.dir, "../src/worker.ts")
 const ENTRY_WITH_A_READ_THAT_NEVER_ENDS = resolve(import.meta.dir, "fixtures/worker/entry-with-a-read-that-never-ends.ts")
@@ -280,6 +282,32 @@ live("the record has one writer at a time, and each save has a temporary file of
     expect(temporaries.length).toBeGreaterThanOrEqual(2)
     expect(new Set(temporaries).size).toBe(temporaries.length)
     expect((yield* fs.readDirectory(staged.root)).filter((name) => name.endsWith(".tmp"))).toEqual([])
+  }), 20_000)
+
+timed("the removal of the temporary file of a save of the record that failed is given up after 10 seconds: the worker ends with the failure of the save after its two saves", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const staged = yield* stagedRun({ afterVersion: () => `cat >/dev/null\n${SESSION}\nexit 0` })
+    const record = join(staged.root, "run.json")
+    const removals = { started: 0 }
+    const neverEndingRemoval = Effect.suspend(() => {
+      removals.started++
+      return Effect.never
+    })
+    const whereNoSaveOfTheRecordEnds = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (files) => ({
+        ...files,
+        rename: (from: string, to: string) => to === record ? Effect.fail(refusedForLackOfSpace("rename")) : files.rename(from, to),
+        remove: (path: string, options?: Parameters<FileSystem.FileSystem["remove"]>[1]) =>
+          path.startsWith(`${record}.`) && path.endsWith(".tmp") ? neverEndingRemoval : files.remove(path, options)
+      }))
+    )
+    const worker = workerOn(staged, { limits: { heartbeat: 7_000 }, files: Layer.provide(whereNoSaveOfTheRecordEnds, BunFileSystem.layer) })
+    const started = yield* Clock.currentTimeMillis
+    const failure = yield* time.pace(Effect.flip(worker), 10_000)
+    expect(failure.message).toBe("ENOSPC: no space left on device, rename")
+    expect({ removals: removals.started, waited: (yield* Clock.currentTimeMillis) - started }).toEqual({ removals: 2, waited: 20_000 })
   }), 20_000)
 
 const refusingEveryWrite = (file: FileSystem.File): FileSystem.File => ({

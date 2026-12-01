@@ -56,6 +56,7 @@ const VERSION_CHECK_LIMIT_MS = 10_000
 const STOP_OR_CUTOFF_LOOK_MS = 200
 const KILL_AFTER_UNHEEDED_TERMINATE_MS = 5_000
 const KILL_GROUP_AFTER_LEAD_EXIT_MS = 1_000
+const TEMPORARY_REMOVAL_LIMIT: Duration.Input = "10 seconds"
 const SESSION_EXPORT_SHARE_MS = 8 * MINUTE_MS
 const SESSION_EXPORT_SHARE_AFTER_STOP_MS = 4 * MINUTE_MS
 const EXPORT_SHARE_OF_GRACE = 1 / 2
@@ -414,7 +415,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       const temporary = `${path}.${process.pid}.${temporaries.made}.tmp`
       yield* fs.writeFileString(temporary, `${JSON.stringify(value(), null, 2)}\n`, { mode: 0o600 }).pipe(
         Effect.andThen(fs.rename(temporary, path)),
-        Effect.onError(() => Effect.ignore(fs.remove(temporary, { force: true })))
+        Effect.onError(() => fs.remove(temporary, { force: true }).pipe(Effect.timeoutOption(TEMPORARY_REMOVAL_LIMIT), Effect.ignore))
       )
     },
     Effect.uninterruptible,

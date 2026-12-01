@@ -2,12 +2,14 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
-import { Effect, FileSystem } from "effect"
-import { redactText } from "../src/redaction"
+import { Clock, Effect, FileSystem, PlatformError } from "effect"
+import { isRedactionTemporary, redactText } from "../src/redaction"
 import { collectedOutputs, redactedInPlace } from "./support/artifacts"
 import * as it from "./support/effect"
+import { TestTime } from "./support/time"
 
 const live = it.liveLayer(BunFileSystem.layer)
+const timed = it.layer(BunFileSystem.layer)
 
 const DEVELOPMENT_MNEMONIC = "test test test test test test test test test test test junk"
 const ANVIL_FIRST_KEY = "ac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80"
@@ -66,4 +68,33 @@ live("a redaction pass that meets a file it cannot read fails in the words of th
     expect(String(failure.cause)).toBe(`Error: EACCES: permission denied, open '${join(source, "raw/locked.txt")}'`)
     expect(yield* fs.readFileString(join(source, "raw/a-first.txt"))).toBe("[REDACTED]\n")
     expect((yield* fs.readDirectory(join(source, "raw"))).sort()).toEqual(["a-first.txt", "locked.txt", "report.md", "transcript.jsonl"])
+  }))
+
+timed("the removal of the temporary file of a redacted file that could not be put in place is given up after 10 seconds, and the failure stays", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const fs = yield* FileSystem.FileSystem
+    const { source } = yield* collectedOutputs
+    yield* fs.writeFileString(join(source, "raw/a-first.txt"), "known-secret\n")
+    const renames = { refused: 0 }
+    const refusedRename = Effect.suspend(() => {
+      renames.refused++
+      return Effect.fail(PlatformError.systemError({
+        _tag: "Unknown",
+        module: "FileSystem",
+        method: "rename",
+        cause: Object.assign(new Error("ENOSPC: no space left on device, rename"), { code: "ENOSPC" })
+      }))
+    })
+    const whoseTemporaryFileStays: FileSystem.FileSystem = {
+      ...fs,
+      rename: (from, to) => isRedactionTemporary(from) ? refusedRename : fs.rename(from, to),
+      remove: (path, options) => renames.refused > 0 && isRedactionTemporary(path) ? Effect.never : fs.remove(path, options)
+    }
+    const started = yield* Clock.currentTimeMillis
+    const pass = Effect.flip(Effect.provideService(redactedInPlace(source, ["known-secret"]), FileSystem.FileSystem, whoseTemporaryFileStays))
+    const failure = yield* time.pace(pass, 10_000)
+    expect(failure.message).toBe("ENOSPC: no space left on device, rename")
+    expect((yield* Clock.currentTimeMillis) - started).toBe(10_000)
+    expect(yield* fs.readFileString(join(source, "raw/a-first.txt"))).toBe("known-secret\n")
   }))

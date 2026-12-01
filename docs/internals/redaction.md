@@ -26,14 +26,14 @@ The function finds positive matches only. It is no proof that a text has no secr
 - The pass visits the entries of each directory in name order and never follows a link. It reads regular files only.
 - A `.gz` file is unpacked, redacted and packed again. A file with that name that does not unpack is redacted as it is.
 - A file that is no UTF-8 text is redacted byte for byte: an exact secret is still found, and every other byte stays.
-- A file with a match is replaced whole. The new content goes to `<file>.ultrafuzz-redact-<process ID>.tmp`, which is created exclusively so that a link at this name cannot move the write, gets the owner and the mode of the old file, and is renamed. A process that ends during the write leaves the old file whole. A file without a match is not touched.
+- A file with a match is replaced whole. The new content goes to `<file>.ultrafuzz-redact-<process ID>.tmp`, which is created exclusively so that a link at this name cannot move the write, gets the owner and the mode of the old file, and is renamed. A process that ends during the write leaves the old file whole. A write or a rename that fails removes the temporary file, and that removal is given up after 10 seconds. A file without a match is not touched.
 - A file with the name of such a temporary file is skipped. An interrupted pass can leave one, and it is no output.
 - The pass asks before each file whether it must stop. The files after that point stay as they are, and the record says that the pass stopped.
 - A file that cannot be read fails the pass. The worker records this as a failed collection, not as a failed publication: the host redacts again before it packages.
 
 ## The result package
 
-- The host builds the package from the downloaded outputs and never changes them. It builds in a new directory beside the destination and puts it in place by a rename, so a failed build leaves the earlier package as it was.
+- The host builds the package from the downloaded outputs and never changes them. It builds in a new directory beside the destination and puts it in place by a rename, so a failed build leaves the earlier package as it was. A failed build removes its directory. A removal that fails, or that does not end in 5 minutes, is given up: the build keeps its failure, and the directory `.ultrafuzz-artifacts-<random>` stays beside the destination.
 - Every file name and every text is redacted again, with the secrets that the host environment holds at that time and with the patterns. A worker that was stopped before its own pass leaves outputs that only this second pass redacts.
 - A report, a prompt, a transcript, a session file, a file of the profile snapshot, `run.yml` and `usage.yml` are mandatory. When one of them cannot be packaged, the whole build fails with `Cannot package mandatory artifact <path>: <reason>. Original outputs remain in the run store.`
 - Every other file that cannot be packaged is left out and listed in `omitted` with its reason: a link or a special file, a fuzz corpus, Git metadata, a credential store, a binary file, a gzip file that does not unpack, a file of an interrupted redaction pass.
