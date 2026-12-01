@@ -9,7 +9,6 @@ import {
   type CancelAnswer,
   type Executor,
   ExecutorFailure,
-  INVALID_RUN_ID,
   jobWithDeadlineFromNow,
   LaunchNotStarted,
   LaunchUnconfirmed,
@@ -18,6 +17,7 @@ import {
   type OmittedOutput,
   PackageRoot,
   reportUnusableRecord,
+  RUN_ID_REFUSED,
   RUN_STORE_MOUNT,
   stageRuntime,
   STORED_RECORD_MAX_BYTES,
@@ -523,7 +523,7 @@ export const dockerExecutor = Effect.gen(function*() {
     const { id } = request
     const settings = request.config.docker
     if (!settings) return yield* failed(notConfigured("docker"))
-    if (id && !isRunId(id)) return yield* failed(INVALID_RUN_ID)
+    if (id && !isRunId(id)) return yield* failed(RUN_ID_REFUSED)
     const filter = `label=${RUN_ID_LABEL}${id ? `=${id}` : ""}`
     const listing = yield* stdoutOrFail({ args: ["volume", "ls", "--filter", filter, "--format", LABELLED_VOLUME_FORMAT] })
     const records: Array<RunRecord> = []

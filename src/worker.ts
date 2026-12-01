@@ -565,11 +565,11 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const exportWorkspace = Effect.fn("Worker.exportWorkspace")(function*(currentExportDeadline: () => number) {
     const yieldEveryMs = Duration.toMillis(limits.exportYieldInterval)
     const keptInStore = new Map<string, number>()
-    const failed: { count: number; first: string | undefined } = { count: 0, first: undefined }
+    const copyFailures: { count: number; first: string | undefined } = { count: 0, first: undefined }
     const countFailure = (failure: unknown) =>
       Effect.sync(() => {
-        failed.count++
-        failed.first ??= asTheSystemPrintsIt(failure)
+        copyFailures.count++
+        copyFailures.first ??= asTheSystemPrintsIt(failure)
       })
     const yielded = { at: yield* Clock.currentTimeMillis }
     const unchangedSinceBaseline = (name: string, path: string) => {
@@ -610,9 +610,9 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (Result.isFailure(agentsCopied)) {
       yield* logBestEffort(`Export of the agents directory incomplete; it remains in the run store: ${asTheSystemPrintsIt(agentsCopied.failure)}`)
     }
-    const entries = counted(failed.count, { one: "entry", many: "entries" })
-    if (failed.count > 0) yield* logBestEffort(`Workspace export incomplete; source remains in the run store: ${entries} could not be copied. First error: ${failed.first}`)
-    if (failed.count > 0 && !stopped) {
+    const entries = counted(copyFailures.count, { one: "entry", many: "entries" })
+    if (copyFailures.count > 0) yield* logBestEffort(`Workspace export incomplete; source remains in the run store: ${entries} could not be copied. First error: ${copyFailures.first}`)
+    if (copyFailures.count > 0 && !stopped) {
       record.omitted.push({ path: "raw/workspace", reason: `Export incomplete: ${entries} could not be copied; the workspace stays in the run store` })
     }
     if (Result.isFailure(agentsCopied)) record.omitted.push({ path: "raw/agents", reason: "Export incomplete; the workspace stays in the run store" })

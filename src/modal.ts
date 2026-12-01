@@ -11,7 +11,6 @@ import {
   type Executor,
   ExecutorFailure,
   type ExecutorRefused,
-  INVALID_RUN_ID,
   jobWithDeadlineFromNow,
   LaunchNotStarted,
   LaunchUnconfirmed,
@@ -21,6 +20,7 @@ import {
   type OmittedOutput,
   PackageRoot,
   reportUnusableRecord,
+  RUN_ID_REFUSED,
   RUN_STORE_MOUNT,
   stageRuntime,
   STORED_RECORD_MAX_BYTES,
@@ -293,8 +293,8 @@ type StoreAfterFailedSubmission = "remove-unless-sandbox-may-exist" | "keep"
 
 type StoreRemoval = "nothing-left" | "may-remain"
 
-const storeAfter = (failed: FailedSubmission<unknown>): StoreAfterFailedSubmission => {
-  switch (failed._tag) {
+const storeAfter = (stopped: FailedSubmission<unknown>): StoreAfterFailedSubmission => {
+  switch (stopped._tag) {
     case "StoppedBeforeWorkerRequest":
       return "remove-unless-sandbox-may-exist"
     case "WorkerRequestRefused":
@@ -302,7 +302,7 @@ const storeAfter = (failed: FailedSubmission<unknown>): StoreAfterFailedSubmissi
     case "WorkerRequestUnanswered":
       return "keep"
     default:
-      return failed satisfies never
+      return stopped satisfies never
   }
 }
 
@@ -950,7 +950,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     const place = request.config.modal
     if (!place) return yield* failed(notConfigured("modal"))
     const named = request.id ? request.id : undefined
-    if (named !== undefined && !isRunId(named)) return yield* failed(INVALID_RUN_ID)
+    if (named !== undefined && !isRunId(named)) return yield* failed(RUN_ID_REFUSED)
     const client = yield* clientWithCredentials
     const names = named === undefined ? yield* namesOfListedRunVolumes(client, place) : new Set([named])
     const app = yield* Effect.cached(appOf(client, place))

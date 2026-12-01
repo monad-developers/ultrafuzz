@@ -7,12 +7,12 @@ import {
   configuredExecutor,
   type ExecutorFailure,
   executorRecord,
+  type ExecutorRefused,
   ExecutorRegistry,
-  INVALID_RUN_ID,
   LaunchNotStarted,
   notConfigured,
-  RUN_STORE_MOUNT,
-  type ExecutorRefused
+  RUN_ID_REFUSED,
+  RUN_STORE_MOUNT
 } from "./executor"
 import { failInSystemWords, type FileSystemFailure, ifPresent, isNonemptyFile } from "./files"
 import { WorkspaceHome } from "./home"
@@ -260,7 +260,7 @@ export class Engine extends Context.Service<Engine, {
       }, Effect.scoped)
 
       const recover = Effect.fn("Engine.recover")(function*(request: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined } = {}) {
-        if (request.id && !isRunId(request.id)) return yield* failed(INVALID_RUN_ID)
+        if (request.id && !isRunId(request.id)) return yield* failed(RUN_ID_REFUSED)
         const usable = usableExecutor(request.executor ?? config.defaults.executor)
         if (Result.isFailure(usable)) return yield* failed(usable.failure)
         const executor = yield* executors.get(usable.success.name)
@@ -591,7 +591,7 @@ export class Engine extends Context.Service<Engine, {
 
         if (selection._tag === "Ids") {
           for (const id of selection.ids) {
-            if (!isRunId(id)) return yield* failed(INVALID_RUN_ID)
+            if (!isRunId(id)) return yield* failed(RUN_ID_REFUSED)
             const run = yield* usableRecord(id, "this workspace has no such run")
             watchUnlessWatched({ id, run, startedBeforeTheWatch: run?.state === "running" })
           }

@@ -55,7 +55,7 @@ const refused = (message: string): ExecutorRefused => new ExecutorRefused({ mess
 
 export class StoredRecordUnusable extends Schema.TaggedError<StoredRecordUnusable>()("StoredRecordUnusable", { message: Schema.String }) {}
 
-export const INVALID_RUN_ID = "Invalid run id"
+export const RUN_ID_REFUSED = "Invalid run id"
 
 export const notConfigured = (name: ExecutorName): string => `Executor ${name} is not configured. Add a [${name}] table to ultrafuzz.toml.`
 
