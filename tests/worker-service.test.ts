@@ -1,8 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Database } from "bun:sqlite"
 import { expect } from "bun:test"
+import { closeSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError } from "effect"
+import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate } from "effect"
 import { adapterOf, usageFromEvents } from "../src/harness-adapters"
 import { harnessCommand } from "../src/harnesses"
 import { Stop, type StopSignal } from "../src/runtime"
@@ -314,6 +315,67 @@ live("a log write that the system refuses during a harness call stops the harnes
     expect(yield* fs.readFileString(join(staged.raw, "worker.log"))).toContain(" ENOSPC: no space left on device, write\n")
     expect(JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))).toEqual(record)
     expect((yield* fs.readFileString(staged.syncCalls)).trim().split("\n")).toEqual([`-f ${staged.root}`, staged.root, `-f ${staged.root}`, staged.root])
+  }), 20_000)
+
+const descriptorOf = (file: FileSystem.File): number | undefined =>
+  Predicate.hasProperty(file, "fd") && Predicate.isNumber(file.fd) ? file.fd : undefined
+
+const whereTheCloseOfOneFileIsRefused = (path: string): Layer.Layer<FileSystem.FileSystem> =>
+  Layer.provide(
+    Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (files) => ({
+        ...files,
+        open: (opened: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) =>
+          opened === path
+            ? Effect.tap(files.open(opened, options), (file) => {
+              const descriptor = descriptorOf(file)
+              return descriptor === undefined
+                ? Effect.die(new Error("An open file of this FileSystem layer does not show its descriptor."))
+                : Effect.addFinalizer(() => Effect.sync(() => closeSync(descriptor)))
+            })
+            : files.open(opened, options)
+      }))
+    ),
+    BunFileSystem.layer
+  )
+
+live("a close of worker.log that the system refuses does not stop the worker: the line of a failed sync is written, and the completion record follows", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({ afterVersion: ({ raw }) => `cat >/dev/null\n${SESSION}\necho '# Report' > '${raw}/report.md'\nexit 0` })
+    yield* fs.writeFileString(join(staged.bin, "sync"), "#!/bin/sh\necho refused >&2\nexit 1\n")
+    const log = join(staged.raw, "worker.log")
+    const record = yield* workerOn(staged, { files: whereTheCloseOfOneFileIsRefused(log) })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0 })
+    expect(JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))).toEqual(record)
+    expect((yield* fs.readFileString(log)).trim().split("\n").map((line) => line.slice(line.indexOf(" ") + 1))).toEqual([
+      `Unable to synchronize run output (sync -f ${staged.root}): refused`,
+      `Unable to synchronize run output (sync ${staged.root}): refused`,
+      `Unable to synchronize run output (sync -f ${staged.root}): refused`,
+      `Unable to synchronize run output (sync ${staged.root}): refused`
+    ])
+  }), 20_000)
+
+live("a close of worker.log that the system refuses does not keep the worker from its exit at the end of the grace period", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({ afterVersion: ({ root }) => `cat >/dev/null\n${SESSION}\ntrap 'sleep 1; exit 0' TERM\n: > '${root}/ready'\nsleep 20 & wait` })
+    const received = yield* Deferred.make<StopSignal>()
+    const exits: Array<number> = []
+    const worker = yield* Effect.forkChild(
+      workerOn(staged, {
+        stop: Layer.succeed(Stop, Stop.of({ claim: Effect.succeed(received) })),
+        limits: { grace: 300, exit: (code) => exits.push(code) },
+        files: whereTheCloseOfOneFileIsRefused(join(staged.raw, "worker.log"))
+      })
+    )
+    yield* untilThere(join(staged.root, "ready"))
+    yield* Deferred.succeed(received, "SIGTERM")
+    const record = yield* Fiber.join(worker)
+    expect(exits).toEqual([1])
+    expect(record).toMatchObject({ state: "finished", end: "cancelled" })
+    expect(yield* fs.readFileString(join(staged.raw, "worker.log"))).toContain(" The grace period ended before the worker finished. The worker exits now.\n")
   }), 20_000)
 
 live("a harness that the system cannot start is recorded as unavailable in the words of the system, and the worker completes", () =>

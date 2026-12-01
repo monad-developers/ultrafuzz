@@ -400,7 +400,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       yield* log.writeAll(Buffer.from(`${yield* nowIso} ${redactText(message, [key]).text}\n`))
     },
     Effect.scoped,
-    (appended) => Effect.ignore(appended),
+    (appended) => Effect.ignore(defectAsFailure(appended)),
     (attempted) => Effect.provideService(attempted, FileSystem.FileSystem, fs)
   )
 
