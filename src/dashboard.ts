@@ -42,34 +42,14 @@ const headers = {
 
 const json = (body: unknown, status = 200): Response => Response.json(body, { status, headers })
 
-export class DashboardPortRefused extends Schema.TaggedError<DashboardPortRefused>()("DashboardPortRefused", {}) {
-  override get message() {
-    return "Dashboard port must be between 1 and 65535."
-  }
-}
+class DashboardFailure extends Schema.TaggedError<DashboardFailure>()("DashboardFailure", { message: Schema.String }) {}
 
-export class DashboardNotStarted extends Schema.TaggedError<DashboardNotStarted>()("DashboardNotStarted", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
+const failedWithSentenceOf = (thrown: unknown): DashboardFailure => new DashboardFailure({ message: sentenceOf(thrown) })
 
-class RequestBodyUnreadable extends Schema.TaggedError<RequestBodyUnreadable>()("RequestBodyUnreadable", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
-
-class FileNotChecked extends Schema.TaggedError<FileNotChecked>()("FileNotChecked", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
-
-const isPresent = (file: Bun.BunFile) => Effect.tryPromise({ try: () => file.exists(), catch: (cause) => new FileNotChecked({ cause }) })
+const isPresent = (file: Bun.BunFile) => Effect.tryPromise({ try: () => file.exists(), catch: failedWithSentenceOf })
 
 export const usablePort = Effect.fn("Dashboard.usablePort")(function*(port: number) {
-  if (!Number.isInteger(port) || port < 1 || port > 65535) return yield* new DashboardPortRefused()
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return yield* new DashboardFailure({ message: "Dashboard port must be between 1 and 65535." })
   return port
 })
 
@@ -208,7 +188,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
       return json({ runs: yield* Effect.raceFirst(refresh.startedOrJoined, storedAfterPatience) })
     }
     if (path === "/api/runs" && request.method === "POST") {
-      const body: unknown = yield* Effect.tryPromise({ try: () => request.json(), catch: (cause) => new RequestBodyUnreadable({ cause }) })
+      const body: unknown = yield* Effect.tryPromise({ try: () => request.json(), catch: failedWithSentenceOf })
       return json({ run: yield* launchWithCurrentConfig(body) }, 201)
     }
     const [, id, action] = /^\/api\/runs\/([a-zA-Z0-9_-]+)(\/cancel|\/report)?$/.exec(path) ?? []
@@ -257,7 +237,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
             return answer(respond(request))
           }
         }),
-      catch: (cause) => new DashboardNotStarted({ cause })
+      catch: failedWithSentenceOf
     }),
     (listener) => Effect.timeoutOption(Effect.ignore(Effect.tryPromise(() => listener.stop(true))), SERVER_STOP_LIMIT)
   )

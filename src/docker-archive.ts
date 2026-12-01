@@ -5,17 +5,7 @@ import type { OmittedOutput } from "./executor"
 import { failInSystemWords, sizeOfRegularFile } from "./files"
 import { sentenceOf } from "./thrown"
 
-export class ArchiveRefused extends Schema.TaggedError<ArchiveRefused>()("ArchiveRefused", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
-
-export class UnexpectedArchiveEntry extends Schema.TaggedError<UnexpectedArchiveEntry>()("UnexpectedArchiveEntry", { path: Schema.String }) {
-  override get message() {
-    return `Unexpected entry in the archive from Docker: ${this.path}`
-  }
-}
+class ArchiveRefused extends Schema.TaggedError<ArchiveRefused>()("ArchiveRefused", { message: Schema.String }) {}
 
 export type CopiedPath =
   | { readonly _tag: "RecordFile"; readonly name: string }
@@ -24,8 +14,6 @@ export type CopiedPath =
 const DIRECTORY_MODE = 0o755
 const FILE_MODE = 0o644
 const EXCLUSIVE_CREATE = "wx"
-const failOnAnyEntryThatTarWouldSkip = { strict: true } as const
-const neverTheOwnerOfTheArchive = { preserveOwner: false } as const
 
 const SYMBOLIC_LINK_EXCLUDED = "symbolic link excluded; the original stays in the Docker volume"
 const SPECIAL_FILE_EXCLUDED = "special file excluded; the original stays in the Docker volume"
@@ -100,14 +88,14 @@ export const unpackDockerCopy = Effect.fn("DockerArchive.unpackDockerCopy")(func
         file: archive,
         cwd: destination,
         strip: partsAboveTheDestination,
-        ...neverTheOwnerOfTheArchive,
-        ...failOnAnyEntryThatTarWouldSkip,
+        preserveOwner: false,
+        strict: true,
         filter: writesEntry
       }),
-    catch: (cause) => new ArchiveRefused({ cause })
+    catch: (cause) => new ArchiveRefused({ message: sentenceOf(cause) })
   })
   const [firstForeign] = sorted.foreign
-  if (firstForeign !== undefined) return yield* new UnexpectedArchiveEntry({ path: firstForeign })
+  if (firstForeign !== undefined) return yield* new ArchiveRefused({ message: `Unexpected entry in the archive from Docker: ${firstForeign}` })
 
   const copyAsNewRegularFile = Effect.fn("DockerArchive.copyAsNewRegularFile")(function*(copy: { readonly from: string; readonly to: string }) {
     yield* fs.makeDirectory(dirname(copy.to), { recursive: true })

@@ -179,7 +179,7 @@ live("a publication that fails after an interruption was requested is not writte
         Effect.gen(function*() {
           publication.entered = true
           yield* Deferred.await(refusal)
-          return yield* new PublicationFailed({ cause: new Error("gh repo failed (130): ") })
+          return yield* new PublicationFailed({ message: "gh repo failed (130): " })
         })
     }))
     const finished: Observation = { _tag: "Exited", code: 0 }
@@ -999,7 +999,7 @@ live("a secret of the host is redacted in the sentence of a failed status check,
         return outputsOfAWorker(destination)
       }
     })
-    const publisher = Layer.succeed(Publisher, Publisher.of({ publish: () => Effect.fail(new PublicationFailed({ cause: new Error(`the push was refused for ${HOST_SECRET}`) })) }))
+    const publisher = Layer.succeed(Publisher, Publisher.of({ publish: () => Effect.fail(new PublicationFailed({ message: `the push was refused for ${HOST_SECRET}` })) }))
     const worked = Effect.gen(function*() {
       const engine = yield* Engine
       const registry = yield* RunRegistry

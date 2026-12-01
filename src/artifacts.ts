@@ -1,11 +1,9 @@
-import { dirname, join, resolve, sep } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { gzipSync } from "node:zlib"
-import { Context, type Duration, Effect, Exit, FileSystem, Layer, Option, Schema } from "effect"
+import { type Duration, Effect, Exit, FileSystem, Option, Schema } from "effect"
 import { stringify } from "yaml"
-import type { OmittedOutput } from "./executor"
-import { failInSystemWords } from "./files"
+import { failInSystemWords, isInside } from "./files"
 import { asBuffer, eachOutputInNameOrder, gunzipped, isRedactionTemporary, isText, type OutputEntry, redactText } from "./redaction"
-import { sentenceOf } from "./thrown"
 import type { RunRecord } from "./types"
 
 const MiB = 1024 * 1024
@@ -14,28 +12,10 @@ const FILE_LIMIT_BYTES = 50 * MiB
 const RUN_LIMIT_BYTES = 200 * MiB
 const STAGE_REMOVAL_LIMIT: Duration.Input = "5 minutes"
 
-export class PackagingFailed extends Schema.TaggedError<PackagingFailed>()("PackagingFailed", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
+class PackagingFailed extends Schema.TaggedError<PackagingFailed>()("PackagingFailed", { message: Schema.String }) {}
 
-export class ArtifactRefused extends Schema.TaggedError<ArtifactRefused>()("ArtifactRefused", {
-  path: Schema.String,
-  reason: Schema.String
-}) {
-  override get message() {
-    return `Cannot package mandatory artifact ${this.path}: ${this.reason}. Original outputs remain in the run store.`
-  }
-}
-
-export class PackagePlaceRefused extends Schema.TaggedError<PackagePlaceRefused>()("PackagePlaceRefused", {
-  fault: Schema.Literals(["source-and-destination-overlap", "source-is-a-link"])
-}) {
-  override get message() {
-    return this.fault === "source-is-a-link" ? "Artifact source cannot be a symbolic link" : "Artifact source and destination must be separate directories"
-  }
-}
+const refusedArtifact = (path: string, reason: string): PackagingFailed =>
+  new PackagingFailed({ message: `Cannot package mandatory artifact ${path}: ${reason}. Original outputs remain in the run store.` })
 
 const isWorkspaceMaterial = (path: string): boolean => /(^|\/)(workspace|workspaces)(\/|$)/.test(path)
 
@@ -84,10 +64,10 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   const secrets = [...request.secrets]
   const source = resolve(request.collected)
   const destination = resolve(request.artifacts)
-  if (source === destination || source.startsWith(destination + sep) || destination.startsWith(source + sep)) {
-    return yield* new PackagePlaceRefused({ fault: "source-and-destination-overlap" })
+  if (isInside(source, destination) || isInside(destination, source)) {
+    return yield* new PackagingFailed({ message: "Artifact source and destination must be separate directories" })
   }
-  if ((yield* fs.lstat(source)).type === "SymbolicLink") return yield* new PackagePlaceRefused({ fault: "source-is-a-link" })
+  if ((yield* fs.lstat(source)).type === "SymbolicLink") return yield* new PackagingFailed({ message: "Artifact source cannot be a symbolic link" })
   yield* fs.makeDirectory(dirname(destination), { recursive: true })
   const stage = yield* Effect.acquireRelease(
     fs.makeTempDirectory({ directory: dirname(destination), prefix: ".ultrafuzz-artifacts-" }),
@@ -110,7 +90,7 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   const found = { redactions: 0 }
 
   const leaveOutOrRefuse = (path: string, reason: { readonly whenMandatory: string; readonly whenOptional: string }) =>
-    isMandatory(path) ? Effect.fail(new ArtifactRefused({ path, reason: reason.whenMandatory })) : Effect.sync(() => omit(path, reason.whenOptional))
+    isMandatory(path) ? Effect.fail(refusedArtifact(path, reason.whenMandatory)) : Effect.sync(() => omit(path, reason.whenOptional))
 
   const stageOne = Effect.fn("ArtifactPackager.stageOne")(function*(entry: OutputEntry) {
     if (entry.path === "run.yml" || entry.path === "usage.yml") return
@@ -134,7 +114,7 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
     if (bytes.length > FILE_LIMIT_BYTES) {
       return yield* leaveOutOrRefuse(entry.path, { whenMandatory: "exceeds the 50 MiB file limit after compression", whenOptional: "exceeds 50 MiB after compression" })
     }
-    if (staged.some((earlier) => earlier.output === output)) return yield* new ArtifactRefused({ path: entry.path, reason: `compressed path collides with ${output}` })
+    if (staged.some((earlier) => earlier.output === output)) return yield* refusedArtifact(entry.path, `compressed path collides with ${output}`)
     yield* fs.makeDirectory(dirname(join(stage, output)), { recursive: true })
     yield* fs.writeFile(join(stage, output), bytes, { mode: 0o600 })
     staged.push({ path: entry.path, output, size: bytes.length, priority: priorityOf(entry.path) })
@@ -155,7 +135,7 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   const sizes = { total: staged.reduce((sum, candidate) => sum + candidate.size, 0) }
   for (;;) {
     const { run, usage, size } = metadata()
-    if (size > FILE_LIMIT_BYTES) return yield* new ArtifactRefused({ path: "run.yml / usage.yml", reason: "metadata exceeds the 50 MiB file limit" })
+    if (size > FILE_LIMIT_BYTES) return yield* refusedArtifact("run.yml / usage.yml", "metadata exceeds the 50 MiB file limit")
     if (sizes.total + size <= RUN_LIMIT_BYTES) {
       found.redactions += run.count + usage.count
       yield* fs.writeFileString(join(stage, "run.yml"), run.text, { mode: 0o600 })
@@ -164,7 +144,7 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
     }
     const leastValuable = trimmable.shift()
     if (leastValuable === undefined) {
-      return yield* new ArtifactRefused({ path: "report, transcripts and run metadata", reason: "exceed the 200 MiB run limit together" })
+      return yield* refusedArtifact("report, transcripts and run metadata", "exceed the 200 MiB run limit together")
     }
     yield* fs.remove(join(stage, leastValuable.output))
     sizes.total -= leastValuable.size
@@ -173,26 +153,3 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   yield* Effect.uninterruptible(Effect.andThen(fs.remove(destination, { recursive: true, force: true }), fs.rename(stage, destination)))
   return { omitted, redactions: found.redactions }
 }, failInSystemWords, Effect.scoped)
-
-export class OutputPackage extends Context.Service<OutputPackage, {
-  readonly prepare: (request: {
-    readonly collected: string
-    readonly artifacts: string
-    readonly record: RunRecord
-    readonly secrets: ReadonlyArray<string>
-  }) => Effect.Effect<{ readonly omitted: Array<OmittedOutput> }, PackagingFailed>
-}>()("ultrafuzz/OutputPackage") {
-  static readonly layer: Layer.Layer<OutputPackage, never, FileSystem.FileSystem> = Layer.effect(
-    OutputPackage,
-    Effect.gen(function*() {
-      const fs = yield* FileSystem.FileSystem
-      return OutputPackage.of({
-        prepare: (request) =>
-          packageOutputs(request).pipe(
-            Effect.provideService(FileSystem.FileSystem, fs),
-            Effect.mapError((cause) => new PackagingFailed({ cause }))
-          )
-      })
-    })
-  )
-}

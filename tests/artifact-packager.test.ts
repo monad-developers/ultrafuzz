@@ -165,7 +165,7 @@ timed("the removal of the staging directory of a refused package is given up aft
     const started = yield* Clock.currentTimeMillis
     const refused = Effect.flip(Effect.provideService(packaged({ source, destination }), FileSystem.FileSystem, whoseRemovalOfTheStageNeverEnds))
     const failure = yield* time.pace(refused, 300_000)
-    expect([failure._tag, failure.message]).toEqual(["ArtifactRefused", refusal("raw/profile/tool.bin", "not valid UTF-8 text")])
+    expect([failure._tag, failure.message]).toEqual(["PackagingFailed", refusal("raw/profile/tool.bin", "not valid UTF-8 text")])
     expect((yield* Clock.currentTimeMillis) - started).toBe(300_000)
     expect((yield* fs.readDirectory(join(destination, ".."))).filter((name) => !isStagingDirectory(name))).toEqual(["source"])
   }))
@@ -189,5 +189,5 @@ live("a staging directory that cannot be removed does not replace the refusal of
           : fs.remove(path, options)
     }
     const failure = yield* Effect.flip(Effect.provideService(packaged({ source, destination }), FileSystem.FileSystem, whoseRemovalOfTheStageIsRefused))
-    expect([failure._tag, failure.message]).toEqual(["ArtifactRefused", refusal("raw/profile/tool.bin", "not valid UTF-8 text")])
+    expect([failure._tag, failure.message]).toEqual(["PackagingFailed", refusal("raw/profile/tool.bin", "not valid UTF-8 text")])
   }))

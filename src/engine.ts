@@ -27,7 +27,7 @@ import {
 } from "./reconciler"
 import { FirstRetryDelayMs } from "./retry"
 import type { StopSignal } from "./runtime"
-import { type InputToStage, SourceStaging } from "./source"
+import { type InputToStage, stagingOperations } from "./source"
 import { RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure } from "./thrown"
 import { ExecutorName, EXECUTORS, Harness, isRunId, LaunchRequest, type RunRecord, VERSION, type WorkerJob } from "./types"
@@ -228,7 +228,7 @@ export class Engine extends Context.Service<Engine, {
       const catalog = yield* ProfileCatalog
       const executors = yield* ExecutorRegistry
       const reconciler = yield* RunReconciler
-      const sources = yield* SourceStaging
+      const sources = yield* stagingOperations
       const runsDirectory = join(absoluteHome, "runs")
       const files = Effect.provideService(FileSystem.FileSystem, fs)
 
@@ -297,7 +297,7 @@ export class Engine extends Context.Service<Engine, {
           if (!!input.path === !!input.repository) return yield* failed(`Input ${input.name} needs exactly one path or repository`)
           if (input.path) inputs.push({ name: input.name, path: resolve(input.path) })
           else if (input.repository) {
-            const dependency = yield* sources.dependency({
+            const dependency = yield* sources.prepareDependency({
               repository: input.repository,
               revision: input.revision ?? undefined,
               destination: join(runDirectory, `dependency-${inputs.length}`)
@@ -386,7 +386,7 @@ export class Engine extends Context.Service<Engine, {
           yield* fs.makeDirectory(stagingDirectory, { recursive: true })
           const platform = yield* executors.get(executor.name)
           yield* platform.prepare(draft)
-          const source = yield* sources.snapshot({
+          const source = yield* sources.prepareSource({
             repository: repository.url,
             destination: join(runDirectory, "source"),
             revision: options.revision ?? repository.revision
@@ -395,7 +395,7 @@ export class Engine extends Context.Service<Engine, {
           yield* recordExcludedSourcePaths(draft, source.excluded)
           yield* fs.copyFile(source.archive, join(stagingDirectory, "source.tar.gz"))
           draft.profile.sha256 = yield* catalog.stage(profile, join(stagingDirectory, "profile"))
-          draft.inputs = yield* sources.stageInputs(yield* inputsToStage(options, runDirectory), join(stagingDirectory, "reference"))
+          draft.inputs = yield* sources.stageInputs({ inputs: yield* inputsToStage(options, runDirectory), destination: join(stagingDirectory, "reference") })
           const job: WorkerJob = {
             record: draft,
             deadline_at: DateTime.formatIso(DateTime.add(yield* DateTime.now, { seconds: grantedTimeoutSeconds })),

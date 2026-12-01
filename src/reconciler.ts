@@ -1,8 +1,8 @@
 import { join } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
-import { OutputPackage } from "./artifacts"
+import { packageOutputs } from "./artifacts"
 import { type ExecutorFailure, ExecutorRegistry, type Observation, type OmittedOutput, type ExecutorRefused } from "./executor"
-import { failInSystemWords, type FileSystemFailure, isFile as isFileOnDisk, isNonemptyFile as isNonemptyFileOnDisk } from "./files"
+import { failInSystemWords, type FileSystemFailure, isFile, isNonemptyFile } from "./files"
 import { WorkspaceHome } from "./home"
 import type { LockFailed } from "./lock"
 import { type PublicationFailed, Publisher, type ResultsMerged } from "./publish"
@@ -200,16 +200,11 @@ export class RunReconciler extends Context.Service<RunReconciler, {
       const registry = yield* RunRegistry
       const executors = yield* ExecutorRegistry
       const publisher = yield* Publisher
-      const outputPackage = yield* OutputPackage
       const runsWarnedAsUnknown = new Set<string>()
 
       const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 
       const files = Effect.provideService(FileSystem.FileSystem, fs)
-
-      const isFile = (path: string) => files(isFileOnDisk(path))
-
-      const isNonemptyFile = (path: string) => files(isNonemptyFileOnDisk(path))
 
       const downloadIntoFreshDirectory = Effect.fn("RunReconciler.downloadIntoFreshDirectory")(function*(record: RunRecord, destination: string) {
         yield* fs.remove(destination, { recursive: true, force: true })
@@ -225,16 +220,16 @@ export class RunReconciler extends Context.Service<RunReconciler, {
       ) {
         const omitted = yield* downloadIntoFreshDirectory(draft, place.collected)
         const prompt = join(place.collected, "prompt.txt")
-        if (!(yield* isFile(prompt)) && (yield* isFile(place.stagedPrompt))) yield* fs.copyFile(place.stagedPrompt, prompt)
-        draft.status = (yield* isNonemptyFile(join(place.collected, "raw/report.md"))) ? "succeeded" : "failed"
+        if (!(yield* files(isFile(prompt))) && (yield* files(isFile(place.stagedPrompt)))) yield* fs.copyFile(place.stagedPrompt, prompt)
+        draft.status = (yield* files(isNonemptyFile(join(place.collected, "raw/report.md")))) ? "succeeded" : "failed"
         draft.omitted = [...draft.omitted.filter((item) => !omitted.some((next) => next.path === item.path)), ...omitted]
         if (transcriptWasOmitted(omitted)) {
           return yield* new ReconcilerFailure({ message: "A mandatory artifact could not be collected. Original outputs remain in the run store." })
         }
-        const packaged = yield* outputPackage.prepare({ collected: place.collected, artifacts: place.artifacts, record: draft, secrets: environmentSecrets() })
+        const packaged = yield* files(packageOutputs({ collected: place.collected, artifacts: place.artifacts, record: draft, secrets: environmentSecrets() }))
         draft.omitted = packaged.omitted
         const report = join(place.artifacts, "raw/report.md")
-        draft.collection = { state: "collected", path: place.artifacts, report: (yield* isNonemptyFile(report)) ? report : null }
+        draft.collection = { state: "collected", path: place.artifacts, report: (yield* files(isNonemptyFile(report))) ? report : null }
       }, failInSystemWords)
 
       const mergedPullRequestUrl = (draft: RunRecord, failure: ResultsMerged | PublicationFailed | Thrown): string | null =>
@@ -276,7 +271,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         const directory = join(home, "runs", id)
         const artifacts = join(directory, "artifacts")
         const publish = draft.publication.state !== "disabled"
-        const intactEarlierPackage = draft.collection.state === "collected" && (yield* isFile(join(artifacts, "run.yml")))
+        const intactEarlierPackage = draft.collection.state === "collected" && (yield* files(isFile(join(artifacts, "run.yml"))))
         if (!downloadAgain && intactEarlierPackage && (!publish || draft.publication.state === "published")) return draft
         return yield* Effect.uninterruptible(Effect.gen(function*() {
           const place = { collected: join(directory, "collected"), artifacts, stagedPrompt: join(directory, "staging/prompt.txt") }

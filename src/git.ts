@@ -1,8 +1,8 @@
 import { Context, Effect, Layer } from "effect"
-import { CommandFailed, type CommandNotCompleted, type Completed, completedOnHost, firstTwoWordsFailed, redactedTail, whatTheCommandSaid } from "./host-command"
+import { CommandFailed, commandFailed, type Completed, completedOnHost, redactedTail, whatTheCommandSaid } from "./host-command"
 import { type Command, Subprocess } from "./subprocess"
 
-export type GitUse = "source-snapshot" | "results-publication"
+type GitUse = "source-snapshot" | "results-publication"
 
 export interface GitCall {
   readonly use: GitUse
@@ -40,12 +40,12 @@ const PROFILES: Readonly<Record<GitUse, Profile>> = {
   "results-publication": {
     options: [...NO_HOOKS, ...NO_COMMIT_SIGNING, ...GITHUB_CREDENTIALS_FROM_GH_CLI],
     addedEnvironment: NEVER_ASK_AT_THE_TERMINAL,
-    failed: ({ command, completed }) => firstTwoWordsFailed(command, completed)
+    failed: ({ command, completed }) => commandFailed(command, completed)
   }
 }
 
 export class Git extends Context.Service<Git, {
-  readonly run: (call: GitCall) => Effect.Effect<Completed, CommandFailed | CommandNotCompleted>
+  readonly run: (call: GitCall) => Effect.Effect<Completed, CommandFailed>
 }>()("ultrafuzz/Git") {
   static readonly layer = Layer.effect(
     Git,

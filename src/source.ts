@@ -1,29 +1,14 @@
 import { createHash } from "node:crypto"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
-import { Context, type Duration, Effect, FileSystem, Layer, Option, Result, Schema, Stream } from "effect"
+import { type Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
 import { create as createTar } from "tar"
 import { RUN_STORE_MOUNT } from "./executor"
-import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept } from "./files"
+import { failInSystemWords, type FileSystemFailure, ifPresent, isInside, sha256OfFile, textWithByteOrderMarkKept } from "./files"
 import { Git, type GitCall } from "./git"
-import type { CommandFailed, CommandNotCompleted } from "./host-command"
 import { sentenceOf } from "./thrown"
 import type { InputRecord } from "./types"
 
 export class SourceRefused extends Schema.TaggedError<SourceRefused>()("SourceRefused", { message: Schema.String }) {}
-
-export class ArchiveNotWritten extends Schema.TaggedError<ArchiveNotWritten>()("ArchiveNotWritten", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
-
-export type SourceFailure = SourceRefused | ArchiveNotWritten | CommandFailed | CommandNotCompleted | FileSystemFailure
-
-export class SourceStagingFailed extends Schema.TaggedError<SourceStagingFailed>()("SourceStagingFailed", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
 
 export interface InputToStage {
   readonly name: string
@@ -62,11 +47,6 @@ const PLAIN_FILE_MODE = 0o644
 const ANY_EXECUTE_BIT = 0o111
 
 type Tree = "fresh-clone" | "host-directory"
-
-const isInside = (root: string, path: string): boolean => {
-  const fromRoot = relative(root, path)
-  return fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot)
-}
 
 const refused = (message: string): Result.Result<never, SourceRefused> => Result.fail(new SourceRefused({ message }))
 
@@ -116,6 +96,8 @@ const mayNotBeOnTheWayOfALink = (tree: Tree, name: string): boolean =>
 export const stagingOperations = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const git = yield* Git
+
+  const files = Effect.provideService(FileSystem.FileSystem, fs)
 
   const gitForSource = (call: Omit<GitCall, "use">) => Effect.map(git.run({ ...call, use: "source-snapshot" }), (completed) => completed.stdout)
 
@@ -240,7 +222,7 @@ export const stagingOperations = Effect.gen(function*() {
   const writeArchive = (tree: string, file: string) =>
     Effect.tryPromise({
       try: () => createTar({ cwd: tree, file, gzip: true, portable: true, mtime: UNIX_EPOCH }, ["."]),
-      catch: (cause) => new ArchiveNotWritten({ cause })
+      catch: (cause) => new SourceRefused({ message: sentenceOf(cause) })
     })
 
   const cleanTreeOfCommit = Effect.fn("SourceStaging.cleanTreeOfCommit")(function*(request: {
@@ -295,19 +277,13 @@ export const stagingOperations = Effect.gen(function*() {
     return { commit: staged.commit, checkout }
   }, failInSystemWords, Effect.scoped)
 
-  const sha256OfFile = Effect.fn("SourceStaging.sha256OfFile")(function*(path: string) {
-    const hash = createHash("sha256")
-    yield* Stream.runForEach(fs.stream(path), (chunk) => Effect.sync(() => hash.update(chunk)))
-    return hash.digest("hex")
-  })
-
   const sha256OfTree = Effect.fn("SourceStaging.sha256OfTree")(function*(root: string) {
     const hash = createHash("sha256")
     const add: (path: string, name: string) => Effect.Effect<void, FileSystemFailure> = Effect.fn("SourceStaging.sha256OfTree.add")(
       function*(path, name) {
         const info = yield* fs.lstat(path)
         if (info.type === "SymbolicLink") hash.update(`L\0${name}\0${yield* fs.readLink(path)}\0`)
-        else if (info.type === "File") hash.update(`F\0${name}\0${info.mode & ANY_EXECUTE_BIT ? "x" : "-"}\0${yield* sha256OfFile(path)}\0`)
+        else if (info.type === "File") hash.update(`F\0${name}\0${info.mode & ANY_EXECUTE_BIT ? "x" : "-"}\0${yield* files(sha256OfFile(path))}\0`)
         else {
           hash.update(`D\0${name}\0`)
           for (const child of [...(yield* fs.readDirectory(path))].sort()) yield* add(join(path, child), name ? `${name}/${child}` : child)
@@ -320,7 +296,7 @@ export const stagingOperations = Effect.gen(function*() {
   })
 
   const sha256OfInput = Effect.fn("SourceStaging.sha256OfInput")(function*(path: string) {
-    return (yield* fs.lstat(path)).type === "File" ? yield* sha256OfFile(path) : yield* sha256OfTree(path)
+    return (yield* fs.lstat(path)).type === "File" ? yield* files(sha256OfFile(path)) : yield* sha256OfTree(path)
   })
 
   const refuseInputThatCannotBeStaged = Effect.fn("SourceStaging.refuseInputThatCannotBeStaged")(function*(input: InputToStage, destination: string) {
@@ -367,30 +343,3 @@ export const stagingOperations = Effect.gen(function*() {
 
   return { prepareSource, prepareDependency, stageInputs }
 })
-
-const failedStaging = <A>(staging: Effect.Effect<A, SourceFailure>): Effect.Effect<A, SourceStagingFailed> =>
-  Effect.mapError(staging, (cause) => new SourceStagingFailed({ cause }))
-
-export class SourceStaging extends Context.Service<SourceStaging, {
-  readonly snapshot: (request: {
-    readonly repository: string
-    readonly destination: string
-    readonly revision: string | undefined
-  }) => Effect.Effect<{ readonly archive: string; readonly commit: string; readonly excluded: ReadonlyArray<string> }, SourceStagingFailed>
-  readonly dependency: (request: {
-    readonly repository: string
-    readonly revision: string | undefined
-    readonly destination: string
-  }) => Effect.Effect<{ readonly checkout: string }, SourceStagingFailed>
-  readonly stageInputs: (inputs: ReadonlyArray<InputToStage>, destination: string) => Effect.Effect<Array<InputRecord>, SourceStagingFailed>
-}>()("ultrafuzz/SourceStaging") {
-  static readonly layer: Layer.Layer<SourceStaging, never, Git | FileSystem.FileSystem> = Layer.effect(
-    SourceStaging,
-    Effect.map(stagingOperations, (operations) =>
-      SourceStaging.of({
-        snapshot: (request) => failedStaging(operations.prepareSource(request)),
-        dependency: (request) => failedStaging(operations.prepareDependency(request)),
-        stageInputs: (inputs, destination) => failedStaging(operations.stageInputs({ inputs, destination }))
-      }))
-  )
-}

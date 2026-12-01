@@ -48,22 +48,22 @@ live("an answer of gh that is not JSON fails in the words of the JSON parser, an
     const fake = yield* fakeGh
     const gh = yield* GitHubCli
     yield* fake.behaves("echo not JSON")
-    expect(yield* failureOf(gh.viewRepository("owner/results"))).toEqual(["GitHubAnswerNotJson", 'JSON Parse error: Unexpected identifier "not"'])
+    expect(yield* failureOf(gh.viewRepository("owner/results"))).toEqual(["GitHubAnswerUnusable", 'JSON Parse error: Unexpected identifier "not"'])
     expect(yield* failureOf(gh.pullRequestsNewestFirst({ repository: "owner/results", head: "ultrafuzz/run" }))).toEqual([
-      "GitHubAnswerNotJson",
+      "GitHubAnswerUnusable",
       'JSON Parse error: Unexpected identifier "not"'
     ])
     for (const answer of [null, {}, { isPrivate: "yes", defaultBranchRef: null }, { isPrivate: true }, { isPrivate: true, defaultBranchRef: {} }]) {
       yield* fake.behaves(prints(answer))
       expect(yield* failureOf(gh.viewRepository("owner/results"))).toEqual([
-        "GitHubAnswerIncomplete",
+        "GitHubAnswerUnusable",
         "gh repo view did not return the fields that were asked for (isPrivate,defaultBranchRef)."
       ])
     }
     for (const answer of [null, {}, [null], [{ number: 1 }], [pull(1, { number: "1" })], [pull(1, { url: undefined })]]) {
       yield* fake.behaves(prints(answer))
       expect(yield* failureOf(gh.pullRequestsNewestFirst({ repository: "owner/results", head: "ultrafuzz/run" }))).toEqual([
-        "GitHubAnswerIncomplete",
+        "GitHubAnswerUnusable",
         "gh pr list did not return the fields that were asked for (number,state,url,mergedAt,baseRefName)."
       ])
     }

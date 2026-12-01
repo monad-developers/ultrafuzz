@@ -12,7 +12,7 @@ A workspace is one directory with the configuration file, the profile catalog an
 - `init` makes the workspace directory, `runs` and `prompts` with mode 0700. A directory that exists keeps its mode.
 - `init` installs the bundled profiles into `prompts`. It adds what is missing and changes nothing that exists. So a file that the user edited is kept, and a file that is new in the package is added, also inside a profile that the user edited.
 - Whether an entry exists is decided without following a symbolic link. An entry of any kind at the place of a bundled file or link is kept, and nothing is written through a link, also when the target of the link does not exist.
-- A bundled directory needs a real directory at its place, or nothing. A file or a symbolic link there makes `init` fail with `ProfileInstallBlocked`, and nothing is installed through the link. A directory at the place of a bundled file or link fails in the same way. The rule holds for `prompts` itself. The message is frozen, because the command line prints it and a script can hold it. It is the sentence of the recursive copy (`cp`) of the runtime.
+- A bundled directory needs a real directory at its place, or nothing. A file or a symbolic link there makes `init` fail with a `ConfigError`, and nothing is installed through the link. A directory at the place of a bundled file or link fails in the same way. The rule holds for `prompts` itself. The message is frozen, because the command line prints it and a script can hold it. It is the sentence of the recursive copy (`cp`) of the runtime.
 - A new file and a new directory get the mode that they have in the package. A symbolic link of the package is installed as a link to the full path of its target. Files that tools leave in the package ([Profile catalog](profiles.md)) are not installed.
 - `init` writes the configuration template with mode 0600, and only when no `ultrafuzz.toml` exists. An existing file is never changed.
 - Two inits of one workspace at the same time both succeed.
@@ -55,6 +55,5 @@ A workspace is one directory with the configuration file, the profile catalog an
 
 ## Failures
 
-- `ConfigError`: the file or the catalog is missing or has a fault. The message is the sentence for the user.
-- `ProfileInstallBlocked`: an entry of the wrong kind is at the place of a bundled profile entry.
+- `ConfigError`: the file or the catalog is missing or has a fault, or an entry of the wrong kind is at the place of a bundled profile entry. The message is the sentence for the user.
 - `FileSystemFailure`: every other failure of the file system, in the words and with the code of the system.

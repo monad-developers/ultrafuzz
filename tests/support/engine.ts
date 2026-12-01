@@ -30,7 +30,7 @@ import {
   type Publisher,
   publisherOf,
   registryOf as registryOfPromiseExecutors,
-  sourceStagingAndOutputPackageOfThisMachine
+  gitOfThisMachine
 } from "./platform-fakes"
 import * as TestTime from "./time"
 
@@ -220,7 +220,7 @@ interface Platforms {
 }
 
 const collaboratorsOfTests = (platforms: Platforms) =>
-  Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer, platforms.executors, platforms.publisher, sourceStagingAndOutputPackageOfThisMachine)
+  Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer, platforms.executors, platforms.publisher, gitOfThisMachine)
 
 const placeOfTests = (home: string) => Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home), ProcessConsole)
 

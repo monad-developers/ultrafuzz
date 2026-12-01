@@ -116,7 +116,7 @@ live("a git that is not on PATH fails in the words of the system", () =>
     const git = yield* Git
     yield* withEnvironment({ PATH: fake.directory })
     const failure = yield* Effect.flip(git.run({ use: "source-snapshot", args: ["status"], cwd: fake.directory, allowFailure: true }))
-    expect([failure._tag, failure.message]).toEqual(["CommandNotCompleted", 'Executable not found in $PATH: "git"'])
+    expect([failure._tag, failure.message]).toEqual(["CommandFailed", 'Executable not found in $PATH: "git"'])
   }))
 
 live("git runs in the process group of this process, so a signal of the terminal reaches it and it keeps the terminal", () =>

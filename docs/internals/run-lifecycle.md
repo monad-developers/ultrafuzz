@@ -9,7 +9,7 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 - `Publisher` publishes one local package. It fails with `ResultsMerged` or with `PublicationFailed`.
 - `Engine` reads the configuration once, when its layer is built. A command builds one engine. The dashboard builds a new engine for each launch, so a launch uses the configuration file as it is at that moment.
 - `wait`, `watch` and the properties step of `launch` call `status` through `RunReconciler`. A test replaces that one service to make a status call fail or take long.
-- `SourceStaging` stages the source, the dependencies and the inputs of a launch (`src/source.ts`, [Source and publication](source-and-publication.md)). `OutputPackage` redacts and packages the outputs that a collection downloaded (`src/artifacts.ts`, [Redaction](redaction.md)). `src/application.ts` provides the production layer of each service.
+- `stagingOperations` stages the source, the dependencies and the inputs of a launch (`src/source.ts`, [Source and publication](source-and-publication.md)). `packageOutputs` redacts and packages the outputs that a collection downloaded (`src/artifacts.ts`, [Redaction](redaction.md)). They are plain functions, because each has one implementation and no test replaces it. `src/application.ts` provides the production layer of each service.
 
 ## The executor contract
 

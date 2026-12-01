@@ -3,14 +3,14 @@ import { expect } from "bun:test"
 import { basename, join } from "node:path"
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from "effect"
 import { Git } from "../src/git"
-import { SourceStaging, stagingOperations } from "../src/source"
+import { stagingOperations } from "../src/source"
 import { KillGrace, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
 import { fakeTool, isAlive } from "./support/host-tools"
 
 const hostTools = Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), Subprocess.layer, BunFileSystem.layer)
 
-const live = it.liveLayer(Layer.provideMerge(SourceStaging.layer, hostTools))
+const live = it.liveLayer(hostTools)
 
 const fixtureGit = Effect.fn("fixtureGit")(function*(args: ReadonlyArray<string>, cwd: string) {
   const subprocess = yield* Subprocess
@@ -247,24 +247,21 @@ live("staged inputs replace what an earlier staging left at the destination", ()
     expect(yield* fs.readDirectory(join(root, "staging"))).toEqual(["reference"])
   }))
 
-live("the engine gets each failure of the staging as SourceStagingFailed with the sentence of its cause", () =>
+live("each failure of the staging has the sentence that the engine records, whatever its class", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
-    const sources = yield* SourceStaging
+    const staging = yield* stagingOperations
     const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-source-staging-test-" })
-    const told = <A>(staging: Effect.Effect<A, { readonly _tag: string; readonly message: string }>) =>
-      Effect.match(staging, { onSuccess: () => "no failure", onFailure: (failure) => `${failure._tag}: ${failure.message}` })
-    expect(yield* told(sources.snapshot({ repository: "-option", revision: undefined, destination: join(root, "a") }))).toBe(
-      "SourceStagingFailed: Invalid source repository"
+    const told = <A>(staged: Effect.Effect<A, { readonly message: string }>) => Effect.match(staged, { onSuccess: () => "no failure", onFailure: (failure) => failure.message })
+    expect(yield* told(staging.prepareSource({ repository: "-option", revision: undefined, destination: join(root, "a") }))).toBe("Invalid source repository")
+    expect(yield* told(staging.prepareDependency({ repository: join(root, "no-repository"), revision: "--upload-pack=x", destination: join(root, "b") }))).toBe(
+      "Invalid repository revision"
     )
-    expect(yield* told(sources.dependency({ repository: join(root, "no-repository"), revision: "--upload-pack=x", destination: join(root, "b") }))).toBe(
-      "SourceStagingFailed: Invalid repository revision"
+    expect(yield* told(staging.stageInputs({ inputs: [{ name: "gone", path: join(root, "gone") }], destination: join(root, "reference") }))).toBe(
+      `ENOENT: no such file or directory, lstat '${join(root, "gone")}'`
     )
-    expect(yield* told(sources.stageInputs([{ name: "gone", path: join(root, "gone") }], join(root, "reference")))).toBe(
-      `SourceStagingFailed: ENOENT: no such file or directory, lstat '${join(root, "gone")}'`
-    )
-    expect(yield* told(sources.snapshot({ repository: join(root, "no-repository"), revision: undefined, destination: join(root, "c") }))).toStartWith(
-      "SourceStagingFailed: Git clone failed: fatal: repository"
+    expect(yield* told(staging.prepareSource({ repository: join(root, "no-repository"), revision: undefined, destination: join(root, "c") }))).toStartWith(
+      "Git clone failed: fatal: repository"
     )
   }))
 

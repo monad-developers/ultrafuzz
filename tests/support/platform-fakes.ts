@@ -1,14 +1,13 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Effect, Layer, Logger, Predicate } from "effect"
-import { OutputPackage } from "../../src/artifacts"
 import type { Config } from "../../src/config"
 import { ProcessConsole } from "../../src/console"
 import { type Executor as ExecutorContract, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation as ObservationCase } from "../../src/executor"
 import { Git } from "../../src/git"
 import { GitHubCli } from "../../src/github"
 import { PublicationFailed, Publisher as PublisherService, ResultsMerged } from "../../src/publish"
-import { SourceStaging } from "../../src/source"
 import { Subprocess } from "../../src/subprocess"
+import { sentenceOf } from "../../src/thrown"
 import type { ExecutorName, RunRecord } from "../../src/types"
 
 export interface Observation {
@@ -95,10 +94,7 @@ const hostTools = Layer.provideMerge(Layer.mergeAll(Git.layer, GitHubCli.layer),
 
 export const publisherOfThisMachine: Layer.Layer<PublisherService> = Layer.provide(PublisherService.layer, hostTools)
 
-export const sourceStagingAndOutputPackageOfThisMachine: Layer.Layer<SourceStaging | OutputPackage> = Layer.provide(
-  Layer.mergeAll(SourceStaging.layer, OutputPackage.layer),
-  hostTools
-)
+export const gitOfThisMachine: Layer.Layer<Git> = Layer.provide(Git.layer, Subprocess.layer)
 
 export const publisherOf = (publish: Publisher | undefined): Layer.Layer<PublisherService> =>
   publish === undefined ? publisherOfThisMachine : Layer.succeed(
@@ -107,7 +103,7 @@ export const publisherOf = (publish: Publisher | undefined): Layer.Layer<Publish
       publish: ({ record, packageDirectory }) =>
         Effect.tryPromise({
           try: () => publish(record, packageDirectory),
-          catch: (cause) => cause instanceof ResultsMerged ? cause : new PublicationFailed({ cause })
+          catch: (cause) => cause instanceof ResultsMerged ? cause : new PublicationFailed({ message: sentenceOf(cause) })
         })
     })
   )
@@ -119,7 +115,7 @@ export const platformOf = (fakes: { readonly executors: ExecutorSource; readonly
     BunFileSystem.layer,
     registryOf(fakes.executors),
     publisherOf(fakes.publisher),
-    sourceStagingAndOutputPackageOfThisMachine,
+    gitOfThisMachine,
     ProcessConsole,
     Layer.succeed(Logger.LogToStderr, true)
   )

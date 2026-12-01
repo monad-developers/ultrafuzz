@@ -1,24 +1,11 @@
 import { Context, Effect, Layer, Schema } from "effect"
-import { type CommandFailed, type CommandNotCompleted, completedOnHost, firstTwoWordsFailed, whatTheCommandSaid } from "./host-command"
+import { type CommandFailed, completedOnHost, commandFailed, whatTheCommandSaid } from "./host-command"
 import { type Command, Subprocess } from "./subprocess"
 import { sentenceOf } from "./thrown"
 
-export class GitHubAnswerNotJson extends Schema.TaggedError<GitHubAnswerNotJson>()("GitHubAnswerNotJson", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
+export class GitHubAnswerUnusable extends Schema.TaggedError<GitHubAnswerUnusable>()("GitHubAnswerUnusable", { message: Schema.String }) {}
 
-export class GitHubAnswerIncomplete extends Schema.TaggedError<GitHubAnswerIncomplete>()("GitHubAnswerIncomplete", {
-  command: Schema.String,
-  fields: Schema.String
-}) {
-  override get message() {
-    return `${this.command} did not return the fields that were asked for (${this.fields}).`
-  }
-}
-
-export type GitHubCliFailure = CommandFailed | CommandNotCompleted | GitHubAnswerNotJson | GitHubAnswerIncomplete
+export type GitHubCliFailure = CommandFailed | GitHubAnswerUnusable
 
 const REPOSITORY_FIELDS = "isPrivate,defaultBranchRef"
 
@@ -41,7 +28,7 @@ const PullRequestUrl = Schema.String.check(Schema.isPattern(/^https:\/\/[^\s]+\/
 
 const isPullRequestUrl = Schema.is(PullRequestUrl)
 
-export interface Repository {
+interface Repository {
   readonly isPrivate: boolean
   readonly defaultBranch: string | undefined
 }
@@ -101,7 +88,7 @@ export class GitHubCli extends Context.Service<GitHubCli, {
 
       const succeeded = Effect.fn("GitHubCli.succeeded")(function*(command: Command) {
         const result = yield* completed(command)
-        if (result.code !== 0) return yield* firstTwoWordsFailed(command, result)
+        if (result.code !== 0) return yield* commandFailed(command, result)
         return result
       })
 
@@ -109,10 +96,13 @@ export class GitHubCli extends Context.Service<GitHubCli, {
         question: { readonly command: Command; readonly fields: string; readonly answer: S }
       ) {
         const { stdout } = yield* succeeded([...question.command, "--json", question.fields])
-        const parsed = yield* Effect.try({ try: (): unknown => JSON.parse(stdout), catch: (cause) => new GitHubAnswerNotJson({ cause }) })
+        const parsed = yield* Effect.try({ try: (): unknown => JSON.parse(stdout), catch: (cause) => new GitHubAnswerUnusable({ message: sentenceOf(cause) }) })
         return yield* Effect.mapError(
           Schema.decodeUnknownEffect(question.answer)(parsed),
-          () => new GitHubAnswerIncomplete({ command: `${question.command[0]} ${question.command[1]} ${question.command[2]}`, fields: question.fields })
+          () =>
+            new GitHubAnswerUnusable({
+              message: `${question.command[0]} ${question.command[1]} ${question.command[2]} did not return the fields that were asked for (${question.fields}).`
+            })
         )
       })
 

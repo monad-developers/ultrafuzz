@@ -7,26 +7,16 @@ import { PUBLICATION_FAILURE_TAIL, redactedTail, whatTheCommandSaid } from "./ho
 import { sentenceOf } from "./thrown"
 import type { RunRecord } from "./types"
 
-export class PublicationRefused extends Schema.TaggedError<PublicationRefused>()("PublicationRefused", { message: Schema.String }) {}
-
-export class OwnershipManifestNotJson extends Schema.TaggedError<OwnershipManifestNotJson>()("OwnershipManifestNotJson", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
-
 export class ResultsMerged extends Schema.TaggedError<ResultsMerged>()("ResultsMerged", {
   message: Schema.String,
   pr_url: Schema.optional(Schema.String)
 }) {}
 
-export class PublicationFailed extends Schema.TaggedError<PublicationFailed>()("PublicationFailed", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
+export class PublicationFailed extends Schema.TaggedError<PublicationFailed>()("PublicationFailed", { message: Schema.String }) {}
 
-type StepFailure = PublicationRefused | OwnershipManifestNotJson | GitHubCliFailure | FileSystemFailure
+const failed = (message: string): PublicationFailed => new PublicationFailed({ message })
+
+type StepFailure = PublicationFailed | GitHubCliFailure | FileSystemFailure
 
 export const mergedResultsDiffer = (run: { readonly id: string; readonly pr_url?: string | undefined }): ResultsMerged =>
   new ResultsMerged({
@@ -55,7 +45,7 @@ const isOwnership = Schema.is(Ownership)
 
 const failureText = (text: string): string => redactedTail(text, PUBLICATION_FAILURE_TAIL)
 
-const refused = (message: string): Result.Result<never, PublicationRefused> => Result.fail(new PublicationRefused({ message }))
+const refused = (message: string): Result.Result<never, PublicationFailed> => Result.fail(failed(message))
 
 const isSimpleName = (name: string): boolean => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && name !== ".."
 
@@ -65,7 +55,7 @@ interface Destination {
   readonly runDirectory: string
 }
 
-const destinationOf = (record: RunRecord): Result.Result<Destination, PublicationRefused> => {
+const destinationOf = (record: RunRecord): Result.Result<Destination, PublicationFailed> => {
   const repository = record.publication.repository
   if (!repository) return refused("No results repository is recorded for this run. Set results_repository in ultrafuzz.toml and launch with --publish.")
   if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repository)) return refused("Results repository must be owner/name")
@@ -101,10 +91,10 @@ type BranchUpdate =
 const BRANCH_HOLDS_THE_PACKAGE: BranchUpdate = { _tag: "BranchHoldsThePackage" }
 
 const inPublicationWords = (failure: StepFailure | ResultsMerged): ResultsMerged | PublicationFailed =>
-  failure._tag === "ResultsMerged" ? failure : new PublicationFailed({ cause: failure })
+  failure._tag === "ResultsMerged" ? failure : failed(failure.message)
 
 const withRedactedTailOfTheSentence = (failure: StepFailure | ResultsMerged): StepFailure | ResultsMerged =>
-  failure._tag === "ResultsMerged" ? failure : new PublicationRefused({ message: failureText(failure.message) })
+  failure._tag === "ResultsMerged" ? failure : failed(failureText(failure.message))
 
 export class Publisher extends Context.Service<Publisher, {
   readonly publish: (request: {
@@ -126,17 +116,17 @@ export class Publisher extends Context.Service<Publisher, {
         (path) => fs.remove(path, { recursive: true, force: true }).pipe(Effect.timeoutOption(TREE_REMOVAL_LIMIT), Effect.ignore)
       )
 
-      const packageFilesBelow: (root: string, prefix: string) => Effect.Effect<Array<string>, PublicationRefused | FileSystemFailure> = Effect.fn(
+      const packageFilesBelow: (root: string, prefix: string) => Effect.Effect<Array<string>, PublicationFailed | FileSystemFailure> = Effect.fn(
         "Publisher.packageFilesBelow"
       )(
         function*(root, prefix) {
           const found: Array<string> = []
           for (const entry of yield* fs.readDirectoryEntries(join(root, prefix))) {
             const path = prefix ? `${prefix}/${entry.name}` : entry.name
-            if (!isPathInsideItsRoot(path)) return yield* new PublicationRefused({ message: `Unsafe artifact path: ${path}` })
+            if (!isPathInsideItsRoot(path)) return yield* failed(`Unsafe artifact path: ${path}`)
             if (entry.type === "Directory") found.push(...(yield* packageFilesBelow(root, path)))
             else if (entry.type === "File") found.push(path)
-            else return yield* new PublicationRefused({ message: `Cannot publish non-regular artifact: ${path}` })
+            else return yield* failed(`Cannot publish non-regular artifact: ${path}`)
           }
           return found.sort()
         },
@@ -144,13 +134,13 @@ export class Publisher extends Context.Service<Publisher, {
       )
 
       const targetWithNoLinkOnPath = Effect.fn("Publisher.targetWithNoLinkOnPath")(function*(checkout: string, path: string) {
-        if (!isPathInsideItsRoot(path)) return yield* new PublicationRefused({ message: `Unsafe publication path: ${path}` })
+        if (!isPathInsideItsRoot(path)) return yield* failed(`Unsafe publication path: ${path}`)
         const parts = path.split("/")
         for (let length = 1; length <= parts.length; length++) {
           const info = yield* ifPresent(fs.lstat(join(checkout, ...parts.slice(0, length))))
           if (Option.isNone(info)) continue
           if (info.value.type === "SymbolicLink" || (length < parts.length && info.value.type !== "Directory")) {
-            return yield* new PublicationRefused({ message: `Unsafe repository path: ${path}` })
+            return yield* failed(`Unsafe repository path: ${path}`)
           }
         }
         return join(checkout, path)
@@ -164,12 +154,9 @@ export class Publisher extends Context.Service<Publisher, {
         const path = yield* targetWithNoLinkOnPath(place.checkout, `${place.runDirectory}/${OWNERSHIP_MANIFEST}`)
         const bytes = yield* ifPresent(fs.readFile(path))
         if (Option.isNone(bytes)) return new Set<string>()
-        const manifest = yield* Effect.try({
-          try: (): unknown => JSON.parse(textWithByteOrderMarkKept(bytes.value)),
-          catch: (cause) => new OwnershipManifestNotJson({ cause })
-        })
+        const manifest = yield* Effect.try({ try: (): unknown => JSON.parse(textWithByteOrderMarkKept(bytes.value)), catch: (cause) => failed(sentenceOf(cause)) })
         if (!isOwnership(manifest) || manifest.run_id !== place.id) {
-          return yield* new PublicationRefused({ message: "Existing publication ownership manifest is invalid" })
+          return yield* failed("Existing publication ownership manifest is invalid")
         }
         return new Set(manifest.files)
       }, failInSystemWords)
@@ -183,12 +170,12 @@ export class Publisher extends Context.Service<Publisher, {
         for (const file of plan.incoming) {
           const destination = yield* targetWithNoLinkOnPath(plan.checkout, `${plan.runDirectory}/${file}`)
           if (Option.isSome(yield* ifPresent(fs.lstat(destination))) && !plan.owned.has(file)) {
-            return yield* new PublicationRefused({ message: `Publication would overwrite an external file: ${plan.runDirectory}/${file}` })
+            return yield* failed(`Publication would overwrite an external file: ${plan.runDirectory}/${file}`)
           }
         }
       }, failInSystemWords)
 
-      const removeOwnedFilesThatLeftThePackage = Effect.fn("Publisher.removeOwnedFilesThatLeftThePackage")(function*(plan: {
+      const removeStaleOwnedFiles = Effect.fn("Publisher.removeStaleOwnedFiles")(function*(plan: {
         readonly checkout: string
         readonly runDirectory: string
         readonly incoming: ReadonlyArray<string>
@@ -201,7 +188,7 @@ export class Publisher extends Context.Service<Publisher, {
           const info = yield* ifPresent(fs.lstat(path))
           if (Option.isNone(info)) continue
           if (info.value.type !== "File") {
-            return yield* new PublicationRefused({ message: `Owned artifact is no longer a regular file: ${plan.runDirectory}/${file}` })
+            return yield* failed(`Owned artifact is no longer a regular file: ${plan.runDirectory}/${file}`)
           }
           yield* fs.remove(path)
         }
@@ -217,7 +204,7 @@ export class Publisher extends Context.Service<Publisher, {
           const destination = yield* targetWithNoLinkOnPath(plan.checkout, `${plan.runDirectory}/${file}`)
           const info = yield* ifPresent(fs.lstat(destination))
           if (Option.isSome(info) && info.value.type !== "File") {
-            return yield* new PublicationRefused({ message: `Artifact destination is not a file: ${plan.runDirectory}/${file}` })
+            return yield* failed(`Artifact destination is not a file: ${plan.runDirectory}/${file}`)
           }
           yield* fs.makeDirectory(dirname(destination), { recursive: true })
           yield* fs.writeFile(destination, yield* fs.readFile(join(plan.packageDirectory, file)), { mode: PACKAGE_FILE_MODE })
@@ -246,12 +233,12 @@ export class Publisher extends Context.Service<Publisher, {
         const owned = yield* filesOwnedByRun(place)
         const incoming = (yield* packageFilesBelow(place.packageDirectory, "")).filter((file) => file !== OWNERSHIP_MANIFEST)
         yield* refuseUnownedCollisions({ checkout, runDirectory, incoming, owned })
-        yield* removeOwnedFilesThatLeftThePackage({ checkout, runDirectory, incoming, owned })
+        yield* removeStaleOwnedFiles({ checkout, runDirectory, incoming, owned })
         yield* writePackageFiles({ checkout, runDirectory, incoming, packageDirectory: place.packageDirectory })
         yield* writeOwnershipManifest({ checkout, runDirectory, id: place.id, incoming })
         yield* gitForPublication({ args: ["add", "--force", "--", runDirectory], cwd: checkout })
         const staged = yield* gitForPublication({ args: ["diff", "--cached", "--quiet"], cwd: checkout, allowFailure: true })
-        if (staged.code > 1) return yield* new PublicationRefused({ message: `Cannot compare staged artifacts: ${failureText(staged.stderr)}` })
+        if (staged.code > 1) return yield* failed(`Cannot compare staged artifacts: ${failureText(staged.stderr)}`)
         return { differsFromFetchedFiles: staged.code === 1 }
       })
 
@@ -302,7 +289,7 @@ export class Publisher extends Context.Service<Publisher, {
         const { repository, branch, runDirectory } = work.destination
         const existing = (yield* gh.pullRequestsNewestFirst({ repository, head: branch }))[0]
         if (existing?.status === "merged") {
-          return yield* new PublicationRefused({ message: "Results PR was merged during publication; recollect to verify the merged artifacts" })
+          return yield* failed("Results PR was merged during publication; recollect to verify the merged artifacts")
         }
         if (existing?.status === "closed") yield* gh.reopenPullRequest({ repository, number: existing.number })
         if (existing !== undefined) return { pr_url: existing.url }
@@ -321,9 +308,9 @@ export class Publisher extends Context.Service<Publisher, {
           case "Created":
             return { pr_url: creation.url }
           case "Refused":
-            return yield* new PublicationRefused({ message: `Result PR creation failed: ${failureText(creation.output)}` })
+            return yield* failed(`Result PR creation failed: ${failureText(creation.output)}`)
           case "AnsweredWithoutUrl":
-            return yield* new PublicationRefused({ message: "GitHub did not return a result PR URL; retry collection to look it up" })
+            return yield* failed("GitHub did not return a result PR URL; retry collection to look it up")
           default:
             return creation satisfies never
         }
@@ -343,7 +330,7 @@ export class Publisher extends Context.Service<Publisher, {
           if (update._tag === "MergedWithTheSameFiles") return { pr_url: update.pr_url }
           if (update._tag === "BranchHoldsThePackage") break
           if (update.aCompetingPushWon && attempt < PUSH_ATTEMPTS) continue
-          return yield* new PublicationRefused({ message: `Result publication push failed: ${failureText(update.output)}` })
+          return yield* failed(`Result publication push failed: ${failureText(update.output)}`)
         }
         return yield* findOrCreatePullRequest(work)
       })
@@ -352,12 +339,12 @@ export class Publisher extends Context.Service<Publisher, {
         const { record } = request
         const destination = yield* Effect.fromResult(destinationOf(record))
         const repository = yield* gh.viewRepository(destination.repository)
-        if (!repository.isPrivate) return yield* new PublicationRefused({ message: "Results repository must be private" })
+        if (!repository.isPrivate) return yield* failed("Results repository must be private")
         const { defaultBranch } = repository
-        if (defaultBranch === undefined) return yield* new PublicationRefused({ message: "Results repository must have an initialized default branch" })
+        if (defaultBranch === undefined) return yield* failed("Results repository must have an initialized default branch")
         const packageDirectory = resolve(request.packageDirectory)
         if ((yield* failInSystemWords(fs.lstat(packageDirectory))).type === "SymbolicLink") {
-          return yield* new PublicationRefused({ message: "Artifact directory cannot be a symbolic link" })
+          return yield* failed("Artifact directory cannot be a symbolic link")
         }
         const temporary = yield* failInSystemWords(temporaryDirectory)
         return yield* Effect.mapError(pushAndRequest({ record, destination, defaultBranch, packageDirectory, temporary }), withRedactedTailOfTheSentence)

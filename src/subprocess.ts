@@ -56,6 +56,11 @@ export type Ending =
 
 export type Cutoff = "none" | "timed-out" | "output-limit-reached"
 
+export const environmentOfThisProcessWith = (added: Readonly<Record<string, string>> | undefined): Record<string, string | undefined> => ({
+  ...process.env,
+  ...added
+})
+
 export const exitCode = (ending: Ending): number | null => ending._tag === "Exited" ? ending.code : null
 
 export type SpawnOutput =

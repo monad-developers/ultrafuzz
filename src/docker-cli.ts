@@ -1,5 +1,5 @@
 import { absurd, Context, Effect, Layer, Schema } from "effect"
-import { exitCode, type RunOutput, Subprocess, type SubprocessError } from "./subprocess"
+import { environmentOfThisProcessWith, exitCode, type RunOutput, Subprocess, type SubprocessError } from "./subprocess"
 
 export type DockerArguments = readonly [verb: string, ...rest: ReadonlyArray<string>]
 
@@ -40,13 +40,8 @@ export type DockerCliFailure = DockerCommandNotFound | DockerClientFailed
 const DOCKER = "docker"
 const STDOUT_CHARACTERS_KEPT = 4 * 1024 * 1024
 const STDERR_CHARACTERS_KEPT = 64 * 1024
-const EXIT_CODE_OF_A_CLIENT_THAT_A_SIGNAL_ENDED = 1
+const SIGNALED_EXIT_CODE = 1
 const KEPT_IN_MEMORY: DockerStdout = { _tag: "KeptInMemory" }
-
-const environmentOfThisProcessWith = (extra: DockerCommand["clientEnvironment"]): Readonly<Record<string, string | undefined>> => ({
-  ...process.env,
-  ...extra
-})
 
 const outputOf = (stdout: DockerStdout): RunOutput => {
   switch (stdout._tag) {
@@ -97,7 +92,7 @@ export class DockerCli extends Context.Service<DockerCli, {
           ? { _tag: "OutputLimitReached", stderr: result.stderr }
           : {
             _tag: "Exited",
-            code: exitCode(result.ending) ?? EXIT_CODE_OF_A_CLIENT_THAT_A_SIGNAL_ENDED,
+            code: exitCode(result.ending) ?? SIGNALED_EXIT_CODE,
             stdout: result.stdout,
             stderr: result.stderr
           }

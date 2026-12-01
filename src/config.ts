@@ -9,18 +9,6 @@ import { EXECUTORS, type ExecutorName, HARNESSES, VERSION } from "./types"
 
 export class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", { message: Schema.String }) {}
 
-export class ProfileInstallBlocked extends Schema.TaggedError<ProfileInstallBlocked>()("ProfileInstallBlocked", {
-  bundled: Schema.String,
-  installed: Schema.String,
-  bundledIs: Schema.Literals(["directory", "no-directory"])
-}) {
-  override get message() {
-    return this.bundledIs === "directory"
-      ? `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${this.installed} with directory ${this.bundled}) ${this.installed}`
-      : `Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ${this.installed} with non-directory ${this.bundled}) ${this.installed}`
-  }
-}
-
 export const BundledProfiles = Context.Reference<string>("ultrafuzz/BundledProfiles", {
   defaultValue: () => resolve(import.meta.dir, "../profiles")
 })
@@ -206,7 +194,7 @@ const CHECKED_BEFORE_REPOSITORIES = [
   "repositories"
 ]
 
-const CHECKED_FOR_EACH_REPOSITORY_IN_FILE_ORDER = [
+const CHECKED_PER_REPOSITORY = [
   "repositories.?",
   "repositories.*",
   "repositories.*.?",
@@ -222,7 +210,7 @@ const CHECKED_AFTER_PROFILE_CATALOG = ["defaults.model", "defaults.effort", "def
 
 const FROZEN_CHECK_ORDER = [
   CHECKED_BEFORE_REPOSITORIES,
-  CHECKED_FOR_EACH_REPOSITORY_IN_FILE_ORDER,
+  CHECKED_PER_REPOSITORY,
   CHECKED_AFTER_REPOSITORIES,
   CHECKED_AFTER_PROFILE_CATALOG
 ]
@@ -245,7 +233,7 @@ const positionOf = (place: string, among: { readonly repository: number; readonl
   const phase = FROZEN_CHECK_ORDER.findIndex((places) => places.includes(place))
   const places = FROZEN_CHECK_ORDER[phase]
   if (places === undefined) return [FROZEN_CHECK_ORDER.length, 0, 0, among.emitted]
-  return [phase, places === CHECKED_FOR_EACH_REPOSITORY_IN_FILE_ORDER ? among.repository : 0, places.indexOf(place), among.emitted]
+  return [phase, places === CHECKED_PER_REPOSITORY ? among.repository : 0, places.indexOf(place), among.emitted]
 }
 
 const isCheckedAfterProfileCatalog = (fault: Fault): boolean => fault.checked[0] >= FROZEN_CHECK_ORDER.indexOf(CHECKED_AFTER_PROFILE_CATALOG)
@@ -315,7 +303,7 @@ const checkedBeforeProfileCatalog = Effect.fn("Workspace.checkedBeforeProfileCat
 })
 
 export class Workspace extends Context.Service<Workspace, {
-  readonly init: Effect.Effect<void, ProfileInstallBlocked | FileSystemFailure>
+  readonly init: Effect.Effect<void, ConfigError | FileSystemFailure>
   readonly loadConfig: Effect.Effect<Config, ConfigError | FileSystemFailure>
 }>()("ultrafuzz/Workspace") {
   static readonly layer = Layer.effect(
@@ -330,18 +318,23 @@ export class Workspace extends Context.Service<Workspace, {
         const installed = yield* ifPresent(fs.lstat(placed.to))
         if (Option.isSome(installed)) {
           if (installed.value.type !== "Directory") return
-          return yield* new ProfileInstallBlocked({ bundled: placed.from, installed: placed.to, bundledIs: "no-directory" })
+          return yield* new ConfigError({
+            message:
+              `Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ${placed.to} with non-directory ${placed.from}) ${placed.to}`
+          })
         }
         if (entry.type === "File") yield* fs.copyFile(placed.from, placed.to)
         else if (entry.type === "SymbolicLink") yield* fs.symlink(resolve(dirname(placed.from), yield* fs.readLink(placed.from)), placed.to)
       })
 
-      const installDirectory: (from: string, to: string) => Effect.Effect<void, PlatformError.PlatformError | ProfileInstallBlocked> = Effect.fn(
+      const installDirectory: (from: string, to: string) => Effect.Effect<void, PlatformError.PlatformError | ConfigError> = Effect.fn(
         "Workspace.installDirectory"
       )(function*(from: string, to: string) {
         const installed = yield* ifPresent(fs.lstat(to))
         if (Option.isSome(installed) && installed.value.type !== "Directory") {
-          return yield* new ProfileInstallBlocked({ bundled: from, installed: to, bundledIs: "directory" })
+          return yield* new ConfigError({
+            message: `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${to} with directory ${from}) ${to}`
+          })
         }
         if (Option.isNone(installed)) yield* fs.makeDirectory(to, { recursive: true })
         for (const entry of yield* fs.readDirectoryEntries(from)) {
