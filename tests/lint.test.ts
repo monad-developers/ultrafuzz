@@ -318,39 +318,76 @@ live("a run that could not check what it was asked to check fails", () =>
     expect(unlisted.stderr).toContain("lint: package.json has no lintPaths list\n")
   }))
 
-live("a test file on the exemption list of package.json is not checked, and an entry that is wrong fails the run", () =>
+const EXEMPTION_LIST = "lintTestFilesExemptFromTheTypeAssertionNonNullAndAnyRules"
+
+const manifestWithExemptions = (exempt: ReadonlyArray<string>) => [JSON.stringify({ name: "fixture", lintPaths: ["src", "tests"], [EXEMPTION_LIST]: exempt })]
+
+live("a test file on the exemption list of package.json is checked for comments like every file, and only its type assertions, non-null assertions and any are not reported", () =>
   Effect.gen(function*() {
-    const list = "lintExemptTestFilesFromBeforeTheEffectMigration"
-    const manifest = (exempt: ReadonlyArray<string>) => [JSON.stringify({ name: "fixture", lintPaths: ["src", "tests"], [list]: exempt })]
+    const loose = [
+      "declare const list: Array<any>",
+      "export const first = list[0]!.length as unknown"
+    ]
+    const files = {
+      "src/clean.ts": ["export const answer = 42"],
+      "tests/old.test.ts": ["// a comment in an exempt file", ...loose, "/** a doc block in an exempt file */", "export const answer = 42 /* inline */"],
+      "tests/new.test.ts": ["// a comment in a file that is not exempt", ...loose]
+    }
+    const exempted = yield* lint({ ...files, "package.json": manifestWithExemptions(["tests/old.test.ts"]) }, [])
+    expect(exempted.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(exempted.stderr.split("\n")).toEqual([
+      "tests/new.test.ts:1:1 no-comment // a comment in a file that is not exempt",
+      "tests/new.test.ts:2:27 no-any any",
+      "tests/new.test.ts:3:22 no-type-assertion list[0]!.length as unknown",
+      "tests/new.test.ts:3:22 no-non-null list[0]!",
+      "tests/old.test.ts:1:1 no-comment // a comment in an exempt file",
+      "tests/old.test.ts:4:1 no-comment /** a doc block in an exempt file */",
+      "tests/old.test.ts:5:26 no-comment /* inline */",
+      "lint: 3 files, 7 violations no-comment=4 no-any=1 no-type-assertion=1 no-non-null=1",
+      `lint: 1 files are on the ${EXEMPTION_LIST} list and were checked for the other rules only`,
+      ""
+    ])
+    const withoutComments = yield* lint({ ...files, "tests/old.test.ts": loose, "tests/new.test.ts": ["export const fresh = 4"], "package.json": manifestWithExemptions(["tests/old.test.ts"]) }, [])
+    expect(withoutComments.ending).toEqual({ _tag: "Exited", code: 0 })
+    expect(withoutComments.stderr.split("\n")).toEqual([
+      "lint: 3 files, 0 violations",
+      `lint: 1 files are on the ${EXEMPTION_LIST} list and were checked for the other rules only`,
+      ""
+    ])
+  }))
+
+live("a named test file is checked for every rule also when it is on the exemption list, and an entry that is wrong fails the run", () =>
+  Effect.gen(function*() {
     const files = {
       "src/clean.ts": ["export const answer = 42"],
       "tests/old.test.ts": ["export const old = 3 as unknown"],
-      "tests/new.test.ts": ["export const fresh = 4"],
+      "tests/new.test.ts": ["export const fresh = 4 // only a comment is left"],
       "tests/support/helper.ts": ["export const helper = 5 as unknown"]
     }
-    const exempted = yield* lint({ ...files, "package.json": manifest(["tests/old.test.ts"]) }, [])
+    const exempted = yield* lint({ ...files, "tests/new.test.ts": ["export const fresh = 4"], "package.json": manifestWithExemptions(["tests/old.test.ts"]) }, [])
     expect(exempted.ending).toEqual({ _tag: "Exited", code: 1 })
     expect(exempted.stderr.split("\n")).toEqual([
       "tests/support/helper.ts:1:23 no-type-assertion 5 as unknown",
-      "lint: 3 files, 1 violations no-type-assertion=1",
-      `lint: 1 files are on the ${list} list and were not checked`,
+      "lint: 4 files, 1 violations no-type-assertion=1",
+      `lint: 1 files are on the ${EXEMPTION_LIST} list and were checked for the other rules only`,
       ""
     ])
-    const named = yield* lint({ ...files, "package.json": manifest(["tests/old.test.ts"]) }, ["tests/old.test.ts"])
+    const named = yield* lint({ ...files, "package.json": manifestWithExemptions(["tests/old.test.ts"]) }, ["tests/old.test.ts"])
     expect(named.summary).toBe("lint: 1 files, 1 violations no-type-assertion=1")
     const wrong = yield* lint({
       ...files,
       "tests/support/helper.ts": ["export const helper = 5"],
-      "package.json": manifest(["tests/old.test.ts", "tests/new.test.ts", "tests/gone.test.ts", "tests/support/helper.ts", "src/clean.ts"])
+      "package.json": manifestWithExemptions(["tests/old.test.ts", "tests/new.test.ts", "tests/gone.test.ts", "tests/support/helper.ts", "src/clean.ts"])
     }, [])
     expect(wrong.ending).toEqual({ _tag: "Exited", code: 1 })
     expect(wrong.stderr.split("\n")).toEqual([
-      "lint: 2 files, 0 violations",
-      `lint: 2 files are on the ${list} list and were not checked`,
-      `lint: tests/new.test.ts is on the ${list} list but has no violation`,
-      `lint: tests/gone.test.ts is on the ${list} list but does not exist`,
-      `lint: tests/support/helper.ts is on the ${list} list but is not a test file directly in tests`,
-      `lint: src/clean.ts is on the ${list} list but is not a test file directly in tests`,
+      "tests/new.test.ts:1:24 no-comment // only a comment is left",
+      "lint: 4 files, 1 violations no-comment=1",
+      `lint: 2 files are on the ${EXEMPTION_LIST} list and were checked for the other rules only`,
+      `lint: tests/new.test.ts is on the ${EXEMPTION_LIST} list but has no violation of the rules that the list switches off`,
+      `lint: tests/gone.test.ts is on the ${EXEMPTION_LIST} list but does not exist`,
+      `lint: tests/support/helper.ts is on the ${EXEMPTION_LIST} list but is not a test file directly in tests`,
+      `lint: src/clean.ts is on the ${EXEMPTION_LIST} list but is not a test file directly in tests`,
       ""
     ])
   }))

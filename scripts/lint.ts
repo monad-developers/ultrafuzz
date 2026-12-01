@@ -26,7 +26,9 @@ const ISSUE_LINK = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d
 
 const rootsWhereACommentBlockWithAnIssueLinkIsAllowed: ReadonlyArray<string> = ["plugins"]
 
-const EXEMPTION_LIST = "lintExemptTestFilesFromBeforeTheEffectMigration"
+const EXEMPTION_LIST = "lintTestFilesExemptFromTheTypeAssertionNonNullAndAnyRules"
+
+const rulesThatTheExemptionListSwitchesOff: ReadonlyArray<Rule> = ["no-type-assertion", "no-non-null", "no-any"]
 
 const EXEMPTIBLE = /^tests\/[^/]+\.test\.ts$/
 
@@ -63,8 +65,9 @@ const listedFiles = targets
   )
   .sort()
 
-const files = listedFiles.filter((file) => !exemptFiles.has(file))
-const skipped = listedFiles.length - files.length
+const exemptFromSomeRules = listedFiles.filter((file) => exemptFiles.has(file)).length
+
+const isSwitchedOffByTheExemptionList = (violation: Violation): boolean => rulesThatTheExemptionListSwitchesOff.includes(violation.rule)
 
 const isConstAssertion = (type: ts.TypeNode): boolean =>
   ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && type.typeName.text === "const"
@@ -167,19 +170,21 @@ const check = (file: string): ReadonlyArray<Violation> => {
   return found
 }
 
-const violations = files.flatMap(check)
+const violations = listedFiles.flatMap((file) =>
+  exemptFiles.has(file) ? check(file).filter((violation) => !isSwitchedOffByTheExemptionList(violation)) : check(file)
+)
 
 const wrongExemption = (path: string): Option.Option<string> => {
   if (!EXEMPTIBLE.test(path)) return Option.some("is not a test file directly in tests")
   if (!existsSync(resolve(root, path))) return Option.some("does not exist")
   if (!listedFiles.includes(resolve(root, path))) return Option.some("is not on the lintPaths list")
-  return check(resolve(root, path)).length === 0 ? Option.some("has no violation") : Option.none()
+  return check(resolve(root, path)).some(isSwitchedOffByTheExemptionList) ? Option.none() : Option.some("has no violation of the rules that the list switches off")
 }
 
 const wrongExemptions = exempt.flatMap((path) =>
   Option.match(wrongExemption(path), { onNone: () => [], onSome: (reason) => [`lint: ${path} is on the ${EXEMPTION_LIST} list but ${reason}`] })
 )
-const unchecked = missing.length > 0 || files.length === 0 || wrongExemptions.length > 0
+const unchecked = missing.length > 0 || listedFiles.length === 0 || wrongExemptions.length > 0
 
 if (json) {
   process.stdout.write(`${JSON.stringify(violations)}\n`)
@@ -190,12 +195,14 @@ if (json) {
   const counts = new Map<Rule, number>()
   for (const violation of violations) counts.set(violation.rule, (counts.get(violation.rule) ?? 0) + 1)
   const summary = [...counts].map(([rule, count]) => ` ${rule}=${count}`).join("")
-  process.stderr.write(`lint: ${files.length} files, ${violations.length} violations${summary}\n`)
+  process.stderr.write(`lint: ${listedFiles.length} files, ${violations.length} violations${summary}\n`)
 }
-if (skipped > 0) process.stderr.write(`lint: ${skipped} files are on the ${EXEMPTION_LIST} list and were not checked\n`)
+if (exemptFromSomeRules > 0) {
+  process.stderr.write(`lint: ${exemptFromSomeRules} files are on the ${EXEMPTION_LIST} list and were checked for the other rules only\n`)
+}
 for (const line of wrongExemptions) process.stderr.write(`${line}\n`)
 for (const target of missing) process.stderr.write(`lint: ${target} does not exist\n`)
 if (unlisted) process.stderr.write("lint: package.json has no lintPaths list\n")
-if (files.length === 0) process.stderr.write("lint: no file was checked\n")
+if (listedFiles.length === 0) process.stderr.write("lint: no file was checked\n")
 
 process.exitCode = violations.length === 0 && !unchecked ? 0 : 1

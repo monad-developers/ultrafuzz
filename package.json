@@ -21,7 +21,7 @@
     "check": "bun run typecheck && bun run lint && bun run lint:effect && bun test && bun run test:pareto && bun run build"
   },
   "lintPaths": ["plugins", "scripts", "src", "tests", "web"],
-  "lintExemptTestFilesFromBeforeTheEffectMigration": [
+  "lintTestFilesExemptFromTheTypeAssertionNonNullAndAnyRules": [
     "tests/cli.test.ts",
     "tests/config-store.test.ts",
     "tests/dashboard.test.ts",
