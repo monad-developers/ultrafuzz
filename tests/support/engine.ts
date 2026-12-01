@@ -173,8 +173,8 @@ export const promiseEngine = (engine: Engine["Service"], run: Run) => ({
   list: () => run(engine.list),
   status: (id: string) => run(engine.status(id)),
   collect: (id: string, force = false) => run(engine.collect({ id, downloadAgain: force })),
-  wait: (id: string, { interval = 5000, patience = 10 * 60_000, busy = 2 * 3_600_000 } = {}) =>
-    run(engine.wait(id, { pollIntervalMs: interval, failurePatienceMs: patience, busyLockPatienceMs: busy })),
+  wait: (id: string, given: { interval?: number; patience?: number; busy?: number } = {}) =>
+    run(engine.wait(id, { pollIntervalMs: given.interval, failurePatienceMs: given.patience, busyLockPatienceMs: given.busy })),
   watch: (options: WatchOptions = {}) => run(watchAsBefore(engine, options)),
   cancel: (id: string) => run(engine.cancel(id)),
   recover: (id?: string, name?: ExecutorName) => run(engine.recover({ id, executor: name })),
