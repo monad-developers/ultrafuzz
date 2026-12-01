@@ -1,8 +1,8 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { readdirSync } from "node:fs"
-import { join } from "node:path"
-import { Deferred, Effect, Exit, Fiber, FileSystem, Layer } from "effect"
+import { basename, join } from "node:path"
+import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from "effect"
 import lockfile from "proper-lockfile"
 import { WorkspaceHome } from "../src/home"
 import { RunBusy, RunRegistry } from "../src/store"
@@ -550,6 +550,42 @@ live("a write whose rename fails removes its temporary file", () =>
     yield* fs.makeDirectory(join(runDirectory(home), "run.json"), { recursive: true })
     const exit = yield* Effect.exit(runs.write(record()))
     expect(Exit.isFailure(exit)).toBe(true)
+    expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
+  }))
+
+const refusedBySystem = (refusal: { readonly method: string; readonly code: string; readonly sentence: string }): PlatformError.PlatformError =>
+  PlatformError.systemError({
+    _tag: "Unknown",
+    module: "FileSystem",
+    method: refusal.method,
+    cause: Object.assign(new Error(refusal.sentence), { code: refusal.code })
+  })
+
+const isTemporaryRecord = (path: string): boolean => /^\.run-.+\.tmp$/.test(basename(path))
+
+live("a temporary file that cannot be removed replaces neither the failure of the write nor a record that was written", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const refusals = { write: true }
+    const whoseRemovalIsRefused: FileSystem.FileSystem = {
+      ...fs,
+      writeFileString: (path, text, options) =>
+        refusals.write && isTemporaryRecord(path)
+          ? Effect.fail(refusedBySystem({ method: "writeFile", code: "ENOSPC", sentence: "ENOSPC: no space left on device, write" }))
+          : fs.writeFileString(path, text, options),
+      remove: (path, options) =>
+        isTemporaryRecord(path)
+          ? Effect.fail(refusedBySystem({ method: "remove", code: "EACCES", sentence: `EACCES: permission denied, rm '${path}'` }))
+          : fs.remove(path, options)
+    }
+    const services = Layer.provide(RunRegistry.layer, Layer.mergeAll(Layer.succeed(FileSystem.FileSystem, whoseRemovalIsRefused), WorkspaceHome.at(home)))
+    const runs = yield* Effect.provide(Effect.map(RunRegistry, (registry) => registry), services)
+    const failure = yield* Effect.flip(runs.write(record()))
+    expect(failure).toMatchObject({ _tag: "FileSystemFailure", message: "ENOSPC: no space left on device, write", code: "ENOSPC" })
+    refusals.write = false
+    yield* runs.write({ ...record(), state: "running" })
+    expect((yield* runs.read(ID)).state).toBe("running")
     expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
   }))
 

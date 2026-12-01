@@ -21,7 +21,7 @@ The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` h
 ## Writes
 
 - A record is written as `JSON.stringify(record, null, 2)` and one newline. The keys keep the order of the object.
-- A record is first written to a new file `.run-<uuid>.tmp` in the run directory and then renamed to `run.json`. A reader sees the old file or the new one, never a part of one, so a read takes no lock. The write and the rename cannot be interrupted, and the temporary file is removed in every case.
+- A record is first written to a new file `.run-<uuid>.tmp` in the run directory and then renamed to `run.json`. A reader sees the old file or the new one, never a part of one, so a read takes no lock. The write and the rename cannot be interrupted. A write or a rename that fails removes the temporary file. A removal that fails, or that does not end in 10 seconds, is given up, so the caller gets the failure of the write in the words of the system. After a rename that worked there is no temporary file, and nothing is removed.
 - `write` replaces the record of a run without reading it. The engine calls it for a new run, and for a recovered run under the operation lock after it found no record.
 - `update` reads the record, calls the update function once, checks the result and writes it, all under the registry lock. So no update is lost when two commands change one run.
 - An update function is synchronous. It runs while the registry lock is held, and a waiter for that lock gives up after about one second, so nothing that waits for a network or a disk may run there. A function that returns a promise is refused: its result is no run record.

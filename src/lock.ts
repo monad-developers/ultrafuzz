@@ -1,4 +1,4 @@
-import { Duration, Effect, Predicate, Schedule, Schema } from "effect"
+import { Duration, Effect, Exit, Predicate, Schedule, Schema } from "effect"
 import lockfile from "proper-lockfile"
 
 export class LockBusy extends Schema.TaggedError<LockBusy>()("LockBusy", { file: Schema.String }) {
@@ -52,11 +52,10 @@ export const lock = Effect.fn("Lock.lock")((file: string, policy: LockPolicy) =>
         }),
       catch: (cause) => refused(file, cause)
     }),
-    (release) =>
-      Effect.tryPromise({ try: () => release(), catch: (cause) => failed(file, cause) }).pipe(
-        Effect.orDie,
-        Effect.timeoutOption(RELEASE_LIMIT)
-      )
+    (release, exit) => {
+      const released = Effect.tryPromise({ try: () => release(), catch: (cause) => failed(file, cause) })
+      return (Exit.isSuccess(exit) ? Effect.orDie(released) : Effect.ignore(released)).pipe(Effect.timeoutOption(RELEASE_LIMIT))
+    }
   ).pipe(
     Effect.retry({ times: policy.retries, schedule: Schedule.spaced(policy.every) }),
     Effect.asVoid

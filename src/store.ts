@@ -117,10 +117,10 @@ export class RunRegistry extends Context.Service<RunRegistry, {
 
       const replaceRecord = Effect.fn("RunRegistry.replaceRecord")(function*(directory: string, record: RunRecord) {
         const temporary = join(directory, `.run-${randomUUID()}.tmp`)
-        const removeTemporary = fs.remove(temporary, { force: true }).pipe(failInSystemWords, Effect.orDie, Effect.timeoutOption(CLEANUP_LIMIT))
+        const removeTemporary = fs.remove(temporary, { force: true }).pipe(Effect.timeoutOption(CLEANUP_LIMIT), Effect.ignore)
         yield* fs.writeFileString(temporary, `${JSON.stringify(record, null, 2)}\n`, { mode: OWNER_ONLY_FILE, flag: "wx" }).pipe(
           Effect.andThen(fs.rename(temporary, join(directory, RECORD_FILE))),
-          Effect.ensuring(removeTemporary),
+          Effect.onError(() => removeTemporary),
           Effect.uninterruptible
         )
       })

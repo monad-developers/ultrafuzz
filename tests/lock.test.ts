@@ -98,6 +98,16 @@ live("a release that fails ends the scope with a defect: the LockFailed error in
     expect(defect).toMatchObject({ _tag: "LockFailed", file, code: "ERELEASED", message: "Lock is already released" })
   }))
 
+live("a release that fails after work that failed does not replace the failure of the work", () =>
+  Effect.gen(function*() {
+    const file = yield* lockTarget
+    const releasedByAnother = Effect.promise(() => lockfile.unlock(file, { realpath: false }))
+    const exit = yield* Effect.exit(during(lock(file, quick), Effect.andThen(releasedByAnother, Effect.fail("the work failed"))))
+    const cause = Exit.isFailure(exit) ? exit.cause : Cause.empty
+    expect([Cause.hasDies(cause), Cause.hasFails(cause)]).toEqual([false, true])
+    expect(Cause.squash(cause)).toBe("the work failed")
+  }))
+
 live("a lock directory that was removed inside the scope does not fail the release", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
