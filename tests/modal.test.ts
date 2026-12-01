@@ -1079,6 +1079,11 @@ describe("observe", () => {
     await fresh.executor.observe({ ...stopping.run, end: "cancelled" });
     expect(stopping.box.stats).toEqual(["/run-data/complete.json", "/run-data/cancelled"]);
     expect(stopping.box.terminated).toEqual([]);
+    const exporting = world();
+    marker(exporting.modal.store(id), 330);
+    const pastTheGraceWithinTheSlack = exporting.modal.worker();
+    await exporting.executor.observe({ ...pastTheGraceWithinTheSlack.run, end: "cancelled" });
+    expect(pastTheGraceWithinTheSlack.box.terminated).toEqual([]);
     const plain = world();
     marker(plain.modal.store(id), 600);
     const working = plain.modal.worker();
