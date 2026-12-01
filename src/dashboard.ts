@@ -61,6 +61,14 @@ class RequestBodyUnreadable extends Schema.TaggedError<RequestBodyUnreadable>()(
   }
 }
 
+class FileNotChecked extends Schema.TaggedError<FileNotChecked>()("FileNotChecked", { cause: Schema.Defect() }) {
+  override get message() {
+    return sentenceOf(this.cause)
+  }
+}
+
+const isPresent = (file: Bun.BunFile) => Effect.tryPromise({ try: () => file.exists(), catch: (cause) => new FileNotChecked({ cause }) })
+
 export const usablePort = Effect.fn("Dashboard.usablePort")(function*(port: number) {
   if (!Number.isInteger(port) || port < 1 || port > 65535) return yield* new DashboardPortRefused()
   return port
@@ -214,7 +222,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
     if (id !== undefined && request.method === "GET" && action === "/report") {
       if (!isRunId(id)) return yield* new InvalidRunId({ id })
       const report = Bun.file(collectedReportPath(home, id))
-      if (yield* Effect.promise(() => report.exists())) {
+      if (yield* isPresent(report)) {
         return new Response(report, { headers: { ...headers, "Content-Type": "text/plain; charset=utf-8" } })
       }
       return json({ error: "This run has no collected report." }, 404)
@@ -222,7 +230,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
     const asset = request.method === "GET" ? assets.get(path) : undefined
     if (asset !== undefined) {
       const file = Bun.file(resolve(webRoot, asset))
-      if (yield* Effect.promise(() => file.exists())) return new Response(file, { headers })
+      if (yield* isPresent(file)) return new Response(file, { headers })
     }
     return json({ error: "Not found." }, 404)
   })
@@ -256,7 +264,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
         }),
       catch: (cause) => new DashboardNotStarted({ cause })
     }),
-    (listener) => Effect.timeoutOption(Effect.promise(() => listener.stop(true)), SERVER_STOP_LIMIT)
+    (listener) => Effect.timeoutOption(Effect.ignore(Effect.tryPromise(() => listener.stop(true))), SERVER_STOP_LIMIT)
   )
 
   const refreshWithoutAPage = Effect.catch(refresh.startedOrJoined, () => Console.error("Ultrafuzz dashboard could not refresh the run registry."))
