@@ -11,11 +11,13 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { ModalClient } from "modal";
+import type { ModalClient as ModalSdkClient } from "modal";
+import { modalExecutorOfTests } from "./support/modal";
 import { initWorkspace } from "./support/workspace";
 import { createEngine } from "../src/legacy";
-import { ModalExecutor } from "../src/modal";
 import type { RunRecord } from "../src/types";
+
+const { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError } = await import("modal");
 
 const enabled = process.env.ULTRAFUZZ_MODAL_TEST === "1";
 const repository = resolve(import.meta.dir, "..");
@@ -30,7 +32,7 @@ const home = join(root, "home"), listingHome = join(root, "listing-home");
 /** Every run this test launched. Only their sandboxes and Volumes are removed at the end. */
 const launched: string[] = [];
 let passed = 0, first: RunRecord | undefined;
-let connection: ModalClient | undefined;
+let connection: ModalSdkClient | undefined;
 /** One real client for the executor and for the checks of this test. */
 const client = () => connection ??= new ModalClient();
 
@@ -84,7 +86,7 @@ let listing: ReturnType<typeof createEngine> | undefined;
 /** One workspace and one engine for all tests. The Modal executor and its client are the real ones; only the package root differs. */
 function engine() {
   shared ??= (async () => {
-    const executor = new ModalExecutor(client, packageRoot());
+    const executor = modalExecutorOfTests({ NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError })({ connect: client, packageRoot: packageRoot(), lives: "until-the-process-ends" });
     const [pinned, small] = [await pinnedTarget(), await smallTarget()];
     await initWorkspace(home);
     writeFileSync(join(home, "ultrafuzz.toml"), [

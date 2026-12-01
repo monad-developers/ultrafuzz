@@ -130,7 +130,7 @@ const dockerOfThisHost = Layer.mergeAll(Layer.provide(DockerCli.layer, Subproces
 
 export async function loadExecutor(name: ExecutorName): Promise<Executor> {
   if (name === "docker") return promiseExecutor(await toPromise(Effect.provide((await import("./docker")).dockerExecutor, dockerOfThisHost)))
-  if (name === "modal") return new (await import("./modal")).ModalExecutor()
+  if (name === "modal") return promiseExecutor(await rejectAsBefore(toPromise(Effect.provide((await import("./modal")).liveModalExecutor, BunFileSystem.layer))))
   throw new UnknownExecutor({ name: String(name) })
 }
 
