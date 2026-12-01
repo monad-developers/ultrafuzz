@@ -224,6 +224,52 @@ live("a heartbeat write that is in flight when the harness ends, and that the sy
     expect(yield* fs.exists(staged.syncCalls)).toBe(false)
   }), 20_000)
 
+const refusingEveryWrite = (file: FileSystem.File): FileSystem.File => ({
+  [FileSystem.FileTypeId]: FileSystem.FileTypeId,
+  stat: file.stat,
+  sync: file.sync,
+  seek: (offset, from) => file.seek(offset, from),
+  read: (buffer, options) => file.read(buffer, options),
+  readAlloc: (size, options) => file.readAlloc(size, options),
+  truncate: (length) => file.truncate(length),
+  write: () => Effect.fail(refusedForLackOfSpace("write")),
+  writeAll: () => Effect.fail(refusedForLackOfSpace("write"))
+})
+
+live("a log write that the system refuses during a harness call stops the harness, and the worker records the failure in the words of the system and completes", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({ afterVersion: ({ raw }) => `cat >/dev/null\necho $$ > '${raw}/harness.pid'\n${SESSION}\necho 'to the other log' >&2\nsleep 30` })
+    const transcript = join(staged.raw, "transcript.jsonl")
+    const transcriptTakesNoWrite = Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (files) => ({
+        ...files,
+        open: (path: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) => path === transcript ? Effect.map(files.open(path, options), refusingEveryWrite) : files.open(path, options)
+      }))
+    )
+    const started = yield* Clock.currentTimeMillis
+    const record = yield* workerOn(staged, { files: Layer.provide(transcriptTakesNoWrite, BunFileSystem.layer) })
+    expect((yield* Clock.currentTimeMillis) - started).toBeLessThan(10_000)
+    expect(isRunning(yield* harnessProcess(staged.raw))).toBe(false)
+    expect(record).toMatchObject({ state: "finished", status: "failed", end: "error", exit_code: null, continuation: null, error: "ENOSPC: no space left on device, write" })
+    expect(yield* fs.readFileString(transcript)).toBe("")
+    expect(yield* fs.readFileString(join(staged.raw, "worker.log"))).toContain(" ENOSPC: no space left on device, write\n")
+    expect(JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))).toEqual(record)
+    expect((yield* fs.readFileString(staged.syncCalls)).trim().split("\n")).toEqual([`-f ${staged.root}`, staged.root, `-f ${staged.root}`, staged.root])
+  }), 20_000)
+
+live("a harness that the system cannot start is recorded as unavailable in the words of the system, and the worker completes", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({ afterVersion: () => "exit 0" })
+    yield* fs.remove(join(staged.bin, "opencode"))
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ state: "finished", status: "failed", end: "error", exit_code: null })
+    expect(record.error).toBe('Harness unavailable: Executable not found in $PATH: "opencode"')
+    expect(JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))).toEqual(record)
+  }), 20_000)
+
 live("a character that the export command writes in two parts is one character in the session file", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
