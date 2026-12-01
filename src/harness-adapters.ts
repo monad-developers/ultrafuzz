@@ -1,12 +1,21 @@
 import { resolve } from "node:path"
-import { absurd, Predicate, Result, Schema } from "effect"
+import { absurd, Option, Predicate, Result, Schema } from "effect"
 import type { Harness, Usage } from "./types"
 
 export type JsonObject = { [key: PropertyKey]: unknown }
 
 export type HarnessEvent = JsonObject
 
-const at = (value: unknown, key: string): unknown => Predicate.isObject(value) ? value[key] : undefined
+export const fieldOf = (value: unknown, key: string): unknown => Predicate.isObject(value) ? value[key] : undefined
+
+export const jsonObjectOfLine = (line: string): Option.Option<JsonObject> => {
+  try {
+    const parsed: unknown = JSON.parse(line)
+    return Predicate.isObject(parsed) ? Option.some(parsed) : Option.none()
+  } catch {
+    return Option.none()
+  }
+}
 
 const countOrNull = (value: unknown): number | null => typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null
 
@@ -15,18 +24,18 @@ const isCounted = (value: number | null): value is number => value !== null
 const totalWhenAllCounted = (values: ReadonlyArray<number | null>): number | null =>
   values.length > 0 && values.every(isCounted) ? values.reduce((total, value) => total + value, 0) : null
 
-const withoutProviderPrefix = (model: string): string => model.replace(/^openrouter\//, "")
+export const withoutProviderPrefix = (model: string): string => model.replace(/^openrouter\//, "")
 
 export const usageOfOpenCodeSteps = (steps: ReadonlyArray<unknown>, provenance: string): Usage => {
-  const tokens = (step: unknown) => at(step, "tokens")
-  const cache = (step: unknown) => at(tokens(step), "cache")
+  const tokens = (step: unknown) => fieldOf(step, "tokens")
+  const cache = (step: unknown) => fieldOf(tokens(step), "cache")
   const incoming = (step: unknown) =>
-    totalWhenAllCounted([countOrNull(at(tokens(step), "input")), countOrNull(at(cache(step), "read") ?? 0), countOrNull(at(cache(step), "write") ?? 0)])
-  const outgoing = (step: unknown) => totalWhenAllCounted([countOrNull(at(tokens(step), "output")), countOrNull(at(tokens(step), "reasoning") ?? 0)])
+    totalWhenAllCounted([countOrNull(fieldOf(tokens(step), "input")), countOrNull(fieldOf(cache(step), "read") ?? 0), countOrNull(fieldOf(cache(step), "write") ?? 0)])
+  const outgoing = (step: unknown) => totalWhenAllCounted([countOrNull(fieldOf(tokens(step), "output")), countOrNull(fieldOf(tokens(step), "reasoning") ?? 0)])
   return {
     input_tokens: totalWhenAllCounted(steps.map(incoming)),
     output_tokens: totalWhenAllCounted(steps.map(outgoing)),
-    cost_usd: totalWhenAllCounted(steps.map((step) => countOrNull(at(step, "cost")))),
+    cost_usd: totalWhenAllCounted(steps.map((step) => countOrNull(fieldOf(step, "cost")))),
     cost_provenance: steps.length > 0 ? provenance : "unavailable"
   }
 }
@@ -34,7 +43,7 @@ export const usageOfOpenCodeSteps = (steps: ReadonlyArray<unknown>, provenance: 
 const usageOfOpenCodeEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
   const lastOfEachStep = new Map<unknown, unknown>()
   for (const [index, event] of events.entries()) {
-    if (event["type"] === "step_finish") lastOfEachStep.set(at(event["part"], "id") ?? String(index), event["part"])
+    if (event["type"] === "step_finish") lastOfEachStep.set(fieldOf(event["part"], "id") ?? String(index), event["part"])
   }
   return usageOfOpenCodeSteps([...lastOfEachStep.values()], "OpenCode completed lead step_finish.cost; estimate, subagents may be absent")
 }
@@ -46,8 +55,8 @@ const usageOfClaudeEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
   const tokens = (result: HarnessEvent, names: { readonly perModel: string; readonly total: string }): number | null => {
     const perModel = result["modelUsage"]
     return Predicate.isObject(perModel) && Object.keys(perModel).length > 0
-      ? totalWhenAllCounted(Object.values(perModel).map((model) => countOrNull(at(model, names.perModel))))
-      : countOrNull(at(result["usage"], names.total))
+      ? totalWhenAllCounted(Object.values(perModel).map((model) => countOrNull(fieldOf(model, names.perModel))))
+      : countOrNull(fieldOf(result["usage"], names.total))
   }
   return {
     input_tokens: totalWhenAllCounted(results.map((result) => tokens(result, { perModel: "inputTokens", total: "input_tokens" }))),
@@ -60,8 +69,8 @@ const usageOfClaudeEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
 const usageOfCodexEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
   const turns = events.filter((event) => event["type"] === "turn.completed")
   return {
-    input_tokens: totalWhenAllCounted(turns.map((turn) => countOrNull(at(turn["usage"], "input_tokens")))),
-    output_tokens: totalWhenAllCounted(turns.map((turn) => countOrNull(at(turn["usage"], "output_tokens")))),
+    input_tokens: totalWhenAllCounted(turns.map((turn) => countOrNull(fieldOf(turn["usage"], "input_tokens")))),
+    output_tokens: totalWhenAllCounted(turns.map((turn) => countOrNull(fieldOf(turn["usage"], "output_tokens")))),
     cost_usd: null,
     cost_provenance: "Codex completed lead turns; cost unavailable without catalog pricing; subagents may be absent"
   }
@@ -74,16 +83,16 @@ export interface CodexResponseUsage {
 
 export const usageOfCodexResponses = (responses: ReadonlyArray<unknown>): CodexResponseUsage => ({
   tokens: {
-    input_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(at(response, "input_tokens")))),
-    output_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(at(response, "output_tokens")))),
+    input_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "input_tokens")))),
+    output_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "output_tokens")))),
     cost_usd: null,
     cost_provenance: "Codex native response usage across sessions; catalog cost unavailable"
   },
-  cachedInputTokens: totalWhenAllCounted(responses.map((response) => countOrNull(at(response, "cached_input_tokens")))) ?? 0
+  cachedInputTokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "cached_input_tokens")))) ?? 0
 })
 
 export const priceOrNull = (prices: unknown, name: string): number | null => {
-  const listed = at(prices, name)
+  const listed = fieldOf(prices, name)
   return listed === undefined ? null : countOrNull(Number(listed))
 }
 
@@ -206,7 +215,7 @@ const codex: HarnessAdapter = {
     ...(sessionId ? ["resume", sessionId] : []),
     "-"
   ],
-  sessionIdOf: (event) => event["thread_id"] ?? (event["type"] === "session_meta" ? at(event["payload"], "id") : null),
+  sessionIdOf: (event) => event["thread_id"] ?? (event["type"] === "session_meta" ? fieldOf(event["payload"], "id") : null),
   usageOf: usageOfCodexEvents,
   sessionExport: { _tag: "CopiedFromNativeHome", directory: "sessions", usage: "from-codex-rollouts" }
 }
@@ -258,8 +267,6 @@ export const adapterOf = (name: Harness): HarnessAdapter => {
       return absurd(name)
   }
 }
-
-export const modelWithoutProviderPrefix = withoutProviderPrefix
 
 const SESSION_ID_SAFE_AS_AN_ARGUMENT = /^[a-zA-Z0-9_-]{1,200}$/
 

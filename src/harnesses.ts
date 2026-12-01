@@ -8,10 +8,12 @@ import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, textWithByteOr
 import {
   adapterOf,
   codexPricingModelMatches,
+  fieldOf,
   type HarnessAdapter,
   type JsonObject,
+  jsonObjectOfLine,
   mergeConfig,
-  modelWithoutProviderPrefix,
+  withoutProviderPrefix,
   priceOrNull,
   profileEnvironment,
   usageOfCodexResponses,
@@ -41,32 +43,9 @@ export interface HarnessContext {
   readonly key: string
 }
 
-export class ProfileConfigUnreadable extends Schema.TaggedError<ProfileConfigUnreadable>()("ProfileConfigUnreadable", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
+class HarnessFailure extends Schema.TaggedError<HarnessFailure>()("HarnessFailure", { message: Schema.String }) {}
 
-export class ProfileConfigNotAnObject extends Schema.TaggedError<ProfileConfigNotAnObject>()("ProfileConfigNotAnObject", { path: Schema.String }) {
-  override get message() {
-    return `Profile config must be an object: ${this.path}`
-  }
-}
-
-export class TaskGuardMissing extends Schema.TaggedError<TaskGuardMissing>()("TaskGuardMissing", {}) {
-  override get message() {
-    return "Bundled OpenCode task guard is missing"
-  }
-}
-
-export class SessionStoreUnreadable extends Schema.TaggedError<SessionStoreUnreadable>()("SessionStoreUnreadable", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
-
-const carriesWhatWasThrown = (failure: unknown): failure is FileSystemFailure | SessionStoreUnreadable | ProfileConfigUnreadable | Thrown =>
-  failure instanceof FileSystemFailure || failure instanceof SessionStoreUnreadable || failure instanceof ProfileConfigUnreadable || failure instanceof Thrown
+const carriesWhatWasThrown = (failure: unknown): failure is FileSystemFailure | Thrown => failure instanceof FileSystemFailure || failure instanceof Thrown
 
 export const asThrownByTheSystem = (failure: unknown): unknown => carriesWhatWasThrown(failure) ? failure.cause : failure
 
@@ -79,7 +58,7 @@ export const HARNESS_UID = 10001
 
 export const harnessUser = (uid = process.getuid?.()): { uid?: number; gid?: number } => uid === 0 ? { uid: HARNESS_UID, gid: HARNESS_UID } : {}
 
-export const readTextAsNodeDoes = Effect.fn("Harnesses.readTextAsNodeDoes")(function*(path: string) {
+export const readTextKeepingBom = Effect.fn("Harnesses.readTextKeepingBom")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem
   return textWithByteOrderMarkKept(yield* fs.readFile(path))
 }, failInSystemWords)
@@ -124,12 +103,12 @@ const writePrivately = Effect.fn("Harnesses.writePrivately")(function*(path: str
 
 const profileFragment = Effect.fn("Harnesses.profileFragment")(function*(path: string) {
   if (!(yield* pathExists(path))) return {}
-  const text = yield* readTextAsNodeDoes(path)
+  const text = yield* readTextKeepingBom(path)
   const parsed = yield* Effect.try({
     try: (): unknown => path.endsWith(".toml") ? parseToml(text) : JSON.parse(text),
-    catch: (cause) => new ProfileConfigUnreadable({ cause })
+    catch: (cause) => new HarnessFailure({ message: sentenceOf(cause) })
   })
-  if (!Predicate.isObject(parsed)) return yield* new ProfileConfigNotAnObject({ path })
+  if (!Predicate.isObject(parsed)) return yield* new HarnessFailure({ message: `Profile config must be an object: ${path}` })
   return parsed
 }, failInSystemWords)
 
@@ -140,16 +119,16 @@ const taskGuardSource = Effect.fn("Harnesses.taskGuardSource")(function*() {
   const besideTheBundle = join(besideThisModule, "plugins", TASK_GUARD_FILE)
   const inTheRepository = resolve(besideThisModule, "../plugins", TASK_GUARD_FILE)
   const found = (yield* pathExists(besideTheBundle)) ? besideTheBundle : inTheRepository
-  if (!(yield* pathExists(found))) return yield* new TaskGuardMissing()
+  if (!(yield* pathExists(found))) return yield* new HarnessFailure({ message: "Bundled OpenCode task guard is missing" })
   return found
 }, failInSystemWords)
 
-const withTaskGuardOutsidePluginAutoDiscovery = Effect.fn("Harnesses.withTaskGuardOutsidePluginAutoDiscovery")(function*(
+const registerTaskGuard = Effect.fn("Harnesses.registerTaskGuard")(function*(
   guard: { readonly source: string; readonly nativeHome: string },
   config: JsonObject
 ) {
   const registered = join(guard.nativeHome, TASK_GUARD_FILE)
-  yield* writePrivately(registered, yield* readTextAsNodeDoes(guard.source))
+  yield* writePrivately(registered, yield* readTextKeepingBom(guard.source))
   const profilePlugins = config["plugin"]
   const withGuard: JsonObject = { ...config, plugin: [...(Array.isArray(profilePlugins) ? profilePlugins : []), pathToFileURL(registered).href] }
   return withGuard
@@ -190,13 +169,13 @@ export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(se
   yield* copyDirectory(join(job.profile_dir, "files", adapter.name), nativeHome)
   yield* copyDirectory(join(job.profile_dir, "skills"), join(nativeHome, "skills"))
   if (adapter.skillsAlsoBelowHome !== undefined) yield* copyDirectory(join(job.profile_dir, "skills"), join(home, adapter.skillsAlsoBelowHome, "skills"))
-  const settings = { model: modelWithoutProviderPrefix(job.record.harness.model), effort: job.record.harness.effort }
+  const settings = { model: withoutProviderPrefix(job.record.harness.model), effort: job.record.harness.effort }
   const fragment = yield* profileFragment(join(job.profile_dir, "config", adapter.config.fragment))
   const configPath = join(nativeHome, adapter.config.file)
   const places = { nativeHome, configPath, workspace: job.workspace }
   const guardSource = adapter.taskGuard === "registered-in-config" ? Option.some(yield* taskGuardSource()) : Option.none()
   const merged = mergeConfig(adapter.baseConfig(settings, places), fragment)
-  const config = Option.isSome(guardSource) ? yield* withTaskGuardOutsidePluginAutoDiscovery({ source: guardSource.value, nativeHome }, merged) : merged
+  const config = Option.isSome(guardSource) ? yield* registerTaskGuard({ source: guardSource.value, nativeHome }, merged) : merged
   Object.assign(env, adapter.environment({ ...settings, key }, places))
   const environmentFragment = yield* profileFragment(join(job.profile_dir, "config", `${adapter.name}.env.json`))
   Object.assign(env, yield* Effect.fromResult(profileEnvironment(adapter.name, environmentFragment)))
@@ -264,36 +243,34 @@ export const capture = Effect.fn("Harnesses.capture")(function*(call: {
 const SESSION_ID_SAFE_AS_A_FILE_NAME = /^[a-zA-Z0-9_-]+$/
 const SESSION_EXPORT_LIMIT_MS = 30_000
 
-export interface SessionExportRun {
+interface SessionExportRun {
   readonly context: HarnessContext
   readonly currentDeadline: Effect.Effect<number>
   readonly omit: (path: string, reason: string) => void
 }
 
-const columnOf = (row: unknown, column: string): unknown => Predicate.isObject(row) ? row[column] : undefined
-
 const readSessionStore = (databasePath: string, snapshotPath: string) =>
   Effect.acquireUseRelease(
-    Effect.try({ try: () => new Database(databasePath, { readonly: true }), catch: (cause) => new SessionStoreUnreadable({ cause }) }),
+    Effect.try({ try: () => new Database(databasePath, { readonly: true }), catch: (cause) => new Thrown({ cause }) }),
     (database) =>
       Effect.gen(function*() {
         const fs = yield* FileSystem.FileSystem
-        const asked = <A>(question: () => A) => Effect.try({ try: question, catch: (cause) => new SessionStoreUnreadable({ cause }) })
+        const asked = <A>(question: () => A) => Effect.try({ try: question, catch: (cause) => new Thrown({ cause }) })
         yield* asked(() => database.exec("PRAGMA busy_timeout = 3000"))
         yield* failInSystemWords(fs.writeFile(snapshotPath, yield* asked(() => database.serialize())))
         const sessions = yield* asked(() => database.query<unknown, []>("SELECT id FROM session").all())
         const parts = yield* asked(() =>
-          database.query<unknown, []>("SELECT data FROM part").all().map((row): unknown => JSON.parse(String(columnOf(row, "data"))))
+          database.query<unknown, []>("SELECT data FROM part").all().map((row): unknown => JSON.parse(String(fieldOf(row, "data"))))
         )
         return {
-          ids: sessions.map((row) => String(columnOf(row, "id"))),
-          finishedSteps: parts.filter((part) => columnOf(part, "type") === "step-finish")
+          ids: sessions.map((row) => String(fieldOf(row, "id"))),
+          finishedSteps: parts.filter((part) => fieldOf(part, "type") === "step-finish")
         }
       }),
     (database) => Effect.sync(() => database.close())
   )
 
-const exportEverySessionOfPrivateHome = Effect.fn("Harnesses.exportEverySessionOfPrivateHome")(function*(run: SessionExportRun, destination: string) {
+const exportOpenCodeSessions = Effect.fn("Harnesses.exportOpenCodeSessions")(function*(run: SessionExportRun, destination: string) {
   const { context } = run
   const databasePath = join(context.dataHome, "opencode", "opencode.db")
   if (!(yield* pathExists(databasePath))) return Option.none<Usage>()
@@ -330,33 +307,24 @@ const catalogPricesOf = Effect.fn("Harnesses.catalogPricesOf")(function*(model: 
   const answered = yield* Effect.option(Effect.tryPromise(requestCatalog)).pipe(Effect.timeoutOption(CATALOG_LIMIT_MS))
   const catalog = Option.getOrUndefined(Option.flatten(answered))
   const listed: ReadonlyArray<unknown> = Predicate.hasProperty(catalog, "data") && Array.isArray(catalog.data) ? catalog.data : []
-  return columnOf(listed.find((candidate) => columnOf(candidate, "id") === model), "pricing")
+  return fieldOf(listed.find((candidate) => fieldOf(candidate, "id") === model), "pricing")
 })
-
-const rolloutEvent = (line: string): Option.Option<JsonObject> => {
-  try {
-    const parsed: unknown = JSON.parse(line)
-    return Predicate.isObject(parsed) ? Option.some(parsed) : Option.none()
-  } catch {
-    return Option.none()
-  }
-}
 
 const codexRollouts = Effect.fn("Harnesses.codexRollouts")(function*(directory: string) {
   const responses = new Map<unknown, JsonObject>()
   const observedModels: Array<string> = []
   for (const path of yield* regularFilesBelow(directory)) {
     if (!path.endsWith(".jsonl")) continue
-    for (const [index, line] of (yield* readTextAsNodeDoes(path)).split("\n").entries()) {
-      const event = Option.getOrUndefined(rolloutEvent(line))
+    for (const [index, line] of (yield* readTextKeepingBom(path)).split("\n").entries()) {
+      const event = Option.getOrUndefined(jsonObjectOfLine(line))
       if (event === undefined) continue
       const payload = event["payload"]
-      const model = columnOf(payload, "model")
-      const usage = columnOf(payload, "usage")
-      const usageModel = columnOf(usage, "model")
+      const model = fieldOf(payload, "model")
+      const usage = fieldOf(payload, "usage")
+      const usageModel = fieldOf(usage, "model")
       if (typeof model === "string") observedModels.push(model)
       if (typeof usageModel === "string") observedModels.push(usageModel)
-      if (event["type"] === "token_usage_record" && Predicate.isObject(usage)) responses.set(columnOf(payload, "response_id") ?? `${path}:${index}`, usage)
+      if (event["type"] === "token_usage_record" && Predicate.isObject(usage)) responses.set(fieldOf(payload, "response_id") ?? `${path}:${index}`, usage)
     }
   }
   return { responses: [...responses.values()], observedModels }
@@ -374,8 +342,8 @@ const codexNativeUsage = Effect.fn("Harnesses.codexNativeUsage")(function*(run: 
     const configs: Array<unknown> = []
     for (const path of yield* regularFilesBelow(context.nativeHome)) {
       if (!path.endsWith(".toml")) continue
-      const text = yield* readTextAsNodeDoes(path)
-      configs.push(yield* Effect.try({ try: (): unknown => parseToml(text), catch: (cause) => new ProfileConfigUnreadable({ cause }) }))
+      const text = yield* readTextKeepingBom(path)
+      configs.push(yield* Effect.try({ try: (): unknown => parseToml(text), catch: (cause) => new HarnessFailure({ message: sentenceOf(cause) }) }))
     }
     if (!codexPricingModelMatches({ selected: context.model, configs, observed: observedModels })) {
       return { ...tokens, cost_provenance: "Codex native response usage; cost unavailable because multiple models were configured or observed" }
@@ -410,7 +378,7 @@ export const exportSessions = Effect.fn("Harnesses.exportSessions")(function*(ru
       return usage
     }
     case "ExportedFromOpenCodeDatabase": {
-      const usage: Option.Option<Usage> = yield* exportEverySessionOfPrivateHome(run, destination)
+      const usage: Option.Option<Usage> = yield* exportOpenCodeSessions(run, destination)
       return usage
     }
     default:

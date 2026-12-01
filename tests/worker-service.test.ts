@@ -9,7 +9,7 @@ import { harnessCommand } from "../src/harnesses"
 import { Stop, type StopSignal } from "../src/runtime"
 import { exitCode, Subprocess } from "../src/subprocess"
 import { HARNESSES } from "../src/types"
-import { JobInvalid, JobNotJson, splitAtSafeCut, WorkerLimits } from "../src/worker"
+import { splitAtSafeCut, WorkerLimits } from "../src/worker"
 import * as it from "./support/effect"
 import { TestTime } from "./support/time"
 import { FIXTURE_KEY, preparedHarness, stagedJob, stagedRun, workerOn } from "./support/worker"
@@ -120,14 +120,12 @@ live("a job that is not JSON or lacks what a completion record needs ends the wo
     for (const text of ["{}", "null", "[]", '"text"', JSON.stringify({ ...staged.job, output_dir: 5 }), JSON.stringify({ ...staged.job, record: { ...staged.job.record, omitted: null } })]) {
       yield* fs.writeFileString(job, text)
       const failure = yield* Effect.flip(workerOn(staged))
-      expect(failure).toBeInstanceOf(JobInvalid)
       expect(failure.message).toBe(`Invalid worker job: ${job}`)
     }
     yield* fs.writeFileString(job, JSON.stringify({ ...staged.job, record: { ...staged.job.record, harness: { name: "cursor", model: "m" } } }))
     expect((yield* Effect.flip(workerOn(staged))).message).toBe(`Invalid worker job: ${job}`)
     yield* fs.writeFileString(job, '{"record":')
     const malformed = yield* Effect.flip(workerOn(staged))
-    expect(malformed).toBeInstanceOf(JobNotJson)
     expect(malformed.message).toBe("JSON Parse error: Unexpected EOF")
     expect(yield* fs.exists(staged.job.output_dir)).toBe(false)
     expect(yield* fs.exists(join(staged.root, "complete.json"))).toBe(false)

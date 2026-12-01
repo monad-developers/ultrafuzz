@@ -2,10 +2,29 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { createHash } from "node:crypto"
 import { dirname, join, relative, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
-import { Cause, Clock, Console, Context, DateTime, Deferred, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema, type Scope, Semaphore, Stream } from "effect"
+import {
+  Cause,
+  Clock,
+  Console,
+  Context,
+  DateTime,
+  Deferred,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FileSystem,
+  Layer,
+  Option,
+  Result,
+  Schema,
+  type Scope,
+  Semaphore,
+  Stream
+} from "effect"
 import { stringify as yaml } from "yaml"
 import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure } from "./files"
-import { type HarnessEvent, isAccountingEvent, sessionFromEvent, usageFromEvents } from "./harness-adapters"
+import { type HarnessEvent, isAccountingEvent, jsonObjectOfLine, sessionFromEvent, usageFromEvents } from "./harness-adapters"
 import {
   asThrownByTheSystem,
   capture,
@@ -19,16 +38,16 @@ import {
   harnessUser,
   pathExists,
   prepareHarness,
-  readTextAsNodeDoes,
+  readTextKeepingBom,
   regularFilesBelow,
   WorkerEnvironment
 } from "./harnesses"
-import { redactDirectory, redactText } from "./redaction"
+import { redactDirectory, redactText, type WalkStep } from "./redaction"
 import { ProcessExit, runMain, Stop } from "./runtime"
 import { extractSourceArchive } from "./source-archive"
 import { type Command, exitCode, type Handle, type PipeError, Subprocess } from "./subprocess"
 import { defectAsFailure, sentenceOf } from "./thrown"
-import { checked, type Continuation, Harness, type RunRecord, type WorkerJob } from "./types"
+import { checked, type Continuation, Harness, type HarnessEnd, type RunRecord, type WorkerJob } from "./types"
 
 const MINUTE_MS = 60_000
 
@@ -74,18 +93,14 @@ export interface Deadlines {
   readonly export: number
 }
 
-export class DeadlineRefused extends Schema.TaggedError<DeadlineRefused>()("DeadlineRefused", {
-  fault: Schema.Literals(["deadline", "configured-timeout"])
-}) {
-  override get message() {
-    return this.fault === "deadline" ? "Run deadline is invalid or already expired" : "Configured timeout must be positive"
-  }
-}
+export class WorkerFailure extends Schema.TaggedError<WorkerFailure>()("WorkerFailure", { message: Schema.String }) {}
 
-export const deadlines = (run: { readonly start: number; readonly end: number; readonly configuredDuration: number }): Result.Result<Deadlines, DeadlineRefused> => {
+const failed = (message: string): WorkerFailure => new WorkerFailure({ message })
+
+export const deadlines = (run: { readonly start: number; readonly end: number; readonly configuredDuration: number }): Result.Result<Deadlines, WorkerFailure> => {
   const { start, end, configuredDuration } = run
-  if (!Number.isFinite(end) || end <= start) return Result.fail(new DeadlineRefused({ fault: "deadline" }))
-  if (!Number.isFinite(configuredDuration) || configuredDuration <= 0) return Result.fail(new DeadlineRefused({ fault: "configured-timeout" }))
+  if (!Number.isFinite(end) || end <= start) return Result.fail(failed("Run deadline is invalid or already expired"))
+  if (!Number.isFinite(configuredDuration) || configuredDuration <= 0) return Result.fail(failed("Configured timeout must be positive"))
   const scale = Math.min(1, configuredDuration / FULL_SCALE_RUN_MS)
   return Result.succeed({ initial: end - (CONTINUATION_WINDOW_MS + EXPORT_WINDOW_MS) * scale, continuation: end - EXPORT_WINDOW_MS * scale, export: end })
 }
@@ -107,76 +122,26 @@ export const boundRecord = (record: RunRecord): RunRecord => {
   return record
 }
 
-export class LaunchPrevented extends Schema.TaggedError<LaunchPrevented>()("LaunchPrevented", {
-  by: Schema.Literals(["stop-before-launch", "missing-key", "stop-or-cutoff-during-source-preparation", "stop-or-cutoff-before-launch"])
-}) {
-  override get message() {
-    switch (this.by) {
-      case "stop-before-launch":
-        return "Cancelled before harness launch"
-      case "missing-key":
-        return "OPENROUTER_API_KEY is required"
-      case "stop-or-cutoff-during-source-preparation":
-        return "Stopped during source preparation"
-      case "stop-or-cutoff-before-launch":
-        return "Stopped before harness launch"
-      default:
-        return this.by satisfies never
-    }
-  }
-}
-
-export class HarnessUnavailable extends Schema.TaggedError<HarnessUnavailable>()("HarnessUnavailable", { said: Schema.String }) {
-  override get message() {
-    return `Harness unavailable: ${this.said}`
-  }
-}
-
-export class HarnessProcessFailed extends Schema.TaggedError<HarnessProcessFailed>()("HarnessProcessFailed", { reason: Schema.String }) {
-  override get message() {
-    return this.reason
-  }
-}
-
-export class JobNotJson extends Schema.TaggedError<JobNotJson>()("JobNotJson", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
-
-export class JobInvalid extends Schema.TaggedError<JobInvalid>()("JobInvalid", { path: Schema.String }) {
-  override get message() {
-    return `Invalid worker job: ${this.path}`
-  }
-}
-
-const PropertiesThatACompletionRecordNeeds = Schema.Struct({
+const CompletionFields = Schema.Struct({
   harness: Schema.Struct({ name: Harness }),
   omitted: Schema.Array(Schema.Unknown)
 })
 
-const PropertiesThatTheWorkerChecks = Schema.Struct({
-  output_dir: Schema.String,
-  record: PropertiesThatACompletionRecordNeeds
-})
+const hasCompletionFields = checked(CompletionFields)
+const hasJobFields = checked(Schema.Struct({ output_dir: Schema.String, record: CompletionFields }))
 
-const hasWhatACompletionRecordNeeds = checked(PropertiesThatACompletionRecordNeeds)
-const hasWhatTheWorkerChecks = checked(PropertiesThatTheWorkerChecks)
-
-const isTrustedAsRunRecord = (stored: unknown): stored is RunRecord => hasWhatACompletionRecordNeeds(stored)
-const isTrustedAsWorkerJob = (staged: unknown): staged is WorkerJob => hasWhatTheWorkerChecks(staged)
+const isTrustedAsRunRecord = (stored: unknown): stored is RunRecord => hasCompletionFields(stored)
+const isTrustedAsWorkerJob = (staged: unknown): staged is WorkerJob => hasJobFields(staged)
 
 const stagedJob = Effect.fn("Worker.stagedJob")(function*(root: string) {
   const path = join(root, "job.json")
-  const text = yield* readTextAsNodeDoes(path)
-  const staged = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => new JobNotJson({ cause }) })
-  if (!isTrustedAsWorkerJob(staged)) return yield* new JobInvalid({ path })
+  const text = yield* readTextKeepingBom(path)
+  const staged = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => failed(sentenceOf(cause)) })
+  if (!isTrustedAsWorkerJob(staged)) return yield* failed(`Invalid worker job: ${path}`)
   return staged
 })
 
 const redactedCopy = (record: RunRecord, key: string): unknown => JSON.parse(redactText(JSON.stringify(record), [key]).text)
-
-const epochMillisOf = (stamp: string): number => Date.parse(stamp)
 
 const workerIsRoot = (): boolean => process.getuid?.() === 0
 
@@ -238,8 +203,6 @@ const makeReadOnlyForHarness: (path: string) => Effect.Effect<void, FileSystemFa
   },
   failInSystemWords
 )
-
-type WalkStep = "continue" | "stop"
 
 const eachWorkspaceFile = <E, R>(walk: {
   readonly root: string
@@ -324,20 +287,11 @@ const redactedInto = Effect.fn("Worker.redactedInto")(function*(output: Stream.S
   yield* write(splitAtSafeCut(pending.text + decoder.end(), { key: sink.key, last: true }))
 })
 
-const eventFromLine = (line: string): Option.Option<HarnessEvent> => {
-  try {
-    const parsed: unknown = JSON.parse(line)
-    return Predicate.isObject(parsed) ? Option.some(parsed) : Option.none()
-  } catch {
-    return Option.none()
-  }
-}
-
 const eventsByLine = (onEvent: (event: HarnessEvent) => void) => {
   const decoder = new StringDecoder("utf8")
   const pending = { text: "" }
   const take = (line: string): void => {
-    Option.map(eventFromLine(line), onEvent)
+    Option.map(jsonObjectOfLine(line), onEvent)
   }
   return {
     chunk: (chunk: Uint8Array): void => {
@@ -356,8 +310,6 @@ interface InvocationResult {
   readonly code: number | null
   readonly timedOut: boolean
 }
-
-type HarnessEnd = "completed" | "error" | "timeout"
 
 const endOf = (result: InvocationResult): HarnessEnd => result.timedOut ? "timeout" : result.code === 0 ? "completed" : "error"
 
@@ -472,7 +424,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     )
     const harness = yield* Effect.mapError(
       subprocess.spawn(harnessCommand(context, call.sessionId), { cwd: context.workspace, env: context.env, input: call.prompt, ...harnessUser() }),
-      (failure) => new HarnessProcessFailed({ reason: failure.reason })
+      (failure) => failed(failure.reason)
     )
     running.harness = harness
     yield* Effect.addFinalizer((exit) =>
@@ -511,7 +463,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
         redactedInto(harness.stderr, { file: logsOpenedBeforeSpawn.errors, key: context.key, onRedaction, onChunk: () => {} })
       ],
       { concurrency: "unbounded" }
-    ).pipe(Effect.mapError((failure) => failure._tag === "PipeError" ? new HarnessProcessFailed({ reason: failure.reason }) : failure))
+    ).pipe(Effect.mapError((failure) => failure._tag === "PipeError" ? failed(failure.reason) : failure))
     const ending = yield* harness.closed
     yield* Fiber.join(endGroupAfterLeadExit)
     lines.end()
@@ -521,22 +473,22 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const firstCallAndOneContinuation = Effect.gen(function*() {
     const plan = yield* Effect.fromResult(deadlines({
       start: yield* Clock.currentTimeMillis,
-      end: epochMillisOf(job.deadline_at),
+      end: Date.parse(job.deadline_at),
       configuredDuration: job.record.executor.timeout_seconds * 1000
     }))
     reached.plan = plan
     const beforeFirstCutoff = Effect.map(Clock.currentTimeMillis, (now) => !stopRequested() && now < plan.initial)
     if (yield* pathExists(job.prompt_path)) yield* copyOneFileOrLink(job.prompt_path, join(job.output_dir, "prompt.txt"))
     yield* copyDirectory(job.profile_dir, join(raw, "profile"))
-    if (stopRequested()) return yield* new LaunchPrevented({ by: "stop-before-launch" })
-    if (!key) return yield* new LaunchPrevented({ by: "missing-key" })
+    if (stopRequested()) return yield* failed("Cancelled before harness launch")
+    if (!key) return yield* failed("OPENROUTER_API_KEY is required")
     record.state = "running"
     record.started_at = yield* nowIso
     record.last_observed_at = yield* nowIso
     yield* saveRecord
     yield* fs.makeDirectory(job.workspace, { recursive: true })
     yield* extractSourceArchive({ archive: join(root, "source.tar.gz"), into: job.workspace, cutoffEpochMs: plan.initial, stopRequested })
-    if (!(yield* beforeFirstCutoff)) return yield* new LaunchPrevented({ by: "stop-or-cutoff-during-source-preparation" })
+    if (!(yield* beforeFirstCutoff)) return yield* failed("Stopped during source preparation")
     yield* removeHarnessAutoDiscoveryInputs(job.workspace)
     const context = yield* prepareHarness({ root, job, key })
     reached.context = context
@@ -552,7 +504,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* makeReadOnlyForHarness(job.reference_dir)
     yield* fs.chmod(root, 0o755)
     for (const ancestor of [join(root, "state"), dirname(job.workspace)]) if (yield* pathExists(ancestor)) yield* fs.chmod(ancestor, 0o755)
-    if (!(yield* beforeFirstCutoff)) return yield* new LaunchPrevented({ by: "stop-or-cutoff-before-launch" })
+    if (!(yield* beforeFirstCutoff)) return yield* failed("Stopped before harness launch")
     const version = yield* capture({
       command: [context.executable, "--version"],
       cwd: context.workspace,
@@ -560,9 +512,9 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       limitMs: Math.min(VERSION_CHECK_LIMIT_MS, plan.initial - (yield* Clock.currentTimeMillis)),
       runAs: "harness"
     })
-    if (version._tag === "NotRun" || !exitedWithZero(version)) return yield* new HarnessUnavailable({ said: saidInsteadOfAVersion(version) })
+    if (version._tag === "NotRun" || !exitedWithZero(version)) return yield* failed(`Harness unavailable: ${saidInsteadOfAVersion(version)}`)
     record.harness.version = version.stdout.trim()
-    const prompt = yield* readTextAsNodeDoes(job.prompt_path)
+    const prompt = yield* readTextKeepingBom(job.prompt_path)
     yield* fs.writeFileString(join(job.output_dir, "prompt.txt"), prompt)
     yield* fs.writeFileString(join(raw, "transcript.jsonl"), "")
     yield* fs.writeFileString(join(raw, "stderr.log"), "")
@@ -666,7 +618,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     }
     if (Result.isFailure(agentsCopied)) record.omitted.push({ path: "raw/agents", reason: "Export incomplete; the workspace stays in the run store" })
     for (const [directory, count] of keptInStore) {
-      record.omitted.push({ path: `raw/workspace/${directory}`, reason: `Generated cache/corpus retained in the run store (${count} new or changed ${count === 1 ? "file" : "files"})` })
+      record.omitted.push({ path: `raw/workspace/${directory}`, reason: `Generated cache/corpus retained in the run store (${counted(count, { one: "new or changed file", many: "new or changed files" })})` })
     }
     if (!stopped) return
     yield* logBestEffort("Workspace export stopped at the time limit.")

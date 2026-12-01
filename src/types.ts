@@ -58,6 +58,7 @@ export const Usage = Schema.Struct({
 export type Usage = Types.DeepMutable<typeof Usage.Type>
 
 const HarnessEnd = Schema.Literals(["completed", "error", "timeout"])
+export type HarnessEnd = typeof HarnessEnd.Type
 
 export const Continuation = Schema.Struct({
   trigger: Schema.Literal("missing-report"),
