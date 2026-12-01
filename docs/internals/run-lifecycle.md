@@ -18,7 +18,7 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 - The engine calls `launch` in a region that cannot be interrupted. An executor marks with `Effect.interruptible` the steps that come before the first request after which the platform can have the run. From that request on, it marks nothing, so the runtime ID reaches the engine. An executor that marks no step makes the whole launch wait for its answer.
 - `observe` answers with one of four cases. `Completed` carries the completion record of the worker, and the exit code of the runtime does not matter then. `Alive` means that the runtime runs. `Exited` carries the exit code of a runtime that ended without a completion record. `Unknown` means that the platform knows no runtime of the run.
 - `downloadOutputs` copies the `outputs` directory of the worker to a local directory and returns the paths that it had to leave out.
-- `cancel` asks the worker to stop and enforces the grace period of five minutes. The store is kept. The answer is `runtime-unknown` when the platform knows no runtime of the run, so nothing was asked to stop. A runtime that has already ended is known, and the answer is `stop-requested`.
+- `cancel` asks the worker to stop and enforces the grace period of five minutes. The store is kept. The answer is `runtime-unknown` when the platform knows no runtime of the run, so nothing was asked to stop. A runtime that has already ended is known, and the answer is `stop-requested`. The engine fails `cancel` with `CancelFoundNoRuntime` only when the answer `runtime-unknown` comes for a `running` run. Before the hand-over to the executor no runtime exists, so for a `launching` run that answer is expected: the request is recorded, and no line is written to stderr.
 - `recoverRecords` reads run records from the stores that the platform still has. It launches nothing.
 - Every executor mounts the store of a run at `/run-data` in the runtime. The worker command first copies the staged runtime to `/opt/ultrafuzz` and runs it from there, so the worker never runs from a mount that the run can write.
 - The executor block of a new record holds the settings of the configuration and the handles that are known before the launch. Its `timeout_seconds` is the time that the run gets on that executor, which on Modal is 86,100 seconds at most. The prompt, the plan of the worker and the deadline all use the value of the record, so they agree. The container and the volume of a Docker run have the name `ultrafuzz-<run-id>`: Docker names share one namespace of the host, so they carry a prefix. A Modal Volume has the run ID as its name.
@@ -59,6 +59,7 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 ## Lost runs
 
 - An `Unknown` answer for a `running` run does not end the run. Other credentials, or another environment, give this answer for every run, and "lost" ends the work on a run. The record gets `unknown_since`, the time of the first such answer, and the run stays as it is until the answer has been the same for 30 minutes. Then it ends as `lost`. A cancelled run waits the same 30 minutes and ends as `cancelled`.
+- A cancelled run whose runtime exited without a completion record ends as `cancelled`, not as `error`, and keeps the exit code of the runtime.
 - An answer that knows the run again removes `unknown_since`, and the count starts anew.
 - A `launching` run has no `unknown_since`. Its 30 minutes count from the hand-over to the executor (`started_at`), because the preparation before it can take longer.
 - Each engine writes the warning of an unknown run once for each row of such answers. A second command writes it again, with the minutes that are left.
@@ -78,6 +79,7 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 - A launch can write its last update during a collection. The run is then active again, and the result of the collection is dropped.
 - Publication reads the local package only. A new attempt needs no new download.
 - `ResultsMerged` means that the pull request of the run was merged and that the new package differs from the merged files. Merged results are never changed, so no new attempt can work. The publication is closed as `published` with the reason in `error`, and the run can settle. This holds only when a pull request is known: from the record, or from the failure itself for a record that has no URL (a recovered run, or a first publication that failed after the request was made). Without a known pull request the publication is `failed`.
+- A publication that succeeds removes the `error` of an earlier failed attempt. So a publication that is `published` and has an `error` is always one whose pull request was merged and that was not published again.
 
 ## Wait
 
@@ -90,6 +92,7 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 ## Watch
 
 - A stop request is a value. The watch looks at it before each run and races it against the pause. It never interrupts a status call, so the collection and the publication of the run in work are completed, and the watch returns its rows. A stop request that is there before the pause ends the pause at once.
+- The pause is an `Effect.sleep`. It lasts its full length also for an interval above 2^31 - 1 ms, which is the longest delay that a JavaScript timer holds: a timer that gets a longer delay ends at once (Bun 1.4.4 sets the delay to 1 ms). Effect sleeps for a longer time in parts of that length (`MAX_TIMER_MILLIS` in its internals).
 - With IDs the set of runs is fixed, and an ID of another form is an error of the caller. Without IDs each cycle reads the registry again and picks up new runs. Each record is read on its own, so one damaged record does not hide the other runs. The first cycle fails when the registry cannot be read, and a later cycle writes one line and goes on with the runs that it has.
 - A record that is absent or damaged ends the work on that run, because no retry repairs it. A damaged record is reported once.
 - The runs are refreshed oldest first. A run that already runs when the watch starts gets no `started` event.

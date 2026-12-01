@@ -27,6 +27,8 @@ Two lists in `package.json` belong to the lint, and one to the Effect diagnostic
 
 The lint allows two kinds of comment. One is `// @ts-expect-error: <reason>` in `tests/`. The other is a block of comments in `plugins/` that holds a link to a GitHub issue or pull request; the header of `plugins/ultrafuzz-task-guard.js` is the only one. Such a block is refused in every other directory. The source has no other comment. A reason that no name in the code can carry is on a page under `docs/internals/`. To change how strict an Effect diagnostic is, change its severity in the `plugins` block of `tsconfig.json`.
 
+The type check does not read `plugins/`, because `tsconfig.json` includes only `src`, `scripts` and `tests`. The tests of the task guard therefore load the file with a dynamic import and give it a type of their own.
+
 ## Layout of the source
 
 All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged error whose message is the sentence that the user reads. A seam that tests replace is a service. Its production layer is the member `layer` of the service class; the layer of the executor registry is in `src/application.ts`.
@@ -56,7 +58,7 @@ All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged err
 
 Two live tests are not part of `check`. **They create and delete real resources.** Each one cleans up only what it launched.
 
-The Docker integration test needs a real Docker Engine. It builds a small test image with a fake harness, clones one public repository, calls no model and uses no secret. It removes the containers and volumes of its own runs and leaves the test image on the host.
+The Docker integration test needs a real Docker Engine. It builds a small test image with a fake harness, clones one public repository, calls no model and uses no secret. It removes the containers and volumes of its own runs and leaves the test image on the host. This includes a launch that failed half-way: the engine writes the registry entry before the launch, so the cleanup finds the run in the registry of the test. The cleanup never touches a run that the listing form of `recover` registered and that the test did not launch.
 
 ```sh
 bun run build

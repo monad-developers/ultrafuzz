@@ -90,22 +90,23 @@ The worker is the program that runs inside the sandbox of a run. `scripts/build.
 
 ## The OpenCode task guard
 
-- `plugins/ultrafuzz-task-guard.js` is one plain JavaScript file without imports. It is copied into the image and into each run, and the worker writes its text into the native home of OpenCode.
+- `plugins/ultrafuzz-task-guard.js` is one plain JavaScript file without imports. It is copied into the image and into each run, and the worker writes its text into the native home of OpenCode. `plugins/` holds this file and no other, because the whole directory is copied into the image and into each run. A test pins this.
 - The worker registers the copy in the `plugin` list of the generated configuration, after the plugins of the profile. The copy is not in the `plugins` directory that OpenCode scans, so it is loaded once.
 - The file has one export. OpenCode registers every exported function, so a second export would run the guard twice.
 - The guard calls the client with `path` and `body` arguments, which is the form of the OpenCode 1.19 client.
+- The guard sends a continuation to the session of the subagent, with the agent, the model and the variant of the last user message of that session. Without an agent or a model there, it uses the agent of the task call and the model of the task result.
 - The guard is a workaround for subagent results that are empty or cut at the output limit. It can go when the two upstream issues that [Completion and timeouts](../completion.md) links are fixed and the shipped profile was run with the fix. The file starts with a comment that names the workaround, the condition to retire it and the two issue links. The file travels alone into each run store and each result package, where this page is not at hand.
 - The worker finds the file at `plugins/` beside the bundle, and from the source tree at `plugins/` above `src/`. A bundle without the file fails an OpenCode run before the harness starts.
 
 ## Sessions and usage
 
 - Claude Code and Codex keep session files in their native home. The worker copies them to `raw/sessions`. The redaction pass redacts them with the other outputs.
-- OpenCode keeps a database. The worker writes a snapshot of it to `state/opencode.snapshot.sqlite` and exports every session with `opencode export <id>`. All sessions of the private home belong to the run, so this includes the subagents. An exported session is redacted before it is written.
+- OpenCode keeps a database. The worker writes a snapshot of it to `state/opencode.snapshot.sqlite` and exports every session with `opencode export <id>`. All sessions of the private home belong to the run, so this includes the subagents. An exported session is redacted before it is written. The database lies in the run store, below the home of the harness. The worker opens it read-only, and `opencode export` then opens it again as the harness user. Both integration tests put a database in WAL mode in that place and check the two reads. That WAL is the journal mode of the real command is stated by the test fixtures and is not verified here.
 - Usage comes from the events of the lead session. For OpenCode the finished steps in the database replace it, and for Codex the token records of the native rollouts do.
 - The cost of a Codex run is the native token count at the prices of the OpenRouter catalog. This is the only request to the network that the worker makes. It is made only when one model was configured and observed and three seconds remain, and it has three seconds. The prices are kept in `raw/pricing.json`. A lookup that fails leaves the cost unknown and does not fail the run.
 
 ## Workspace export
 
 - The worker hashes every file of the unpacked source before the harness starts. After the run it copies each file that is new or changed to `raw/workspace`.
-- A file below a directory with the name of a cache, a corpus, a build output or a package environment is not copied. The record names each such directory once, with a file count.
+- A file below a directory with the name of a cache, a corpus, a build output or a package environment is not copied. The record names each such directory once, with a file count. When more than one directory on the path of a file has such a name, the record names the outermost one. A directory in which no file is new or changed gets no entry.
 - An entry that cannot be read or copied is counted, and the export goes on. The record has one entry for all of them, and the log has the first error.

@@ -58,7 +58,7 @@ A snapshot is the tree of one commit without each file and directory whose name 
 
 The walk knows whether it copies a fresh clone or a directory of the host.
 
-- A fresh clone holds no file of this machine, and the snapshot leaves the listed names out. So a link to such a name, for example into `node_modules`, only has no target, and it is kept. A link into `.git` is refused.
+- A fresh clone holds no file of this machine, and the snapshot leaves the listed names out. So a link to such a name, for example into `node_modules`, only has no target, and it is kept. A project can track such a link, for example the Foundry library of a project that uses both Hardhat and Foundry, and an `npm install` during the audit gives the link its target. A link into `.git` is refused.
 - A host directory is a path input or the checkout of a dependency. There a link to any listed name is refused.
 - In both, a link is refused when it is absolute, leaves the tree or needs more than 40 steps to resolve. The check follows link components only to validate them. It never reads a target.
 
@@ -92,7 +92,7 @@ From the clone on, a failure keeps the last 3000 characters of its sentence, wit
 
 ### The run directory in the results repository
 
-- `gh repo clone` makes the checkout, without files. Then only the directory of the run is checked out, so the cost of a publication does not grow with the runs that the repository already holds. A git that cannot do this checks out the whole tree.
+- `gh repo clone` makes the checkout, without files. Then only the directory of the run is checked out, so the cost of a publication does not grow with the runs that the repository already holds. The checkout is a sparse checkout in cone form, which also holds the files that lie directly in each parent directory, so a link on the path to the run directory is still seen and refused. A git that cannot do this checks out the whole tree. A git that has the sparse checkout command but fails to set the directory of the run can leave a sparse checkout of another directory behind, so the publication then turns the sparse checkout off and works with the whole tree.
 - The contents of the results repository are not trusted. A path is written only when no component of it is a link and each parent is a directory.
 - The file `.ultrafuzz-files.json` in the run directory lists the files that ultrafuzz wrote. A file that is not on the list belongs to another tool.
 - Every collision with a file of another tool is found before any file is changed.

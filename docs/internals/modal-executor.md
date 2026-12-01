@@ -63,6 +63,7 @@ The order is: client and credentials, app, image, staged runtime, check of the s
 - "A sandbox with the name of the run can exist" means every answer to the lookup by name except `NotFoundError`: a sandbox was found, or the lookup failed. The Volume is also counted as kept when its removal fails.
 - After an unanswered worker request Modal can have accepted the sandbox, and a lookup by name can be too early to show it. So the Volume is kept without a lookup.
 - `LaunchNotStarted` lets the engine end the run at once. `LaunchUnconfirmed` keeps the run open.
+- Before the upload each staged directory gets mode 0755, and each staged file gets 0755 when it has an execute bit and 0644 otherwise. A link inside the staged run is kept with its target. A link whose target is absolute or outside the staged run refuses the launch, and so does an entry that is no file, directory or link.
 - The steps from the secret to the worker sandbox cannot be interrupted. An interruption that arrives there waits for the answer of Modal. The sandbox ID then reaches the engine, which writes it to the record before the interruption takes effect. The executor marks the steps before the secret as interruptible, also for the engine, which allows no interruption while it asks: an interruption there stops the helper and keeps the Volume. The removal of the Volume after a refused worker request can be interrupted too.
 - The key of the model goes to Modal as a secret of the sandbox request only.
 - The limits of the worker sandbox equal its reservations, so the audit cannot use, and be billed for, more than the configured size.
@@ -70,7 +71,7 @@ The order is: client and credentials, app, image, staged runtime, check of the s
 ## Helper sandboxes
 
 - A helper is a resource with a scope. Its release stops it and then detaches the handle, on every path, also after an interruption.
-- A helper that wrote to the Volume is stopped with a wait for its end. A helper with a read-only mount is stopped without a wait.
+- A helper that wrote to the Volume is stopped with a wait for its end, because Modal commits the Volume when the sandbox ends, and a stop without a wait returns when the stop was requested (`terminate`, lines 78127 to 78135). The commit at the end of a sandbox is one of the facts about Modal's servers below. The fake client of the tests models it; it is not verified against Modal. A helper with a read-only mount is stopped without a wait.
 - The release has a limit: 15 minutes for the stop with a wait, 2 minutes for the stop without one. A stop that passes its limit stays an open request.
 - A stop that fails or passes its limit writes one line to stderr and does not change the result of the operation: the first error stays the error, and a result stays the result. Modal ends the helper after its lifetime in any case, because its command is `sleep` and its timeout is the same time.
 - A helper command has a time limit in every call. Without one the SDK waits for ever when the helper ends under the command.
@@ -78,12 +79,14 @@ The order is: client and credentials, app, image, staged runtime, check of the s
 ## Observing a run
 
 - The sandbox is looked up by its ID when the record has one, and then by the name of the run. Only "Modal does not know it" moves on to the next lookup. Every handle is detached once.
+- `sandboxes.fromId` of the SDK sends no request (lines 77255 to 77257). So a sandbox that Modal does not know fails at the first request on its handle, which is `poll`.
+- The SDK gives 124 as the exit code of a sandbox that Modal ended at its timeout and 137 for a sandbox that was stopped, whatever exit code the result holds (`getReturnCode`, lines 77529 to 77539).
 - While the sandbox runs, the executor looks at its store once a minute at most. It stops a sandbox whose completion record is older than 60 seconds, and a cancelled one whose `cancelled` marker is older than 360 seconds. A stop that fails is tried again after the next minute.
 - The store is read through a read-only helper when the sandbox has ended, when Modal does not know a sandbox that the record names, and once a minute for a launch that has no sandbox yet.
-- After a worker has ended, and while the host has not ended the run, the completion record is looked for up to six times, with the retry pause and a reload of the Volume between two looks. A run that the host has already ended, a launch without a sandbox and a sandbox that Modal does not know get one look.
+- After a worker has ended, and while the host has not ended the run, the completion record is looked for up to six times, with the retry pause and a reload of the Volume between two looks. A run that the host has already ended, a launch without a sandbox and a sandbox that Modal does not know get one look. A damaged completion record ends the looks at once, without a reload, because a new read cannot repair it.
 - When Modal knows no sandbox but `run.json` in the store is young, the run counts as alive.
 - A worker that ended with an error and without a completion record gets the last 40 entries of its sandbox output printed, 4,000 characters at most. A failure to read them changes nothing.
-- The line "Modal does not know sandbox ..." is written once for each unbroken row of such answers for a run. An answer that knows the run arms the line again.
+- The line "Modal does not know sandbox ..." is written once for each unbroken row of such answers for a run. An answer that knows the run arms the line again. Without this rule `wait` would write the line at each poll, which is every 5 seconds for the 30 minutes before the run is recorded as lost.
 
 ## Collecting outputs
 
@@ -91,17 +94,20 @@ The order is: client and credentials, app, image, staged runtime, check of the s
 - The destination directory is created before the first copy. After a failed copy the SDK removes a directory that it had to create (lines 75613 and 75632 to 75634), and that directory would be the directory of the run.
 - Each collection writes a part file with its own random name, so a copy of an earlier collection that ends late cannot replace the part of a later one.
 - When a collection ends, it removes its archive, every part file beside the destination and every temporary file of the SDK there (`.modal-sandbox-fs-tmp-*`), also what an earlier process left. A removal that fails or takes longer than a minute is given up and does not change the result of the collection.
-- The archive is read twice. The first read checks every name and fails the collection for a name that could leave the destination. The second read writes regular files and directories only, with modes 0644 and 0755. A name with a backslash or a control character is left out and recorded.
+- The archive is read twice. The first read checks every name and fails the collection for a name that could leave the destination. The second read writes regular files and directories only, with modes 0644 and 0755. A name with a backslash or a control character is left out and recorded. A link in the archive is never created, so an entry below the name of a link is written as a plain file in a plain directory.
 
 ## Recovering runs
 
 - The SDK has no listing of Volumes: `VolumeService` has `fromName`, `ephemeral` and `delete` only (lines 76001 to 76095). The executor calls the typed request `volumeList` of the control-plane client and follows it with `createdBefore`.
 - A listing skips a Volume whose record is damaged and writes one line. A run that is named fails loudly.
+- For each Volume `recover` reads `complete.json`, and `run.json` only when the first is absent. A record that names another run, another Volume or another executor gives nothing, and so does a listed Volume that no longer exists.
 
 ## Image build
 
 - The SDK does not retry the request that waits for a build. Its retry step passes a call with a response stream on without a retry (line 79297), and the wait is the stream `imageJoinStreaming` (lines 66388 to 66395 and 69135). The executor tries a build up to five times when the stream breaks with one of the five gRPC codes.
 - One build runs for each app and image of an executor. Callers that arrive while it runs wait for the same build. A failed build is forgotten, so the next launch builds again.
+- For an image that is built from the Dockerfile the SDK sends two image requests: the base image first, then all instructions as one layer on top of it.
+- The Dockerfile is read line by line, after each line that ends with a backslash is joined with the next one. The body of a here-document would be read as instructions, so the worker Dockerfile of the repository has none, and a test checks that.
 
 ## Facts about Modal's servers
 
@@ -113,3 +119,4 @@ The code depends on these facts about the Modal service. The source of the SDK c
 - A page of `volumeList` holds at most 100 Volumes, newest first. The code assumes it. No observation with a date is on record; not re-verified.
 - Modal copies one file of at most 5 GiB out of a sandbox. [Results](../results.md) calls this measured, without a date; not re-verified.
 - Modal ends every sandbox after 24 hours at most. Stated by [Executors](../executors.md), without a date; not re-verified.
+- On a version 2 Volume the harness user can run a new file from the workspace and from its home, can take an exclusive file lock there, and can keep a session database in WAL mode. Build tools and package caches of an audit need the first two, and the test fixture gives the database the place and the journal mode of the OpenCode command. The Modal integration test (`bun run test:modal`) asserts all three. [Executors](../executors.md) says that this test passes on a real account, without a date; not re-verified.

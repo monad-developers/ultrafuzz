@@ -26,7 +26,7 @@ Global options: `--home <directory>`, `--json`, `--help` (or `-h`), `--version`,
 
 | Command | Option | Meaning |
 | --- | --- | --- |
-| `launch` | `--repository <alias>` | Alternative to the positional alias. |
+| `launch` | `--repository <alias>` | Alternative to the positional alias. Both can be given when they name the same repository. Two different names are refused with `Specify the repository once.` |
 | `launch` | `--label <name>` | Groups repeated configurations. Letters, digits, dots, underscores and hyphens. |
 | `launch` | `--profile <name>` | Profile name. The default is `audit_profile` in the configuration, or `v2/pareto` without it. |
 | `launch` | `--executor <name>` | `docker` or `modal`. The default is `executor` in the configuration. |
