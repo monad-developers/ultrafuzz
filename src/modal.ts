@@ -967,7 +967,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     return observationOf(seen)
   }, failingAsExecutor)
 
-  const makeDirectoryThatAFailedSdkCopyWouldRemove = (directory: string) => failInSystemWords(fs.makeDirectory(directory, { recursive: true }))
+  const makeDestinationSoThatAFailedCopyRemovesNothing = (directory: string) => failInSystemWords(fs.makeDirectory(directory, { recursive: true }))
 
   const removeLeftoverCopyFiles = Effect.fn("ModalExecutor.removeLeftoverCopyFiles")(function*(archive: string) {
     const directory = dirname(archive)
@@ -1005,7 +1005,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     const archive = `${destination}.tar`
     const part = `${archive}.${randomBytes(4).toString("hex")}.part`
     yield* Effect.addFinalizer(() => Effect.ignore(Effect.timeoutOption(removeLeftoverCopyFiles(archive), LOCAL_CLEANUP_TIMEOUT)))
-    yield* makeDirectoryThatAFailedSdkCopyWouldRemove(destination)
+    yield* makeDestinationSoThatAFailedCopyRemovesNothing(destination)
 
     const packedCopiedAndUnpacked = Effect.gen(function*() {
       yield* Effect.catchIf(
