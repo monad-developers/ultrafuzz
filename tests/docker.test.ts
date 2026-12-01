@@ -11,7 +11,7 @@ import { settled } from "../src/reconciler";
 import { readRun } from "./support/workspace";
 import type { Config } from "../src/config";
 import type { RunRecord, WorkerJob } from "../src/types";
-import { runWorker } from "../src/worker";
+import { runWorker } from "./support/worker";
 
 const temporary: string[] = [];
 const saved = { path: process.env.PATH, key: process.env.OPENROUTER_API_KEY };

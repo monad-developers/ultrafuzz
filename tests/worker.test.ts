@@ -4,8 +4,10 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSyn
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { c as createTar } from "tar";
-import { boundRecord, deadlines, nonemptyReport, removeProjectCustomizations, runWorker } from "../src/worker";
-import { codexPricingModelMatches, harnessCommand, harnessUser, prepareHarness, profileEnvironment, usageFromEvents } from "../src/harnesses";
+import { boundRecord } from "../src/worker";
+import { harnessCommand, harnessUser } from "../src/harnesses";
+import { usageFromEvents } from "../src/harness-adapters";
+import { codexPricingModelMatches, deadlines, nonemptyReport, prepareHarness, profileEnvironment, removeProjectCustomizations, runWorker } from "./support/worker";
 import type { WorkerJob } from "../src/types";
 
 const temporary: string[] = [];
@@ -404,7 +406,7 @@ describe("worker execution contract", () => {
     expect(record.publication.state).toBe("disabled");
     expect(JSON.parse(readFileSync(join(root, "complete.json"), "utf8")).collection.state).toBe("failed");
   });
-  test("native configs keep host credentials out and select OpenRouter", () => {
+  test("native configs keep host credentials out and select OpenRouter", async () => {
     // The host credentials are set here, so the test fails when the harness environment takes them from the worker's own.
     const sentinels = { MODAL_TOKEN_ID: "sentinel-modal-token-id", MODAL_TOKEN_SECRET: "sentinel-modal-token-secret", GITHUB_TOKEN: "sentinel-github-token", GH_TOKEN: "sentinel-gh-token" };
     const saved = Object.fromEntries(Object.keys(sentinels).map(name => [name, process.env[name]]));
@@ -412,7 +414,7 @@ describe("worker execution contract", () => {
     const texts = (directory: string): string => readdirSync(directory, { withFileTypes: true }).map(entry => entry.isDirectory() ? texts(join(directory, entry.name)) : entry.isFile() ? readFileSync(join(directory, entry.name), "latin1") : "").join("\n");
     try {
       for (const harness of ["claude-code", "opencode", "codex"] as const) {
-        const { root, job } = jobFixture(harness); const context = prepareHarness(root, job, "secret");
+        const { root, job } = jobFixture(harness); const context = await prepareHarness(root, job, "secret");
         expect(context.env.MODAL_TOKEN_SECRET).toBeUndefined(); expect(context.env.GITHUB_TOKEN).toBeUndefined();
         // No variable of the harness and no file that was written for it holds a host credential.
         const written = `${Object.values(context.env).join("\n")}\n${texts(root)}`;
@@ -424,18 +426,18 @@ describe("worker execution contract", () => {
       }
     } finally { for (const [name, value] of Object.entries(saved)) if (value === undefined) delete process.env[name]; else process.env[name] = value; }
   });
-  test("a profile config fragment wins over the generated configuration, as docs/profiles.md says", () => {
+  test("a profile config fragment wins over the generated configuration, as docs/profiles.md says", async () => {
     // A profile is trusted: its fragment can change the model and the provider route. If this changes, change docs/profiles.md too.
     const { root, job } = jobFixture("opencode");
     mkdirSync(join(job.profile_dir, "config"));
     writeFileSync(join(job.profile_dir, "config/opencode.json"), JSON.stringify({ model: "other/model", provider: { openrouter: { options: { baseURL: "https://example.invalid/v1" } } } }));
-    const config = JSON.parse(readFileSync(prepareHarness(root, job, "secret").configPath, "utf8"));
+    const config = JSON.parse(readFileSync((await prepareHarness(root, job, "secret")).configPath, "utf8"));
     expect(config).toMatchObject({ model: "other/model", permission: "allow", provider: { openrouter: { options: { baseURL: "https://example.invalid/v1", apiKey: "{env:OPENROUTER_API_KEY}" } } } });
   });
-  test("source customizations are removed only from disposable tree", () => {
+  test("source customizations are removed only from disposable tree", async () => {
     const { job } = jobFixture(); mkdirSync(join(job.workspace, "nested/.agents"), { recursive: true });
     writeFileSync(join(job.workspace, "nested/AGENTS.md"), "malicious instructions"); writeFileSync(join(job.workspace, "nested/source.sol"), "code");
-    removeProjectCustomizations(job.workspace);
+    await removeProjectCustomizations(job.workspace);
     expect(existsSync(join(job.workspace, "nested/.agents"))).toBe(false);
     expect(existsSync(join(job.workspace, "nested/AGENTS.md"))).toBe(false);
     expect(existsSync(join(job.workspace, "nested/source.sol"))).toBe(true);

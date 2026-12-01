@@ -1,403 +1,765 @@
-import { spawn, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, constants, createReadStream, chmodSync, chownSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { StringDecoder } from "node:string_decoder";
-import { dirname, join, resolve, relative } from "node:path";
-import { x as extractTar } from "tar";
-import { stringify as yaml } from "yaml";
-import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
-import { Effect } from "effect";
-import { FileSystemFailure } from "./files";
-import { redactDirectory as redactDirectoryInEffect, redactText } from "./redaction";
-import { captureCommand, copyDirectory, exportSessions, files, harnessCommand, harnessUser, isObject, prepareHarness, sessionFromEvent, usageFromEvents, type HarnessContext } from "./harnesses";
-import type { RunRecord, WorkerJob } from "./types";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { createHash } from "node:crypto"
+import { dirname, join, relative, resolve } from "node:path"
+import { StringDecoder } from "node:string_decoder"
+import { Cause, Clock, Console, Context, DateTime, Deferred, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema, type Scope, Semaphore, Stream } from "effect"
+import { stringify as yaml } from "yaml"
+import { failInSystemWords, type FileSystemFailure } from "./files"
+import { type HarnessEvent, isAccountingEvent, sessionFromEvent, usageFromEvents } from "./harness-adapters"
+import {
+  asThrownByTheSystem,
+  capture,
+  defectAsFailure,
+  HARNESS_UID,
+  pathExists,
+  copyDirectory,
+  copyReplacingWhatIsThere,
+  exportSessions,
+  harnessCommand,
+  type HarnessContext,
+  harnessUser,
+  prepareHarness,
+  readTextAsNodeDoes,
+  regularFilesBelow,
+  WorkerEnvironment
+} from "./harnesses"
+import { redactDirectory, redactText } from "./redaction"
+import { ProcessExit, runMain, Stop } from "./runtime"
+import { extractSourceArchive } from "./source-archive"
+import { type Command, exitCode, type Handle, type PipeError, Subprocess } from "./subprocess"
+import { checked, type Continuation, Harness, type RunRecord, type WorkerJob } from "./types"
 
-const minute = 60_000;
-/** Generated directories and package environments that stay in the run store. The record names each directory once, with a file count. */
-const generated = new Set(["corpus", "corpus-replay", "cache", "cache_forge", "out", "artifacts", "crytic-export", "typechain-types", ".venv", "venv", ".tox", "__pycache__", "site-packages"]);
-/** A reader refuses a record above 16 MiB. The worker keeps its own far below that. */
-const RECORD_LIMIT = 1024 * 1024;
-export interface WorkerLimits {
-  /** Milliseconds between a stop request and the forced end of the runtime. Both executors use five minutes. */
-  grace: number;
-  /** Milliseconds for each sync command at the end. It does not depend on the deadline. */
-  sync: number;
-  /** Ends the process when a cancelled worker is still alive after the grace period. */
-  exit: (code: number) => void;
-  /** Milliseconds between two points at which the workspace export, which is synchronous, lets signals and timers run. */
-  breath: number;
+const MINUTE_MS = 60_000
+
+export interface WorkerLimitValues {
+  readonly stopGrace: Duration.Duration
+  readonly syncTimeout: Duration.Duration
+  readonly exportYieldInterval: Duration.Duration
+  readonly exitAfterGrace: (code: number) => void
 }
-const defaultLimits: WorkerLimits = { grace: 5 * minute, sync: 20_000, exit: (code) => process.exit(code), breath: 200 };
-export interface Deadlines { initial: number; continuation: number; export: number }
-/** Production runs reserve 20 minutes for continuation and 10 for export, within one absolute deadline. */
-export function deadlines(start: number, end: number, configuredDuration = end - start): Deadlines {
-  if (!Number.isFinite(end) || end <= start) throw new Error("Run deadline is invalid or already expired");
-  if (!Number.isFinite(configuredDuration) || configuredDuration <= 0) throw new Error("Configured timeout must be positive");
-  const scale = Math.min(1, configuredDuration / (60 * minute));
-  return { initial: end - 30 * minute * scale, continuation: end - 10 * minute * scale, export: end };
+
+export const WorkerLimits = Context.Reference<WorkerLimitValues>("ultrafuzz/WorkerLimits", {
+  defaultValue: () => ({
+    stopGrace: Duration.minutes(5),
+    syncTimeout: Duration.seconds(20),
+    exportYieldInterval: Duration.millis(200),
+    exitAfterGrace: (code) => {
+      process.exit(code)
+    }
+  })
+})
+
+const HEARTBEAT_MS = 10_000
+const VERSION_CHECK_LIMIT_MS = 10_000
+const STOP_OR_CUTOFF_LOOK_MS = 200
+const KILL_AFTER_UNHEEDED_TERMINATE_MS = 5_000
+const KILL_GROUP_AFTER_LEAD_EXIT_MS = 1_000
+const SESSION_EXPORT_SHARE_MS = 8 * MINUTE_MS
+const SESSION_EXPORT_SHARE_AFTER_STOP_MS = 4 * MINUTE_MS
+const EXPORT_SHARE_OF_GRACE = 1 / 2
+const REDACTION_SHARE_OF_GRACE = 1 / 10
+const EXPORT_TIME_WITHOUT_A_PLAN_MS = MINUTE_MS
+const SHORTEST_USEFUL_CONTINUATION_MINUTES = 5
+
+const FULL_SCALE_RUN_MS = 60 * MINUTE_MS
+const CONTINUATION_WINDOW_MS = 20 * MINUTE_MS
+const EXPORT_WINDOW_MS = 10 * MINUTE_MS
+
+export interface Deadlines {
+  readonly initial: number
+  readonly continuation: number
+  readonly export: number
 }
-function atomicJson(path: string, value: unknown): void {
-  mkdirSync(dirname(path), { recursive: true });
-  const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  renameSync(temporary, path);
+
+export class DeadlineRefused extends Schema.TaggedError<DeadlineRefused>()("DeadlineRefused", {
+  fault: Schema.Literals(["deadline", "configured-timeout"])
+}) {
+  override get message() {
+    return this.fault === "deadline" ? "Run deadline is invalid or already expired" : "Configured timeout must be positive"
+  }
 }
-const now = () => new Date().toISOString();
-/** Shorten a record that is too large for its readers: a long error text is cut, and a long list of omitted paths is cut and counted. */
-export function boundRecord(record: RunRecord, limit = RECORD_LIMIT): RunRecord {
-  const size = () => Buffer.byteLength(JSON.stringify(record, null, 2));
-  if (size() <= limit) return record;
-  if (record.error && record.error.length > 4000) record.error = `${record.error.slice(0, 4000)} [shortened]`;
-  const all = record.omitted;
+
+export const deadlines = (run: { readonly start: number; readonly end: number; readonly configuredDuration: number }): Result.Result<Deadlines, DeadlineRefused> => {
+  const { start, end, configuredDuration } = run
+  if (!Number.isFinite(end) || end <= start) return Result.fail(new DeadlineRefused({ fault: "deadline" }))
+  if (!Number.isFinite(configuredDuration) || configuredDuration <= 0) return Result.fail(new DeadlineRefused({ fault: "configured-timeout" }))
+  const scale = Math.min(1, configuredDuration / FULL_SCALE_RUN_MS)
+  return Result.succeed({ initial: end - (CONTINUATION_WINDOW_MS + EXPORT_WINDOW_MS) * scale, continuation: end - EXPORT_WINDOW_MS * scale, export: end })
+}
+
+const COMPLETION_RECORD_MAX_BYTES = 1024 * 1024
+const LONGEST_ERROR_IN_A_LARGE_RECORD = 4000
+
+export const boundRecord = (record: RunRecord, limit = COMPLETION_RECORD_MAX_BYTES): RunRecord => {
+  const size = (): number => Buffer.byteLength(JSON.stringify(record, null, 2))
+  if (size() <= limit) return record
+  if (record.error !== undefined && record.error.length > LONGEST_ERROR_IN_A_LARGE_RECORD) {
+    record.error = `${record.error.slice(0, LONGEST_ERROR_IN_A_LARGE_RECORD)} [shortened]`
+  }
+  const all = record.omitted
   for (let keep = all.length; size() > limit && keep > 0;) {
-    keep = Math.floor(keep / 2);
-    record.omitted = [...all.slice(0, keep), { path: ".", reason: `${all.length - keep} more omitted entries are not listed; the files stay in the run store` }];
+    keep = Math.floor(keep / 2)
+    record.omitted = [...all.slice(0, keep), { path: ".", reason: `${all.length - keep} more omitted entries are not listed; the files stay in the run store` }]
   }
-  return record;
+  return record
 }
-/** The result of `work`, or null when it is not done at `cutoff`. The work is not stopped: the caller ends the process later. */
-async function before<T>(cutoff: number, work: Promise<T>): Promise<T | null> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  work.catch(() => {}); // A failure after the cutoff has no reader.
-  try { return await Promise.race([work, new Promise<null>((done) => { timer = setTimeout(() => done(null), Math.max(0, cutoff - Date.now())); })]); }
-  finally { clearTimeout(timer); }
-}
-const redactDirectory = (root: string, secrets: string[], stop: () => boolean): Promise<number> =>
-  Effect.runPromise(Effect.provide(redactDirectoryInEffect({ root, secrets, stopBeforeNextFile: Effect.sync(stop) }), BunFileSystem.layer))
-    .catch((failure) => { throw failure instanceof FileSystemFailure ? failure.cause : failure; });
-const digest = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
-export function nonemptyReport(path: string): boolean {
-  try { const stat = lstatSync(path); return stat.isFile() && stat.size > 0 && readFileSync(path, "utf8").trim().length > 0; } catch { return false; }
-}
-const customizationDirs = new Set([".claude", ".codex", ".opencode", ".agents"]);
-const customizationFiles = new Set(["CLAUDE.md", "AGENTS.md", "AGENTS.override.md", "opencode.json", "opencode.jsonc", ".mcp.json"]);
-/** Remove native project auto-discovery inputs from the disposable source snapshot, not the original repository. */
-export function removeProjectCustomizations(root: string): void {
-  for (const name of readdirSync(root)) {
-    const path = join(root, name), stat = lstatSync(path);
-    if (customizationDirs.has(name) || customizationFiles.has(name)) rmSync(path, { recursive: true, force: true });
-    else if (stat.isDirectory() && name !== ".git" && name !== "node_modules") removeProjectCustomizations(path);
+
+export class LaunchPrevented extends Schema.TaggedError<LaunchPrevented>()("LaunchPrevented", {
+  by: Schema.Literals(["stop-before-launch", "missing-key", "stop-or-cutoff-during-source-preparation", "stop-or-cutoff-before-launch"])
+}) {
+  override get message() {
+    switch (this.by) {
+      case "stop-before-launch":
+        return "Cancelled before harness launch"
+      case "missing-key":
+        return "OPENROUTER_API_KEY is required"
+      case "stop-or-cutoff-during-source-preparation":
+        return "Stopped during source preparation"
+      case "stop-or-cutoff-before-launch":
+        return "Stopped before harness launch"
+      default:
+        return this.by satisfies never
+    }
   }
 }
-function grantWorkerAccess(path: string): void {
-  if (!existsSync(path) || process.getuid?.() !== 0) return;
-  const stat = lstatSync(path);
-  if (stat.isSymbolicLink()) return;
-  chownSync(path, 10001, 10001);
-  if (stat.isDirectory()) {
-    chmodSync(path, stat.mode | 0o700);
-    for (const name of readdirSync(path)) grantWorkerAccess(join(path, name));
+
+export class HarnessUnavailable extends Schema.TaggedError<HarnessUnavailable>()("HarnessUnavailable", { said: Schema.String }) {
+  override get message() {
+    return `Harness unavailable: ${this.said}`
   }
 }
-function readOnlyInputs(path: string): void {
-  if (!existsSync(path)) return;
-  const stat = lstatSync(path);
-  if (stat.isSymbolicLink()) return;
-  if (process.getuid?.() === 0) chownSync(path, 0, 0);
-  chmodSync(path, stat.isDirectory() ? 0o555 : 0o444);
-  if (stat.isDirectory()) for (const name of readdirSync(path)) readOnlyInputs(join(path, name));
+
+export class HarnessProcessFailed extends Schema.TaggedError<HarnessProcessFailed>()("HarnessProcessFailed", { reason: Schema.String }) {
+  override get message() {
+    return this.reason
+  }
 }
-/**
- * Open a log for appending. The worker can be root, and the harness user owns the directory. A link at the
- * path is refused, so code that the harness runs cannot point the write at another file, such as the completion record.
- */
-const openLog = (path: string) => openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_NOFOLLOW, 0o644);
-function signalGroup(child: ChildProcess, signal: NodeJS.Signals): void {
-  if (!child.pid) return;
-  try { process.kill(-child.pid, signal); } catch { /* Already gone. */ }
+
+export class JobNotJson extends Schema.TaggedError<JobNotJson>()("JobNotJson", { cause: Schema.Defect() }) {
+  override get message() {
+    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+  }
 }
-/** Keep a trailing key-length window so a credential split across chunks never reaches disk. */
-function redactingSink(file: number, key: string, onRedaction: (count: number) => void) {
-  const decoder = new StringDecoder("utf8");
-  let pending = "";
-  const flush = (final: boolean) => {
-    if (key) { const parts = pending.split(key); onRedaction(parts.length - 1); pending = parts.join("[REDACTED]"); }
-    let count = final ? pending.length : Math.max(0, pending.length - Math.max(0, key.length - 1));
-    // A cut between the two halves of one character would write each half as U+FFFD. The first half waits for the second.
-    if (!final && count > 0 && (pending.charCodeAt(count - 1) & 0xfc00) === 0xd800) count--;
-    if (count) appendFileSync(file, pending.slice(0, count));
-    pending = pending.slice(count);
-  };
-  return { write: (chunk: Buffer) => { pending += decoder.write(chunk); flush(false); }, end: () => { pending += decoder.end(); flush(true); } };
+
+export class JobInvalid extends Schema.TaggedError<JobInvalid>()("JobInvalid", { path: Schema.String }) {
+  override get message() {
+    return `Invalid worker job: ${this.path}`
+  }
 }
-async function extractSource(archive: string, workspace: string, cancelled: () => boolean, cutoff: number): Promise<void> {
-  const unpack = extractTar({ cwd: workspace, preservePaths: false });
-  const source = createReadStream(archive);
-  await new Promise<void>((resolvePromise, reject) => {
-    const timer = setInterval(() => {
-      if (cancelled() || Date.now() >= cutoff) { source.destroy(); unpack.abort(new Error(cancelled() ? "Cancelled during source preparation" : "Timed out preparing source")); }
-    }, 100);
-    unpack.once("close", () => { clearInterval(timer); resolvePromise(); });
-    unpack.once("error", (error) => { clearInterval(timer); source.destroy(); reject(error); });
-    source.once("error", (error) => { clearInterval(timer); unpack.abort(error); reject(error); });
-    source.pipe(unpack);
-  });
+
+const PropertiesThatACompletionRecordNeeds = Schema.Struct({
+  harness: Schema.Struct({ name: Harness }),
+  omitted: Schema.Array(Schema.Unknown)
+})
+
+const PropertiesThatTheWorkerChecks = Schema.Struct({
+  output_dir: Schema.String,
+  record: PropertiesThatACompletionRecordNeeds
+})
+
+const hasWhatACompletionRecordNeeds = checked(PropertiesThatACompletionRecordNeeds)
+const hasWhatTheWorkerChecks = checked(PropertiesThatTheWorkerChecks)
+
+const isTrustedAsRunRecord = (stored: unknown): stored is RunRecord => hasWhatACompletionRecordNeeds(stored)
+const isTrustedAsWorkerJob = (staged: unknown): staged is WorkerJob => hasWhatTheWorkerChecks(staged)
+
+const stagedJob = Effect.fn("Worker.stagedJob")(function*(root: string) {
+  const path = join(root, "job.json")
+  const text = yield* readTextAsNodeDoes(path)
+  const staged = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => new JobNotJson({ cause }) })
+  if (!isTrustedAsWorkerJob(staged)) return yield* new JobInvalid({ path })
+  return staged
+})
+
+const redactedCopy = (record: RunRecord, key: string): unknown => JSON.parse(redactText(JSON.stringify(record), [key]).text)
+
+const epochMillisOf = (stamp: string): number => Date.parse(stamp)
+
+const workerIsRoot = (): boolean => process.getuid?.() === 0
+
+const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
+
+export const nonemptyReport = Effect.fn("Worker.nonemptyReport")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  const written = Effect.gen(function*() {
+    const info = yield* fs.lstat(path)
+    return info.type === "File" && Number(info.size) > 0 && (yield* fs.readFileString(path)).trim().length > 0
+  })
+  return yield* Effect.orElseSucceed(written, () => false)
+})
+
+const autoDiscoveredDirectoryNames = new Set([".claude", ".codex", ".opencode", ".agents"])
+const autoDiscoveredFileNames = new Set(["CLAUDE.md", "AGENTS.md", "AGENTS.override.md", "opencode.json", "opencode.jsonc", ".mcp.json"])
+const directoriesThatAreNotSource = new Set([".git", "node_modules"])
+
+export const removeHarnessAutoDiscoveryInputs: (snapshotRoot: string) => Effect.Effect<void, FileSystemFailure, FileSystem.FileSystem> = Effect.fn(
+  "Worker.removeHarnessAutoDiscoveryInputs"
+)(
+  function*(snapshotRoot: string) {
+    const fs = yield* FileSystem.FileSystem
+    for (const name of yield* fs.readDirectory(snapshotRoot)) {
+      const path = join(snapshotRoot, name)
+      const info = yield* fs.lstat(path)
+      if (autoDiscoveredDirectoryNames.has(name) || autoDiscoveredFileNames.has(name)) yield* fs.remove(path, { recursive: true, force: true })
+      else if (info.type === "Directory" && !directoriesThatAreNotSource.has(name)) yield* removeHarnessAutoDiscoveryInputs(path)
+    }
+  },
+  failInSystemWords
+)
+
+const OWNER_ACCESS = 0o700
+
+const giveToHarnessUser: (path: string) => Effect.Effect<void, FileSystemFailure, FileSystem.FileSystem> = Effect.fn("Worker.giveToHarnessUser")(
+  function*(path: string) {
+    const fs = yield* FileSystem.FileSystem
+    if (!workerIsRoot() || !(yield* pathExists(path))) return
+    const info = yield* fs.lstat(path)
+    if (info.type === "SymbolicLink") return
+    yield* fs.chown(path, HARNESS_UID, HARNESS_UID)
+    if (info.type !== "Directory") return
+    yield* fs.chmod(path, info.mode | OWNER_ACCESS)
+    for (const name of yield* fs.readDirectory(path)) yield* giveToHarnessUser(join(path, name))
+  },
+  failInSystemWords
+)
+
+const makeReadOnlyForHarness: (path: string) => Effect.Effect<void, FileSystemFailure, FileSystem.FileSystem> = Effect.fn("Worker.makeReadOnlyForHarness")(
+  function*(path: string) {
+    const fs = yield* FileSystem.FileSystem
+    if (!(yield* pathExists(path))) return
+    const info = yield* fs.lstat(path)
+    if (info.type === "SymbolicLink") return
+    if (workerIsRoot()) yield* fs.chown(path, 0, 0)
+    yield* fs.chmod(path, info.type === "Directory" ? 0o555 : 0o444)
+    if (info.type === "Directory") for (const name of yield* fs.readDirectory(path)) yield* makeReadOnlyForHarness(join(path, name))
+  },
+  failInSystemWords
+)
+
+type WalkStep = "continue" | "stop"
+
+const eachWorkspaceFile = <E, R>(walk: {
+  readonly root: string
+  readonly onUnreadable: (failure: FileSystemFailure) => Effect.Effect<void, E, R>
+  readonly visit: (path: string) => Effect.Effect<WalkStep, E, R>
+}): Effect.Effect<WalkStep, E, R | FileSystem.FileSystem> => {
+  const below: (directory: string) => Effect.Effect<WalkStep, E, R | FileSystem.FileSystem> = Effect.fn("Worker.eachWorkspaceFile")(function*(directory: string) {
+    const fs = yield* FileSystem.FileSystem
+    const listed = yield* Effect.result(failInSystemWords(fs.readDirectory(directory)))
+    if (Result.isFailure(listed)) yield* walk.onUnreadable(listed.failure)
+    for (const name of Result.isSuccess(listed) ? listed.success : []) {
+      if (directoriesThatAreNotSource.has(name)) continue
+      const path = join(directory, name)
+      const info = yield* Effect.result(failInSystemWords(fs.lstat(path)))
+      if (Result.isFailure(info)) {
+        yield* walk.onUnreadable(info.failure)
+        continue
+      }
+      const step = info.success.type === "Directory" ? yield* below(path) : info.success.type === "File" ? yield* walk.visit(path) : "continue"
+      if (step === "stop") return "stop"
+    }
+    return "continue"
+  })
+  return below(walk.root)
 }
-interface InvocationResult { code: number | null; timedOut: boolean }
-export async function runInvocation(context: HarnessContext, prompt: string, cutoff: number, options: {
-  sessionId?: string;
-  cancelled: () => boolean;
-  onChild?: (child: ChildProcess | null) => void;
-  onEvent: (event: Record<string, any>) => void;
-  onRedaction?: (count: number) => void;
-}): Promise<InvocationResult> {
-  if (Date.now() >= cutoff || options.cancelled()) return { code: null, timedOut: Date.now() >= cutoff };
-  const command = harnessCommand(context, options.sessionId);
-  // Both logs are open before the harness starts and are written through their descriptors, so a later
-  // swap of the path changes nothing.
-  const logs = ["transcript.jsonl", "stderr.log"].map(name => openLog(join(context.raw, name)));
-  const closeLogs = () => { for (const file of logs.splice(0)) closeSync(file); };
-  const [transcript, stderr] = logs as [number, number];
-  let child: ChildProcess;
+
+const digest = Effect.fn("Worker.digest")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return createHash("sha256").update(yield* fs.readFile(path)).digest("hex")
+}, failInSystemWords)
+
+const storeOnlyDirectoryNames = new Set(["corpus", "corpus-replay", "cache", "cache_forge", "out", "artifacts", "crytic-export", "typechain-types", ".venv", "venv", ".tox", "__pycache__", "site-packages"])
+
+const openAppendRefusingLinks = Effect.fn("Worker.openAppendRefusingLinks")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return yield* fs.open(path, { flag: "a", mode: 0o644, noFollow: true })
+}, failInSystemWords)
+
+const HIGH_SURROGATE_MASK = 0xfc00
+const HIGH_SURROGATE = 0xd800
+
+const endsWithHighSurrogate = (text: string, length: number): boolean => length > 0 && (text.charCodeAt(length - 1) & HIGH_SURROGATE_MASK) === HIGH_SURROGATE
+
+export interface SafeCut {
+  readonly ready: string
+  readonly held: string
+  readonly redactions: Option.Option<number>
+}
+
+export const splitAtSafeCut = (pending: string, cut: { readonly key: string; readonly last: boolean }): SafeCut => {
+  const pieces = cut.key ? pending.split(cut.key) : [pending]
+  const text = pieces.join("[REDACTED]")
+  const redactions = cut.key ? Option.some(pieces.length - 1) : Option.none()
+  if (cut.last) return { ready: text, held: "", redactions }
+  const couldStartTheKey = Math.max(0, cut.key.length - 1)
+  const length = Math.max(0, text.length - couldStartTheKey)
+  const whole = endsWithHighSurrogate(text, length) ? length - 1 : length
+  return { ready: text.slice(0, whole), held: text.slice(whole), redactions }
+}
+
+interface RedactingSink {
+  readonly file: FileSystem.File
+  readonly key: string
+  readonly onRedaction: (count: number) => void
+  readonly onChunk: (chunk: Uint8Array) => void
+}
+
+const redactedInto = Effect.fn("Worker.redactedInto")(function*(output: Stream.Stream<Uint8Array, PipeError>, sink: RedactingSink) {
+  const decoder = new StringDecoder("utf8")
+  const pending = { text: "" }
+  const write = (cut: SafeCut) => {
+    pending.text = cut.held
+    Option.map(cut.redactions, sink.onRedaction)
+    return cut.ready ? failInSystemWords(sink.file.writeAll(Buffer.from(cut.ready))) : Effect.void
+  }
+  yield* Stream.runForEach(output, (chunk) =>
+    Effect.suspend(() => {
+      const arrived = write(splitAtSafeCut(pending.text + decoder.write(chunk), { key: sink.key, last: false }))
+      sink.onChunk(chunk)
+      return arrived
+    }))
+  yield* write(splitAtSafeCut(pending.text + decoder.end(), { key: sink.key, last: true }))
+})
+
+const eventFromLine = (line: string): Option.Option<HarnessEvent> => {
   try {
-    child = spawn(command[0]!, command.slice(1), {
-      cwd: context.workspace, env: context.env, detached: true, stdio: ["pipe", "pipe", "pipe"],
-      ...harnessUser(),
-    });
-  } catch (error) { closeLogs(); throw error; }
-  options.onChild?.(child);
-  const stdoutSink = redactingSink(transcript, context.env.OPENROUTER_API_KEY ?? "", options.onRedaction ?? (() => {}));
-  const stderrSink = redactingSink(stderr, context.env.OPENROUTER_API_KEY ?? "", options.onRedaction ?? (() => {}));
-  const eventDecoder = new StringDecoder("utf8");
-  let pending = "", timedOut = false, stoppingAt: number | null = null;
-  child.stdout!.on("data", (chunk: Buffer) => {
-    stdoutSink.write(chunk);
-    pending += eventDecoder.write(chunk);
-    let newline: number;
-    while ((newline = pending.indexOf("\n")) >= 0) {
-      const line = pending.slice(0, newline); pending = pending.slice(newline + 1);
-      try { const event = JSON.parse(line); if (isObject(event)) options.onEvent(event); } catch { /* Raw bytes remain in transcript. */ }
-    }
-  });
-  child.stderr!.on("data", (chunk: Buffer) => stderrSink.write(chunk));
-  child.stdin!.on("error", () => {});
-  child.stdin!.end(prompt);
-  return await new Promise((resolvePromise, reject) => {
-    const poll = setInterval(() => {
-      const time = Date.now();
-      if (options.cancelled() || time >= cutoff) {
-        timedOut ||= !options.cancelled() && time >= cutoff;
-        if (stoppingAt === null) { stoppingAt = time; signalGroup(child, "SIGTERM"); }
-        else if (time - stoppingAt >= 5_000) signalGroup(child, "SIGKILL");
-      }
-    }, 200);
-    child.once("exit", () => {
-      // A headless lead can leave background descendants holding its output pipes open.
-      signalGroup(child, "SIGTERM");
-      setTimeout(() => signalGroup(child, "SIGKILL"), 1_000).unref();
-    });
-    child.once("error", (error) => { clearInterval(poll); options.onChild?.(null); closeLogs(); reject(error); });
-    child.once("close", (code) => {
-      clearInterval(poll); options.onChild?.(null);
-      stdoutSink.end(); stderrSink.end(); closeLogs(); pending += eventDecoder.end();
-      if (pending.trim()) { try { const event = JSON.parse(pending); if (isObject(event)) options.onEvent(event); } catch {} }
-      resolvePromise({ code, timedOut });
-    });
-  });
-}
-
-/**
- * Every regular file below `root`, without Git metadata and installed packages. It is lazy, so a caller can stop at a time limit.
- * With `skipped`, a directory or an entry that cannot be read is counted there and the walk continues: a tool that
- * still runs can remove a file between the listing and the look at it.
- */
-function* workspaceFiles(root: string, skipped?: { count: number; first?: string | undefined }): Generator<string> {
-  const fail = (error: unknown) => { if (!skipped) throw error; skipped.count++; skipped.first ??= String(error); };
-  let names: string[] = [];
-  try { names = readdirSync(root); } catch (error) { fail(error); }
-  for (const name of names) {
-    if (name === ".git" || name === "node_modules") continue;
-    const path = join(root, name);
-    let stat;
-    try { stat = lstatSync(path); } catch (error) { fail(error); continue; }
-    if (stat.isDirectory()) yield* workspaceFiles(path, skipped);
-    else if (stat.isFile()) yield path;
+    const parsed: unknown = JSON.parse(line)
+    return Predicate.isObject(parsed) ? Option.some(parsed) : Option.none()
+  } catch {
+    return Option.none()
   }
 }
 
-export async function runWorker(root: string, limits: Partial<WorkerLimits> = {}): Promise<RunRecord> {
-  const { grace, sync: syncBudget, exit, breath } = { ...defaultLimits, ...limits };
-  writeFileSync(join(root, "worker.pid"), String(process.pid), { mode: 0o644 });
-  const job = JSON.parse(readFileSync(join(root, "job.json"), "utf8")) as WorkerJob;
-  const record = job.record;
-  const key = process.env.OPENROUTER_API_KEY ?? "";
-  const raw = join(job.output_dir, "raw"), report = join(raw, "report.md");
-  mkdirSync(raw, { recursive: true });
-  let cancelled = false, cancelledAt: number | null = null, active: ChildProcess | null = null, context: HarnessContext | undefined;
-  let plan: Deadlines | undefined, exitTimer: ReturnType<typeof setTimeout> | undefined;
-  const events: Record<string, any>[] = [], baseline = new Map<string, string>();
-  const save = () => atomicJson(join(root, "run.json"), JSON.parse(redactText(JSON.stringify(record), [key]).text));
-  // Best effort: a log line must never stop the worker before it writes the completion record.
-  const log = (message: string) => {
-    try { const file = openLog(join(raw, "worker.log")); try { appendFileSync(file, `${now()} ${redactText(message, [key]).text}\n`); } finally { closeSync(file); } }
-    catch { /* The run record carries the error as well. */ }
-  };
-  const cancel = () => {
-    if (!cancelled) {
-      cancelled = true; cancelledAt = Date.now();
-      // The worker ends itself when the grace period is over, so the limit holds without a client and without a
-      // watchdog in the runtime. On Modal the worker is not process 1, so a kill from inside the sandbox also reaches it.
-      exitTimer = setTimeout(() => { log("The grace period ended before the worker finished. The worker exits now."); exit(1); }, grace);
-      exitTimer.unref?.();
-    }
-    if (active) signalGroup(active, "SIGTERM");
-  };
-  process.on("SIGTERM", cancel); process.on("SIGINT", cancel);
-  if (existsSync(join(root, "cancelled"))) cancel();
-  const heartbeat = setInterval(() => { if (existsSync(join(root, "cancelled"))) cancel(); record.last_observed_at = now(); save(); }, 10_000);
-  heartbeat.unref();
-  try {
-    plan = deadlines(Date.now(), Date.parse(job.deadline_at), job.record.executor.timeout_seconds * 1000);
-    if (existsSync(job.prompt_path)) cpSync(job.prompt_path, join(job.output_dir, "prompt.txt"));
-    copyDirectory(job.profile_dir, join(raw, "profile"));
-    if (cancelled) throw new Error("Cancelled before harness launch");
-    if (!key) throw new Error("OPENROUTER_API_KEY is required");
-    record.state = "running"; record.started_at = now(); record.last_observed_at = now(); save();
-    mkdirSync(job.workspace, { recursive: true });
-    await extractSource(join(root, "source.tar.gz"), job.workspace, () => cancelled, plan.initial);
-    if (cancelled || Date.now() >= plan.initial) throw new Error("Stopped during source preparation");
-    removeProjectCustomizations(job.workspace);
-    context = prepareHarness(root, job, key);
-    for (const path of workspaceFiles(job.workspace)) baseline.set(relative(job.workspace, path), digest(path));
-    grantWorkerAccess(job.workspace); grantWorkerAccess(context.home); grantWorkerAccess(job.output_dir);
-    // Keep references read-only to the unprivileged harness process.
-    readOnlyInputs(job.reference_dir);
-    chmodSync(root, 0o755);
-    for (const ancestor of [join(root, "state"), dirname(job.workspace)]) if (existsSync(ancestor)) chmodSync(ancestor, 0o755);
-    if (cancelled || Date.now() >= plan.initial) throw new Error("Stopped before harness launch");
-    const version = await captureCommand([context.executable, "--version"], context, Math.min(10_000, plan.initial - Date.now()), true);
-    if (version.code !== 0) throw new Error(`Harness unavailable: ${version.stderr || version.stdout}`);
-    record.harness.version = version.stdout.trim();
-    const prompt = readFileSync(job.prompt_path, "utf8");
-    writeFileSync(join(job.output_dir, "prompt.txt"), prompt);
-    writeFileSync(join(raw, "transcript.jsonl"), "");
-    writeFileSync(join(raw, "stderr.log"), "");
-    const onEvent = (event: Record<string, any>) => {
-      record.session_id ??= sessionFromEvent(record.harness.name, event);
-      // Only accounting events are needed in memory; the complete stream is retained on disk.
-      if (["result", "step_finish", "turn.completed"].includes(event.type)) events.push(event);
-    };
-    const onRedaction = (count: number) => { record.redactions = (record.redactions ?? 0) + count; };
-    let result = await runInvocation(context, prompt, plan.initial, { onRedaction, cancelled: () => cancelled, onChild: (child) => { active = child; }, onEvent });
-    record.exit_code = result.code;
-    record.end = cancelled ? "cancelled" : result.timedOut ? "timeout" : result.code === 0 ? "completed" : "error";
-    // The continuation block keeps the outcome of this first call: `end` and `exit_code` then describe the second call.
-    const initial = { initial_end: result.timedOut ? "timeout" as const : result.code === 0 ? "completed" as const : "error" as const, initial_exit_code: result.code };
-    const usableMinutes = (plan.continuation - Date.now()) / minute;
-    if (!nonemptyReport(report) && record.session_id && !cancelled && usableMinutes >= 5) {
-      const message = `Continue. Your run stopped before report.md was written. About ${Math.floor(usableMinutes)} minutes remain. Subagents that were running when you stopped may have been stopped; rerun any whose results you do not have. Finish the task as originally instructed and write report.md before time runs out. report.md must be a regular file with the report text, not a link to another file.`;
-      record.continuation = { trigger: "missing-report", sent_at: now(), minutes_left: Math.floor(usableMinutes), exit_code: null, report_after: false, ...initial };
-      writeFileSync(join(raw, "continuation.txt"), message);
-      save();
-      result = await runInvocation(context, message, plan.continuation, { onRedaction, sessionId: record.session_id, cancelled: () => cancelled, onChild: (child) => { active = child; }, onEvent });
-      record.exit_code = result.code;
-      record.end = cancelled ? "cancelled" : result.timedOut ? "timeout" : result.code === 0 ? "completed" : "error";
-      record.continuation.exit_code = result.code;
-      record.continuation.report_after = nonemptyReport(report);
-    }
-  } catch (error) {
-    record.end = cancelled ? "cancelled" : plan && Date.now() >= plan.initial ? "timeout" : "error";
-    record.error = error instanceof Error ? error.message : String(error);
-    log(record.error);
-  } finally {
-    clearInterval(heartbeat);
-    if (active) signalGroup(active, "SIGKILL");
-    record.usage = usageFromEvents(record.harness.name, events);
-    // The runtime is ended a short time after the deadline, and `grace` after a stop request. The optional work
-    // stops early enough for the completion record and the final syncs: without the record the host loses the
-    // usage and session data of the run. What was skipped is listed in `omitted` and stays in the run store.
-    const planned = plan?.export ?? Date.now() + minute;
-    // A stop request can arrive during the export, so each step reads the limit again.
-    const exportEnd = () => Math.min(planned, cancelledAt === null ? Infinity : cancelledAt + grace / 2);
-    // The heartbeat has ended, so the export looks at the marker of a stop request itself.
-    const marked = () => { if (!cancelled && existsSync(join(root, "cancelled"))) cancel(); };
-    if (context) {
-      const exportStart = Date.now();
-      try { record.usage = await exportSessions(context, () => { marked(); return Math.min(exportEnd(), exportStart + (cancelled ? 4 : 8) * minute); }, (path, reason) => record.omitted.push({ path, reason })) ?? record.usage; }
-      catch (error) { log(`Session export incomplete; native state retained in the run store: ${String(error)}`); record.omitted.push({ path: "raw/sessions", reason: "Native export failed; state retained in the run store" }); }
-      if (record.session_id && ![...files(join(raw, "sessions"))].length) record.omitted.push({ path: "raw/sessions", reason: "Native session files unavailable; transcript retained" });
-      const kept = new Map<string, number>(), failed = { count: 0, first: undefined as string | undefined };
-      let stopped = false, agentsFailed = false, yieldedAt = Date.now();
-      try {
-        for (const path of workspaceFiles(job.workspace, failed)) {
-          // The copy is synchronous: no stop request and no timer can run in it. So the loop gives way at a fixed
-          // interval, not for each file: a corpus can hold very many files.
-          if (Date.now() - yieldedAt >= breath) { await new Promise<void>((next) => setImmediate(next)); marked(); yieldedAt = Date.now(); }
-          if (Date.now() >= exportEnd()) { stopped = true; break; }
-          // One file that cannot be read or copied does not end the export of the others.
-          try {
-            const name = relative(job.workspace, path), parts = name.split("/"), index = parts.findIndex((part) => generated.has(part));
-            // A file that the source did not have is not read to see that it is new: a corpus can hold very many files.
-            if (baseline.has(name) && baseline.get(name) === digest(path)) continue;
-            if (index >= 0) { const directory = parts.slice(0, index + 1).join("/"); kept.set(directory, (kept.get(directory) ?? 0) + 1); continue; }
-            const destination = join(raw, "workspace", name);
-            mkdirSync(dirname(destination), { recursive: true }); cpSync(path, destination);
-          } catch (error) { failed.count++; failed.first ??= String(error); }
-        }
-      } catch (error) { failed.count++; failed.first ??= String(error); }
-      if (!stopped) try { copyDirectory(join(job.workspace, "agents"), join(raw, "agents")); }
-      catch (error) { agentsFailed = true; log(`Export of the agents directory incomplete; it remains in the run store: ${String(error)}`); }
-      if (failed.count) log(`Workspace export incomplete; source remains in the run store: ${failed.count} ${failed.count === 1 ? "entry" : "entries"} could not be copied. First error: ${failed.first}`);
-      // One entry for all failures, so the list stays short.
-      if (failed.count && !stopped) record.omitted.push({ path: "raw/workspace", reason: `Export incomplete: ${failed.count} ${failed.count === 1 ? "entry" : "entries"} could not be copied; the workspace stays in the run store` });
-      if (agentsFailed && !stopped) record.omitted.push({ path: "raw/agents", reason: "Export incomplete; the workspace stays in the run store" });
-      for (const [directory, count] of kept) record.omitted.push({ path: `raw/workspace/${directory}`, reason: `Generated cache/corpus retained in the run store (${count} new or changed ${count === 1 ? "file" : "files"})` });
-      if (stopped) {
-        log("Workspace export stopped at the time limit.");
-        for (const path of ["raw/workspace", ...(existsSync(join(job.workspace, "agents")) ? ["raw/agents"] : [])]) record.omitted.push({ path, reason: "Export stopped at the time limit; the workspace stays in the run store" });
-      }
-    }
-    record.state = "finished"; record.status = nonemptyReport(report) ? "succeeded" : "failed";
-    if (cancelled) record.end = "cancelled";
-    record.finished_at = now(); record.last_observed_at = now();
-    if (!nonemptyReport(report) && !record.error) record.error = "report.md is missing or empty";
-    try {
-      // The redaction gets a short time of its own after the export. The harness logs and session exports are redacted as they are written.
-      // The pass stops itself before the next file when the time is over, so it does not change files during the last syncs.
-      const stopAt = exportEnd() + grace / 10;
-      let cut = false;
-      const redactions = Date.now() < stopAt ? await before(stopAt, redactDirectory(job.output_dir, [key], () => cut ||= Date.now() >= stopAt)) : null;
-      if (redactions !== null) record.redactions = (record.redactions ?? 0) + redactions;
-      if (redactions === null || cut) {
-        log("Output redaction stopped at the time limit.");
-        record.omitted.push({ path: ".", reason: "Worker redaction pass stopped at the time limit; the collector redacts again before it packages" });
-      }
-    } catch (error) {
-      // A collection problem, not a publication one. The collector redacts again before it packages.
-      record.error = `Output redaction failed: ${String(error)}`;
-      record.collection = { ...record.collection, state: "failed", error: record.error };
-    }
-    // The profile digest in the record is the one that the host made of the profile files at launch. It is not replaced here.
-    const sanitized = JSON.parse(redactText(JSON.stringify(record), [key]).text) as RunRecord;
-    Object.assign(record, sanitized);
-    boundRecord(record);
-    writeFileSync(join(job.output_dir, "usage.yml"), yaml(record.usage));
-    writeFileSync(join(job.output_dir, "run.yml"), yaml(record));
-    save();
-    const sync = async () => {
-      // `sync -f` flushes the file system of a Docker volume. `sync <mount point>` is the commit of a Modal version 2 Volume.
-      for (const command of [["sync", "-f", root], ["sync", root]]) {
-        const result = await captureCommand(command, { workspace: root, env: { PATH: process.env.PATH ?? "/usr/bin:/bin" } }, syncBudget);
-        // A sync covers the whole store, so a busy disk can make it slow. A slow or failed sync must not cost the
-        // completion record, so it is only logged.
-        if (result.code !== 0) log(`Unable to synchronize run output (${command.join(" ")}): ${result.stderr.trim() || "time limit reached"}`);
-      }
-    };
-    try {
-      // Synchronize the mounted filesystem before exposing completion, then persist the marker itself.
-      await sync();
-      atomicJson(join(root, "complete.json"), record);
-      await sync();
-    } finally { clearTimeout(exitTimer); process.off("SIGTERM", cancel); process.off("SIGINT", cancel); }
+const eventsByLine = (onEvent: (event: HarnessEvent) => void) => {
+  const decoder = new StringDecoder("utf8")
+  const pending = { text: "" }
+  const take = (line: string): void => {
+    Option.map(eventFromLine(line), onEvent)
   }
-  return record;
+  return {
+    chunk: (chunk: Uint8Array): void => {
+      const lines = (pending.text + decoder.write(chunk)).split("\n")
+      pending.text = lines.pop() ?? ""
+      for (const line of lines) take(line)
+    },
+    end: (): void => {
+      const rest = pending.text + decoder.end()
+      if (rest.trim()) take(rest)
+    }
+  }
 }
 
-if (import.meta.main) {
-  const index = process.argv.indexOf("--root");
-  const root = resolve(index < 0 ? "/run-data" : process.argv[index + 1] ?? "/run-data");
-  // The exit is explicit: a redaction pass that was left at its time limit must not keep the worker alive.
-  runWorker(root).then((record) => { console.log(JSON.stringify({ id: record.id, status: record.status })); process.exit(0); }, (error) => {
-    console.error(error instanceof Error ? error.message : String(error)); process.exit(1);
-  });
+interface InvocationResult {
+  readonly code: number | null
+  readonly timedOut: boolean
 }
+
+type HarnessEnd = "completed" | "error" | "timeout"
+
+const endOf = (result: InvocationResult): HarnessEnd => result.timedOut ? "timeout" : result.code === 0 ? "completed" : "error"
+
+const countOf = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
+
+const sentenceOf = (thrown: unknown): string => thrown instanceof Error ? thrown.message : String(thrown)
+
+const asTheSystemPrintsIt = (failure: unknown): string => String(asThrownByTheSystem(failure))
+
+export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
+  const fs = yield* FileSystem.FileSystem
+  const subprocess = yield* Subprocess
+  const limits = yield* WorkerLimits
+  const environment = yield* WorkerEnvironment
+  const stopSignal = yield* (yield* Stop).claim
+  const lifetime: Scope.Scope = yield* Effect.scope
+  const graceMs = Duration.toMillis(limits.stopGrace)
+
+  yield* failInSystemWords(fs.writeFileString(join(root, "worker.pid"), String(process.pid), { mode: 0o644 }))
+  const job = yield* stagedJob(root)
+  const record = job.record
+  const key = environment["OPENROUTER_API_KEY"] ?? ""
+  const raw = join(job.output_dir, "raw")
+  const report = join(raw, "report.md")
+  yield* failInSystemWords(fs.makeDirectory(raw, { recursive: true }))
+
+  const stop: { requestedAt: number | undefined } = { requestedAt: undefined }
+  const running: { harness: Handle | undefined } = { harness: undefined }
+  const reached: { plan: Deadlines | undefined; context: HarnessContext | undefined } = { plan: undefined, context: undefined }
+  const events: Array<HarnessEvent> = []
+  const baseline = new Map<string, string>()
+  const stopRequested = (): boolean => stop.requestedAt !== undefined
+
+  const onDisk = Effect.provideService(FileSystem.FileSystem, fs)
+
+  const logBestEffort = (message: string) =>
+    onDisk(Effect.ignore(Effect.scoped(Effect.gen(function*() {
+      const log = yield* openAppendRefusingLinks(join(raw, "worker.log"))
+      yield* log.writeAll(Buffer.from(`${yield* nowIso} ${redactText(message, [key]).text}\n`))
+    }))))
+
+  const oneWriterAtATime = yield* Semaphore.make(1)
+  const temporaries = { made: 0 }
+
+  const replaceJsonFile = (path: string, value: () => unknown) =>
+    failInSystemWords(oneWriterAtATime.withPermit(Effect.uninterruptible(Effect.gen(function*() {
+      yield* fs.makeDirectory(dirname(path), { recursive: true })
+      temporaries.made++
+      const temporary = `${path}.${process.pid}.${temporaries.made}.tmp`
+      yield* fs.writeFileString(temporary, `${JSON.stringify(value(), null, 2)}\n`, { mode: 0o600 })
+      yield* fs.rename(temporary, path)
+    }))))
+
+  const saveRecord = replaceJsonFile(join(root, "run.json"), () => redactedCopy(record, key))
+
+  const selfExitAfterGrace = Effect.sleep(limits.stopGrace).pipe(
+    Effect.andThen(logBestEffort("The grace period ended before the worker finished. The worker exits now.")),
+    Effect.andThen(Effect.sync(() => limits.exitAfterGrace(1)))
+  )
+
+  const requestStop = Effect.gen(function*() {
+    const now = yield* Clock.currentTimeMillis
+    const first = stop.requestedAt === undefined
+    if (first) stop.requestedAt = now
+    if (first) yield* Effect.forkIn(selfExitAfterGrace, lifetime)
+    if (running.harness !== undefined) yield* running.harness.signal("SIGTERM")
+  })
+
+  const stopMarkerExists = Effect.orElseSucceed(fs.exists(join(root, "cancelled")), () => false)
+
+  const noticeStopMarker = Effect.gen(function*() {
+    if (!stopRequested() && (yield* stopMarkerExists)) yield* requestStop
+  })
+
+  yield* Effect.forkScoped(Effect.andThen(Deferred.await(stopSignal), requestStop))
+  if (yield* stopMarkerExists) yield* requestStop
+
+  const heartbeat = Effect.gen(function*() {
+    if (yield* stopMarkerExists) yield* requestStop
+    record.last_observed_at = yield* nowIso
+    yield* saveRecord
+  })
+  const beating = yield* Effect.forkScoped(
+    Effect.forever(Effect.andThen(Effect.sleep(HEARTBEAT_MS), Effect.catchCause(heartbeat, (cause) => Console.error(sentenceOf(Cause.squash(cause))))))
+  )
+
+  const invoke = Effect.fn("Worker.invoke")(function*(call: {
+    readonly context: HarnessContext
+    readonly prompt: string
+    readonly cutoff: number
+    readonly sessionId?: string
+  }) {
+    const { context, cutoff } = call
+    const startedAt = yield* Clock.currentTimeMillis
+    if (startedAt >= cutoff || stopRequested()) return { code: null, timedOut: startedAt >= cutoff } satisfies InvocationResult
+    const transcript = yield* openAppendRefusingLinks(join(context.raw, "transcript.jsonl"))
+    const errors = yield* openAppendRefusingLinks(join(context.raw, "stderr.log"))
+    const harness = yield* Effect.mapError(
+      subprocess.spawn(harnessCommand(context, call.sessionId), { cwd: context.workspace, env: context.env, input: call.prompt, ...harnessUser() }),
+      (failure) => new HarnessProcessFailed({ reason: failure.reason })
+    )
+    running.harness = harness
+    yield* Effect.addFinalizer((exit) =>
+      Effect.suspend(() => {
+        running.harness = undefined
+        return Exit.isFailure(exit) ? harness.signal("SIGKILL") : Effect.void
+      })
+    )
+    const watched = { timedOut: false }
+    const stopping: { since: number | undefined } = { since: undefined }
+    const look = Effect.gen(function*() {
+      const time = yield* Clock.currentTimeMillis
+      if (!stopRequested() && time < cutoff) return
+      if (!stopRequested()) watched.timedOut = true
+      if (stopping.since === undefined) {
+        stopping.since = time
+        yield* harness.signal("SIGTERM")
+      } else if (time - stopping.since >= KILL_AFTER_UNHEEDED_TERMINATE_MS) yield* harness.signal("SIGKILL")
+    })
+    yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(STOP_OR_CUTOFF_LOOK_MS), look)))
+    const endGroupAfterLeadExit = yield* Effect.forkScoped(Effect.gen(function*() {
+      yield* harness.exited
+      yield* harness.signal("SIGTERM")
+      yield* Effect.forkIn(Effect.andThen(Effect.sleep(KILL_GROUP_AFTER_LEAD_EXIT_MS), harness.signal("SIGKILL")), lifetime)
+    }))
+    const onRedaction = (count: number): void => {
+      record.redactions = (record.redactions ?? 0) + count
+    }
+    const lines = eventsByLine((event) => {
+      record.session_id ??= sessionFromEvent(record.harness.name, event)
+      if (isAccountingEvent(event)) events.push(event)
+    })
+    yield* Effect.all(
+      [
+        redactedInto(harness.stdout, { file: transcript, key: context.key, onRedaction, onChunk: lines.chunk }),
+        redactedInto(harness.stderr, { file: errors, key: context.key, onRedaction, onChunk: () => {} })
+      ],
+      { concurrency: "unbounded" }
+    ).pipe(Effect.mapError((failure) => failure._tag === "PipeError" ? new HarnessProcessFailed({ reason: failure.reason }) : failure))
+    const ending = yield* harness.closed
+    yield* Fiber.join(endGroupAfterLeadExit)
+    lines.end()
+    return { code: exitCode(ending), timedOut: watched.timedOut } satisfies InvocationResult
+  }, Effect.scoped)
+
+  const firstCallAndOneContinuation = Effect.gen(function*() {
+    const plan = yield* Effect.fromResult(deadlines({
+      start: yield* Clock.currentTimeMillis,
+      end: epochMillisOf(job.deadline_at),
+      configuredDuration: job.record.executor.timeout_seconds * 1000
+    }))
+    reached.plan = plan
+    const beforeFirstCutoff = Effect.map(Clock.currentTimeMillis, (now) => !stopRequested() && now < plan.initial)
+    if (yield* pathExists(job.prompt_path)) yield* copyReplacingWhatIsThere(job.prompt_path, join(job.output_dir, "prompt.txt"))
+    yield* copyDirectory(job.profile_dir, join(raw, "profile"))
+    if (stopRequested()) return yield* new LaunchPrevented({ by: "stop-before-launch" })
+    if (!key) return yield* new LaunchPrevented({ by: "missing-key" })
+    record.state = "running"
+    record.started_at = yield* nowIso
+    record.last_observed_at = yield* nowIso
+    yield* saveRecord
+    yield* fs.makeDirectory(job.workspace, { recursive: true })
+    yield* extractSourceArchive({ archive: join(root, "source.tar.gz"), into: job.workspace, cutoffEpochMs: plan.initial, stopRequested })
+    if (!(yield* beforeFirstCutoff)) return yield* new LaunchPrevented({ by: "stop-or-cutoff-during-source-preparation" })
+    yield* removeHarnessAutoDiscoveryInputs(job.workspace)
+    const context = yield* prepareHarness({ root, job, key })
+    reached.context = context
+    yield* eachWorkspaceFile({
+      root: job.workspace,
+      onUnreadable: (failure) => Effect.fail(failure),
+      visit: (path) => Effect.map(digest(path), (sha256): WalkStep => {
+        baseline.set(relative(job.workspace, path), sha256)
+        return "continue"
+      })
+    })
+    for (const directory of [job.workspace, context.home, job.output_dir]) yield* giveToHarnessUser(directory)
+    yield* makeReadOnlyForHarness(job.reference_dir)
+    yield* fs.chmod(root, 0o755)
+    for (const ancestor of [join(root, "state"), dirname(job.workspace)]) if (yield* pathExists(ancestor)) yield* fs.chmod(ancestor, 0o755)
+    if (!(yield* beforeFirstCutoff)) return yield* new LaunchPrevented({ by: "stop-or-cutoff-before-launch" })
+    const version = yield* capture({
+      command: [context.executable, "--version"],
+      cwd: context.workspace,
+      env: context.env,
+      limitMs: Math.min(VERSION_CHECK_LIMIT_MS, plan.initial - (yield* Clock.currentTimeMillis)),
+      runAs: "harness"
+    })
+    if (version.code !== 0) return yield* new HarnessUnavailable({ said: version.stderr || version.stdout })
+    record.harness.version = version.stdout.trim()
+    const prompt = yield* readTextAsNodeDoes(job.prompt_path)
+    yield* fs.writeFileString(join(job.output_dir, "prompt.txt"), prompt)
+    yield* fs.writeFileString(join(raw, "transcript.jsonl"), "")
+    yield* fs.writeFileString(join(raw, "stderr.log"), "")
+    const first = yield* invoke({ context, prompt, cutoff: plan.initial })
+    record.exit_code = first.code
+    record.end = stopRequested() ? "cancelled" : endOf(first)
+    const firstCallOutcome = { initial_end: endOf(first), initial_exit_code: first.code }
+    const usableMinutes = (plan.continuation - (yield* Clock.currentTimeMillis)) / MINUTE_MS
+    const sessionId = record.session_id
+    if ((yield* nonemptyReport(report)) || !sessionId || stopRequested() || usableMinutes < SHORTEST_USEFUL_CONTINUATION_MINUTES) return
+    const message =
+      `Continue. Your run stopped before report.md was written. About ${Math.floor(usableMinutes)} minutes remain. Subagents that were running when you stopped may have been stopped; rerun any whose results you do not have. Finish the task as originally instructed and write report.md before time runs out. report.md must be a regular file with the report text, not a link to another file.`
+    const continuation: Continuation = { trigger: "missing-report", sent_at: yield* nowIso, minutes_left: Math.floor(usableMinutes), exit_code: null, report_after: false, ...firstCallOutcome }
+    record.continuation = continuation
+    yield* fs.writeFileString(join(raw, "continuation.txt"), message)
+    yield* saveRecord
+    const second = yield* invoke({ context, prompt: message, cutoff: plan.continuation, sessionId })
+    record.exit_code = second.code
+    record.end = stopRequested() ? "cancelled" : endOf(second)
+    continuation.exit_code = second.code
+    continuation.report_after = yield* nonemptyReport(report)
+  }).pipe(failInSystemWords)
+
+  const recordAsFailed = Effect.fn("Worker.recordAsFailed")(function*(cause: Cause.Cause<unknown>) {
+    if (Cause.hasInterruptsOnly(cause)) return yield* Effect.interrupt
+    const pastFirstCutoff = reached.plan !== undefined && (yield* Clock.currentTimeMillis) >= reached.plan.initial
+    record.end = stopRequested() ? "cancelled" : pastFirstCutoff ? "timeout" : "error"
+    record.error = sentenceOf(Cause.squash(cause))
+    yield* logBestEffort(record.error)
+  })
+
+  const exportNativeSessions = Effect.fn("Worker.exportNativeSessions")(function*(context: HarnessContext, currentExportDeadline: () => number) {
+    const exportStart = yield* Clock.currentTimeMillis
+    const currentDeadline = Effect.andThen(
+      noticeStopMarker,
+      Effect.sync(() => Math.min(currentExportDeadline(), exportStart + (stopRequested() ? SESSION_EXPORT_SHARE_AFTER_STOP_MS : SESSION_EXPORT_SHARE_MS)))
+    )
+    const exported = yield* Effect.result(defectAsFailure(exportSessions({ context, currentDeadline, omit: (path, reason) => record.omitted.push({ path, reason }) })))
+    if (Result.isSuccess(exported)) record.usage = Option.getOrElse(exported.success, () => record.usage)
+    else {
+      yield* logBestEffort(`Session export incomplete; native state retained in the run store: ${asTheSystemPrintsIt(exported.failure)}`)
+      record.omitted.push({ path: "raw/sessions", reason: "Native export failed; state retained in the run store" })
+    }
+    if (record.session_id && (yield* regularFilesBelow(join(raw, "sessions"))).length === 0) {
+      record.omitted.push({ path: "raw/sessions", reason: "Native session files unavailable; transcript retained" })
+    }
+  })
+
+  const exportWorkspace = Effect.fn("Worker.exportWorkspace")(function*(currentExportDeadline: () => number) {
+    const yieldEveryMs = Duration.toMillis(limits.exportYieldInterval)
+    const keptInStore = new Map<string, number>()
+    const failed: { count: number; first: string | undefined } = { count: 0, first: undefined }
+    const countFailure = (failure: unknown) =>
+      Effect.sync(() => {
+        failed.count++
+        failed.first ??= asTheSystemPrintsIt(failure)
+      })
+    const yielded = { at: yield* Clock.currentTimeMillis }
+    const unchangedSinceBaseline = (name: string, path: string) => {
+      const before = baseline.get(name)
+      return before === undefined ? Effect.succeed(false) : Effect.map(digest(path), (now) => now === before)
+    }
+    const copyOne = Effect.fn("Worker.copyOne")(function*(path: string) {
+      const name = relative(job.workspace, path)
+      const parts = name.split("/")
+      const storeOnlyAt = parts.findIndex((part) => storeOnlyDirectoryNames.has(part))
+      if (yield* unchangedSinceBaseline(name, path)) return
+      if (storeOnlyAt >= 0) {
+        const directory = parts.slice(0, storeOnlyAt + 1).join("/")
+        keptInStore.set(directory, (keptInStore.get(directory) ?? 0) + 1)
+        return
+      }
+      const destination = join(raw, "workspace", name)
+      yield* failInSystemWords(fs.makeDirectory(dirname(destination), { recursive: true }))
+      yield* copyReplacingWhatIsThere(path, destination)
+    })
+    const walked = yield* eachWorkspaceFile({
+      root: job.workspace,
+      onUnreadable: countFailure,
+      visit: (path) =>
+        Effect.gen(function*() {
+          if ((yield* Clock.currentTimeMillis) - yielded.at >= yieldEveryMs) {
+            yield* Effect.yieldNow
+            yield* noticeStopMarker
+            yielded.at = yield* Clock.currentTimeMillis
+          }
+          if ((yield* Clock.currentTimeMillis) >= currentExportDeadline()) return "stop"
+          yield* Effect.catch(defectAsFailure(copyOne(path)), countFailure)
+          return "continue"
+        })
+    })
+    const stopped = walked === "stop"
+    const agentsCopied = stopped ? Result.succeed(undefined) : yield* Effect.result(defectAsFailure(copyDirectory(join(job.workspace, "agents"), join(raw, "agents"))))
+    if (Result.isFailure(agentsCopied)) {
+      yield* logBestEffort(`Export of the agents directory incomplete; it remains in the run store: ${asTheSystemPrintsIt(agentsCopied.failure)}`)
+    }
+    const entries = countOf(failed.count, "entry", "entries")
+    if (failed.count > 0) yield* logBestEffort(`Workspace export incomplete; source remains in the run store: ${entries} could not be copied. First error: ${failed.first}`)
+    if (failed.count > 0 && !stopped) {
+      record.omitted.push({ path: "raw/workspace", reason: `Export incomplete: ${entries} could not be copied; the workspace stays in the run store` })
+    }
+    if (Result.isFailure(agentsCopied)) record.omitted.push({ path: "raw/agents", reason: "Export incomplete; the workspace stays in the run store" })
+    for (const [directory, count] of keptInStore) {
+      record.omitted.push({ path: `raw/workspace/${directory}`, reason: `Generated cache/corpus retained in the run store (${count} new or changed ${count === 1 ? "file" : "files"})` })
+    }
+    if (!stopped) return
+    yield* logBestEffort("Workspace export stopped at the time limit.")
+    const agentsExist = yield* pathExists(join(job.workspace, "agents"))
+    for (const path of ["raw/workspace", ...(agentsExist ? ["raw/agents"] : [])]) {
+      record.omitted.push({ path, reason: "Export stopped at the time limit; the workspace stays in the run store" })
+    }
+  })
+
+  const resultUnlessPast = Effect.fn("Worker.resultUnlessPast")(function*<A, E, R>(cutoff: number, work: Effect.Effect<A, E, R>) {
+    const abandonedWhenLate = yield* Effect.forkDetach(work)
+    const remaining = Math.max(0, cutoff - (yield* Clock.currentTimeMillis))
+    return yield* Effect.raceFirst(Effect.asSome(Fiber.join(abandonedWhenLate)), Effect.as(Effect.sleep(remaining), Option.none<A>()))
+  })
+
+  const redactOutputs = Effect.fn("Worker.redactOutputs")(function*(currentExportDeadline: () => number) {
+    const stopAt = currentExportDeadline() + graceMs * REDACTION_SHARE_OF_GRACE
+    const pass = { cutShort: false }
+    const stopBeforeNextFile = Effect.map(Clock.currentTimeMillis, (now) => {
+      pass.cutShort ||= now >= stopAt
+      return pass.cutShort
+    })
+    const startsInTime = (yield* Clock.currentTimeMillis) < stopAt
+    const finished = startsInTime
+      ? yield* Effect.result(resultUnlessPast(stopAt, defectAsFailure(redactDirectory({ root: job.output_dir, secrets: [key], stopBeforeNextFile }))))
+      : Result.succeed(Option.none<number>())
+    if (Result.isFailure(finished)) {
+      record.error = `Output redaction failed: ${asTheSystemPrintsIt(finished.failure)}`
+      record.collection = { ...record.collection, state: "failed", error: record.error }
+      return
+    }
+    const redactions = finished.success
+    if (Option.isSome(redactions)) record.redactions = (record.redactions ?? 0) + redactions.value
+    if (Option.isSome(redactions) && !pass.cutShort) return
+    yield* logBestEffort("Output redaction stopped at the time limit.")
+    record.omitted.push({ path: ".", reason: "Worker redaction pass stopped at the time limit; the collector redacts again before it packages" })
+  })
+
+  const flushDockerVolume: Command = ["sync", "-f", root]
+  const commitModalVolume: Command = ["sync", root]
+
+  const syncStore = Effect.gen(function*() {
+    for (const command of [flushDockerVolume, commitModalVolume]) {
+      const result = yield* capture({
+        command,
+        cwd: root,
+        env: { PATH: environment["PATH"] ?? "/usr/bin:/bin" },
+        limitMs: Duration.toMillis(limits.syncTimeout),
+        runAs: "worker"
+      })
+      if (result.code !== 0) yield* logBestEffort(`Unable to synchronize run output (${command.join(" ")}): ${result.stderr.trim() || "time limit reached"}`)
+    }
+  })
+
+  const publishCompletionRecord = Effect.gen(function*() {
+    yield* syncStore
+    yield* replaceJsonFile(join(root, "complete.json"), () => record)
+    yield* syncStore
+  })
+
+  const exportRedactAndComplete = Effect.gen(function*() {
+    yield* Fiber.interrupt(beating)
+    record.usage = usageFromEvents(record.harness.name, events)
+    const planned = reached.plan?.export ?? (yield* Clock.currentTimeMillis) + EXPORT_TIME_WITHOUT_A_PLAN_MS
+    const currentExportDeadline = (): number =>
+      Math.min(planned, stop.requestedAt === undefined ? Number.POSITIVE_INFINITY : stop.requestedAt + graceMs * EXPORT_SHARE_OF_GRACE)
+    if (reached.context !== undefined) {
+      yield* exportNativeSessions(reached.context, currentExportDeadline)
+      yield* exportWorkspace(currentExportDeadline)
+    }
+    record.state = "finished"
+    record.status = (yield* nonemptyReport(report)) ? "succeeded" : "failed"
+    if (stopRequested()) record.end = "cancelled"
+    record.finished_at = yield* nowIso
+    record.last_observed_at = yield* nowIso
+    if (!(yield* nonemptyReport(report)) && !record.error) record.error = "report.md is missing or empty"
+    yield* redactOutputs(currentExportDeadline)
+    const sanitized = redactedCopy(record, key)
+    if (!isTrustedAsRunRecord(sanitized)) return yield* Effect.die(new Error("The redacted run record is not a run record."))
+    Object.assign(record, sanitized)
+    boundRecord(record)
+    yield* failInSystemWords(fs.writeFileString(join(job.output_dir, "usage.yml"), yaml(record.usage)))
+    yield* failInSystemWords(fs.writeFileString(join(job.output_dir, "run.yml"), yaml(record)))
+    yield* saveRecord
+    yield* publishCompletionRecord
+  })
+
+  yield* Effect.catchCause(firstCallAndOneContinuation, recordAsFailed)
+  yield* exportRedactAndComplete
+  return record
+}, Effect.scoped)
+
+const rootArgument = (argv: ReadonlyArray<string>): string => {
+  const flag = argv.indexOf("--root")
+  return resolve(flag < 0 ? "/run-data" : argv[flag + 1] ?? "/run-data")
+}
+
+const WorkerPlatform = Layer.mergeAll(BunFileSystem.layer, Subprocess.layer)
+
+const main = Effect.gen(function*() {
+  const record = yield* runWorker(rootArgument(process.argv))
+  yield* Console.log(JSON.stringify({ id: record.id, status: record.status }))
+}).pipe(
+  Effect.catchCause((cause) =>
+    Effect.gen(function*() {
+      if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause)
+      yield* Console.error(sentenceOf(Cause.squash(cause)))
+      return yield* new ProcessExit({ code: 1 })
+    })
+  ),
+  Effect.provide(WorkerPlatform)
+)
+
+if (import.meta.main) runMain(main, { repeatedSignal: "is-ignored" })

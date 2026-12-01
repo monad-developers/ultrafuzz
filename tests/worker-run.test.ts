@@ -63,7 +63,7 @@ live("a last write that the system refuses ends the worker in the words of the s
     const staged = yield* stagedRun({
       afterVersion: ({ root, raw }) => `cat >/dev/null\n${SESSION}\necho '# Report' > '${raw}/report.md'\nmkdir '${root}/outputs/usage.yml'`
     })
-    const failure = yield* Effect.flip(workerOn(staged, { exit: () => {} }))
+    const failure = yield* Effect.flip(workerOn(staged, { limits: { exit: () => {} } }))
     expect(failure.message).toBe(`EISDIR: illegal operation on a directory, open '${join(staged.job.output_dir, "usage.yml")}'`)
     expect(yield* fs.exists(join(staged.root, "complete.json"))).toBe(false)
     expect(JSON.parse(yield* fs.readFileString(join(staged.root, "run.json")))).toMatchObject({ state: "running", status: "pending" })

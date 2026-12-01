@@ -1,9 +1,14 @@
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { chmodSync, lstatSync, mkdirSync, readFileSync, type Stats, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { DateTime, Effect, FileSystem, Schema } from "effect"
+import { ByteSize, DateTime, Deferred, Duration, Effect, FileSystem, Layer, Option, PlatformError, Result } from "effect"
 import { c as createTar } from "tar"
+import * as HarnessAdapters from "../../src/harness-adapters"
+import { prepareHarness as prepareHarnessInEffect, WorkerEnvironment } from "../../src/harnesses"
+import { Stop, type StopSignal } from "../../src/runtime"
+import { Subprocess } from "../../src/subprocess"
 import type { Harness, RunRecord, WorkerJob } from "../../src/types"
-import { runWorker } from "../../src/worker"
+import * as Worker from "../../src/worker"
 
 export const FIXTURE_KEY = "test-secret-never-publish"
 
@@ -103,39 +108,105 @@ export interface TestLimits {
   readonly breath?: number
 }
 
-interface EnvironmentBefore {
-  readonly path: string | undefined
-  readonly key: string | undefined
+const limitsOf = (limits: TestLimits): Layer.Layer<never> =>
+  Layer.effect(
+    Worker.WorkerLimits,
+    Effect.map(Worker.WorkerLimits, (defaults) => ({
+      stopGrace: limits.grace === undefined ? defaults.stopGrace : Duration.millis(limits.grace),
+      syncTimeout: limits.sync === undefined ? defaults.syncTimeout : Duration.millis(limits.sync),
+      exportYieldInterval: limits.breath === undefined ? defaults.exportYieldInterval : Duration.millis(limits.breath),
+      exitAfterGrace: limits.exit ?? defaults.exitAfterGrace
+    }))
+  )
+
+const listenForStopSignals = Effect.acquireRelease(
+  Effect.sync(() => {
+    const received = Deferred.makeUnsafe<StopSignal>()
+    const deliver = (signal: StopSignal) => (): void => {
+      Deferred.doneUnsafe(received, Effect.succeed(signal))
+    }
+    const listeners = { SIGTERM: deliver("SIGTERM"), SIGINT: deliver("SIGINT") }
+    process.on("SIGTERM", listeners.SIGTERM)
+    process.on("SIGINT", listeners.SIGINT)
+    return { received, listeners }
+  }),
+  ({ listeners }) =>
+    Effect.sync(() => {
+      process.off("SIGTERM", listeners.SIGTERM)
+      process.off("SIGINT", listeners.SIGINT)
+    })
+)
+
+export const StopSignalsOfThisProcess = Layer.succeed(Stop, Stop.of({ claim: Effect.map(listenForStopSignals, ({ received }) => received) }))
+
+const platform = Layer.mergeAll(BunFileSystem.layer, Subprocess.layer, StopSignalsOfThisProcess)
+
+export interface WorkerSetting {
+  readonly limits?: TestLimits
+  readonly stop?: Layer.Layer<Stop>
+  readonly files?: Layer.Layer<FileSystem.FileSystem>
 }
 
-const setWorkerEnvironment = (bin: string): EnvironmentBefore => {
-  const before = { path: process.env["PATH"], key: process.env["OPENROUTER_API_KEY"] }
-  process.env["PATH"] = `${bin}:/usr/bin:/bin`
-  process.env["OPENROUTER_API_KEY"] = FIXTURE_KEY
-  return before
-}
+export const workerOn = Effect.fn("workerOn")((staged: Pick<StagedRun, "root" | "bin">, setting: WorkerSetting = {}) =>
+  Effect.provide(
+    Worker.runWorker(staged.root),
+    Layer.mergeAll(
+      limitsOf(setting.limits ?? {}),
+      Layer.succeed(WorkerEnvironment, { PATH: `${staged.bin}:/usr/bin:/bin`, OPENROUTER_API_KEY: FIXTURE_KEY }),
+      setting.files ?? BunFileSystem.layer,
+      Subprocess.layer,
+      setting.stop ?? StopSignalsOfThisProcess
+    )
+  )
+)
 
-const restoreEnvironment = (before: EnvironmentBefore): void => {
-  if (before.path === undefined) delete process.env["PATH"]
-  else process.env["PATH"] = before.path
-  if (before.key === undefined) delete process.env["OPENROUTER_API_KEY"]
-  else process.env["OPENROUTER_API_KEY"] = before.key
-}
+export const preparedHarness = Effect.fn("preparedHarness")((staged: { readonly root: string; readonly job: WorkerJob }, key: string) =>
+  prepareHarnessInEffect({ root: staged.root, job: staged.job, key })
+)
 
-const workerEnvironment = (bin: string) =>
-  Effect.acquireRelease(Effect.sync(() => setWorkerEnvironment(bin)), (before) => Effect.sync(() => restoreEnvironment(before)))
+export const runWorker = (root: string, limits: TestLimits = {}): Promise<RunRecord> =>
+  Effect.runPromise(Effect.provide(Worker.runWorker(root), Layer.mergeAll(limitsOf(limits), platform)))
 
-export class WorkerEnded extends Schema.TaggedError<WorkerEnded>()("WorkerEnded", { message: Schema.String, cause: Schema.Defect() }) {}
+const onDisk = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> => Effect.runPromise(Effect.provide(effect, BunFileSystem.layer))
 
-export const workerOn = Effect.fn("workerOn")(function*(staged: Pick<StagedRun, "root" | "bin">, limits: TestLimits = {}) {
-  yield* workerEnvironment(staged.bin)
-  return yield* Effect.tryPromise({
-    try: () => runWorker(staged.root, limits),
-    catch: (cause) => new WorkerEnded({ message: cause instanceof Error ? cause.message : String(cause), cause })
-  })
-}, Effect.scoped)
+export const prepareHarness = (root: string, job: WorkerJob, key: string) => onDisk(prepareHarnessInEffect({ root, job, key }))
 
-export const preparedHarness = Effect.fn("preparedHarness")(function*(staged: { readonly root: string; readonly job: WorkerJob }, key: string) {
-  const { prepareHarness } = yield* Effect.promise(() => import("../../src/harnesses"))
-  return yield* Effect.sync(() => prepareHarness(staged.root, staged.job, key))
+export const removeProjectCustomizations = (root: string): Promise<void> => onDisk(Worker.removeHarnessAutoDiscoveryInputs(root))
+
+const typeOf = (stat: Stats): FileSystem.File.Type => stat.isFile() ? "File" : stat.isDirectory() ? "Directory" : stat.isSymbolicLink() ? "SymbolicLink" : "Unknown"
+
+const infoOf = (stat: Stats): FileSystem.File.Info => ({
+  type: typeOf(stat),
+  mtime: Option.some(stat.mtime),
+  atime: Option.some(stat.atime),
+  birthtime: Option.some(stat.birthtime),
+  dev: BigInt(stat.dev),
+  ino: Option.some(BigInt(stat.ino)),
+  mode: stat.mode,
+  nlink: Option.some(BigInt(stat.nlink)),
+  uid: Option.some(stat.uid),
+  gid: Option.some(stat.gid),
+  rdev: Option.some(BigInt(stat.rdev)),
+  size: ByteSize.bytes(stat.size),
+  blksize: Option.some(ByteSize.bytes(stat.blksize)),
+  blocks: Option.some(BigInt(stat.blocks))
 })
+
+const refusedBySystem = (method: string) => (cause: unknown): PlatformError.PlatformError =>
+  PlatformError.systemError({ _tag: "Unknown", module: "FileSystem", method, cause })
+
+const FilesReadWithoutWaiting = FileSystem.layerNoop({
+  lstat: (path) => Effect.try({ try: () => infoOf(lstatSync(path)), catch: refusedBySystem("lstat") }),
+  readFileString: (path) => Effect.try({ try: () => readFileSync(path, "utf8"), catch: refusedBySystem("readFileString") })
+})
+
+export const nonemptyReport = (path: string): boolean => Effect.runSync(Effect.provide(Worker.nonemptyReport(path), FilesReadWithoutWaiting))
+
+export const deadlines = (start: number, end: number, configuredDuration = end - start): Worker.Deadlines =>
+  Result.getOrThrow(Worker.deadlines({ start, end, configuredDuration }))
+
+export const profileEnvironment = (name: Harness, fragment: HarnessAdapters.JsonObject): Record<string, string> =>
+  Result.getOrThrow(HarnessAdapters.profileEnvironment(name, fragment))
+
+export const codexPricingModelMatches = (selected: string, configs: ReadonlyArray<unknown>, observed: ReadonlyArray<string>): boolean =>
+  HarnessAdapters.codexPricingModelMatches({ selected, configs, observed })
