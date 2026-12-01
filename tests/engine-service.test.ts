@@ -3,10 +3,11 @@ import { expect, setSystemTime, test } from "bun:test"
 import { mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
-import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, RecoveryRefused, WaitGaveUp, type WatchEvent } from "../src/engine"
-import { type CancelAnswer, ExecutorRegistry, type Observation, storedRunRecord, type Submission } from "../src/executor"
-import { ForcedCollectionFailed, Publisher, RunReconciler } from "../src/reconciler"
-import { RunRegistry } from "../src/store"
+import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, RecoveryRefused, statusFailureSentence, WaitGaveUp, type WatchEvent } from "../src/engine"
+import { type CancelAnswer, ExecutorFailure, ExecutorRegistry, type Observation, storedRunRecord, type Submission } from "../src/executor"
+import { Publisher } from "../src/publish"
+import { ForcedCollectionFailed, RunReconciler } from "../src/reconciler"
+import { RunBusy, RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import * as it from "./support/effect"
@@ -544,3 +545,12 @@ live("an executor that throws when it is asked again does not fail the status of
     expect(value.askedAgain).toEqual(value.ended)
     expect(err).toBe(`Run ${value.run.id}: the docker executor could not be asked again for the completion record (the adapter has a bug). The run stays as it is.\n`)
   }))
+
+test("the sentence of a failed status check tells a busy lock by its tag, and gives every other failure in its own words", () => {
+  const id = "20261103-120000-aabbccdd"
+  expect(statusFailureSentence(id, new RunBusy({ id, lock: "operation" }))).toBe(`Run ${id}: another command is working on this run.`)
+  const lost = new ExecutorFailure({ cause: new Error("14 UNAVAILABLE: connection lost") })
+  expect(statusFailureSentence(id, lost)).toBe(`Run ${id}: the status check failed (14 UNAVAILABLE: connection lost).`)
+  const heldByExecutor = new ExecutorFailure({ cause: Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" }) })
+  expect(statusFailureSentence(id, heldByExecutor)).toBe(`Run ${id}: the status check failed (Lock file is already being held).`)
+})

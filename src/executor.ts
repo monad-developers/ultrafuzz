@@ -11,7 +11,7 @@ export const PackageRoot = Context.Reference<string>("ultrafuzz/PackageRoot", {
 })
 
 const MODAL_SANDBOX_MAX_SECONDS = 86_400
-const COMPLETION_RECORD_SLACK_SECONDS = 300
+export const COMPLETION_RECORD_SLACK_SECONDS = 300
 export const MODAL_MAX_RUN_SECONDS = MODAL_SANDBOX_MAX_SECONDS - COMPLETION_RECORD_SLACK_SECONDS
 
 const RUNTIME_COPY_DIRECTORY = "/opt/ultrafuzz"
@@ -108,17 +108,18 @@ export interface Executor {
   readonly recoverRecords: (request: { readonly config: Config; readonly id?: string | undefined }) => Effect.Effect<Array<RunRecord>, ExecutorFailure>
 }
 
-export type ExecutorLoader = (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | UnknownExecutor>
+export type ExecutorLoader<R = never> = (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | UnknownExecutor, R>
 
 export class ExecutorRegistry extends Context.Service<ExecutorRegistry, {
   readonly get: (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | UnknownExecutor>
 }>()("ultrafuzz/ExecutorRegistry") {
-  static readonly loadedOnceBy = (load: ExecutorLoader): Layer.Layer<ExecutorRegistry> =>
+  static readonly loadedOnceBy = <R = never>(load: ExecutorLoader<R>): Layer.Layer<ExecutorRegistry, never, R> =>
     Layer.effect(
       ExecutorRegistry,
       Effect.gen(function*() {
-        const docker = yield* Effect.cached(load("docker"))
-        const modal = yield* Effect.cached(load("modal"))
+        const platform = yield* Effect.context<R>()
+        const docker = yield* Effect.cached(Effect.provideContext(load("docker"), platform))
+        const modal = yield* Effect.cached(Effect.provideContext(load("modal"), platform))
         return ExecutorRegistry.of({
           get: (name) => {
             switch (name) {

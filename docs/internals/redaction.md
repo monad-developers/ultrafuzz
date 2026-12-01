@@ -1,6 +1,6 @@
 # Redaction and the result package
 
-`src/redaction.ts` removes secrets from text and from the files of a run, in the worker and on the host. `src/artifacts.ts` builds the result package on the host; `ArtifactPackager` is the layer that gives it to the engine as the `OutputPackage` service. This page states the facts that both rest on. [Results](../results.md) describes the package for a user.
+`src/redaction.ts` removes secrets from text and from the files of a run, in the worker and on the host. `src/artifacts.ts` builds the result package on the host; `OutputPackage.layer` gives it to the engine as the `OutputPackage` service. This page states the facts that both rest on. [Results](../results.md) describes the package for a user.
 
 ## What is replaced in a text
 

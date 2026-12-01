@@ -1,8 +1,7 @@
 import { createHash } from "node:crypto"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
-import { type Duration, Effect, FileSystem, Layer, Option, Result, Schema, Stream } from "effect"
+import { Context, type Duration, Effect, FileSystem, Layer, Option, Result, Schema, Stream } from "effect"
 import { create as createTar } from "tar"
-import { type InputToStage, SourceStaging, SourceStagingFailed } from "./engine"
 import { RUN_STORE_MOUNT } from "./executor"
 import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept } from "./files"
 import { Git, type GitCall } from "./git"
@@ -18,6 +17,18 @@ export class ArchiveNotWritten extends Schema.TaggedError<ArchiveNotWritten>()("
 }
 
 export type SourceFailure = SourceRefused | ArchiveNotWritten | CommandFailed | CommandNotCompleted | FileSystemFailure
+
+export class SourceStagingFailed extends Schema.TaggedError<SourceStagingFailed>()("SourceStagingFailed", { cause: Schema.Defect() }) {
+  override get message() {
+    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+  }
+}
+
+export interface InputToStage {
+  readonly name: string
+  readonly path: string
+  readonly source_run?: string
+}
 
 const GIT_METADATA = ".git"
 
@@ -359,12 +370,26 @@ export const stagingOperations = Effect.gen(function*() {
 const failedStaging = <A>(staging: Effect.Effect<A, SourceFailure>): Effect.Effect<A, SourceStagingFailed> =>
   Effect.mapError(staging, (cause) => new SourceStagingFailed({ cause }))
 
-export const sourceStagingLayer: Layer.Layer<SourceStaging, never, Git | FileSystem.FileSystem> = Layer.effect(
-  SourceStaging,
-  Effect.map(stagingOperations, (operations) =>
-    SourceStaging.of({
-      snapshot: (request) => failedStaging(operations.prepareSource(request)),
-      dependency: (request) => failedStaging(operations.prepareDependency(request)),
-      stageInputs: (inputs, destination) => failedStaging(operations.stageInputs({ inputs, destination }))
-    }))
-)
+export class SourceStaging extends Context.Service<SourceStaging, {
+  readonly snapshot: (request: {
+    readonly repository: string
+    readonly destination: string
+    readonly revision: string | undefined
+  }) => Effect.Effect<{ readonly archive: string; readonly commit: string; readonly excluded: ReadonlyArray<string> }, SourceStagingFailed>
+  readonly dependency: (request: {
+    readonly repository: string
+    readonly revision: string | undefined
+    readonly destination: string
+  }) => Effect.Effect<{ readonly checkout: string }, SourceStagingFailed>
+  readonly stageInputs: (inputs: ReadonlyArray<InputToStage>, destination: string) => Effect.Effect<Array<InputRecord>, SourceStagingFailed>
+}>()("ultrafuzz/SourceStaging") {
+  static readonly layer: Layer.Layer<SourceStaging, never, Git | FileSystem.FileSystem> = Layer.effect(
+    SourceStaging,
+    Effect.map(stagingOperations, (operations) =>
+      SourceStaging.of({
+        snapshot: (request) => failedStaging(operations.prepareSource(request)),
+        dependency: (request) => failedStaging(operations.prepareDependency(request)),
+        stageInputs: (inputs, destination) => failedStaging(operations.stageInputs({ inputs, destination }))
+      }))
+  )
+}

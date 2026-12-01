@@ -2,9 +2,10 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { onTestFinished } from "bun:test"
 import { resolve } from "node:path"
 import { Effect, FileSystem, Layer, ManagedRuntime } from "effect"
+import { applicationLayer } from "../../src/application"
 import { type Config, Workspace } from "../../src/config"
+import { Engine } from "../../src/engine"
 import { WorkspaceHome } from "../../src/home"
-import { createEngine, fromPromise } from "../../src/legacy"
 import { type Profile, ProfileCatalog } from "../../src/profiles"
 import { RunRegistry, type SynchronousRecordUpdate } from "../../src/store"
 import type { LaunchOptions, RunRecord } from "../../src/types"
@@ -98,5 +99,12 @@ export const initWorkspace = async (home: string): Promise<void> => (await works
 
 export const loadConfig = async (home: string): Promise<Config> => (await workspaceOf(home)).loadConfig()
 
-export const launchAt = (home: string, options: LaunchOptions) =>
-  fromPromise(async () => (await createEngine(home)).launch(options))
+const engineOfThisMachineAt = (home: string) =>
+  Layer.provide(
+    Engine.layer,
+    Layer.provideMerge(Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer), Layer.merge(applicationLayer, WorkspaceHome.at(home)))
+  )
+
+export const launchAt = Effect.fn("launchAt")((home: string, options: LaunchOptions) =>
+  Effect.provide(Engine.use((engine) => engine.launch(options)), engineOfThisMachineAt(home))
+)

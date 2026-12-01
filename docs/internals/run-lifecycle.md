@@ -4,12 +4,12 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 
 ## The services
 
-- `ExecutorRegistry` gives the executor for a name. It loads an executor at the first use of its name and keeps it for the life of the engine. A run keeps the executor that it was launched on, whatever the default of the configuration is now. An engine that works only on Docker runs never loads the Modal adapter.
+- `ExecutorRegistry` gives the executor for a name. It loads an executor at the first use of its name and keeps it for the life of the process. A run keeps the executor that it was launched on, whatever the default of the configuration is now. An engine that works only on Docker runs never loads the Modal adapter.
 - `RunReconciler` has `status` and `collect`. Each one holds the operation lock of the run from its start to its end, so only one command at a time observes, collects and publishes a run.
 - `Publisher` publishes one local package. It fails with `ResultsMerged` or with `PublicationFailed`.
 - `Engine` reads the configuration once, when its layer is built. A command builds one engine. The dashboard builds a new engine for each launch, so a launch uses the configuration file as it is at that moment.
 - `wait`, `watch` and the properties step of `launch` call `status` through `RunReconciler`. A test replaces that one service to make a status call fail or take long.
-- `SourceStaging` and `OutputPackage` are the two places where the engine calls code that is not moved to Effect yet (`src/source.ts`, `src/artifacts.ts`). Their layers are in `src/legacy.ts`.
+- `SourceStaging` stages the source, the dependencies and the inputs of a launch (`src/source.ts`, [Source and publication](source-and-publication.md)). `OutputPackage` redacts and packages the outputs that a collection downloaded (`src/artifacts.ts`, [Redaction](redaction.md)). `src/application.ts` provides the production layer of each service.
 
 ## The executor contract
 

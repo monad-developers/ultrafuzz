@@ -1,11 +1,13 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Effect, Layer, Predicate } from "effect"
+import { applicationLayer } from "../../src/application"
 import { ProcessConsole } from "../../src/console"
 import { dockerExecutor } from "../../src/docker"
 import { type DockerAnswer, DockerCli, DockerClientFailed, type DockerCommand, DockerCommandNotFound, type DockerStdout } from "../../src/docker-cli"
-import { PackageRoot } from "../../src/executor"
-import { promiseExecutor } from "../../src/legacy"
+import { ExecutorRegistry, PackageRoot } from "../../src/executor"
 import { OutputWrite, Subprocess } from "../../src/subprocess"
+import type { ExecutorName } from "../../src/types"
+import { promiseExecutor } from "./platform-fakes"
 
 export interface DockerResult {
   code: number
@@ -93,12 +95,17 @@ export const runnerOfThisHost = (write?: WriteSome): DockerRunner => (args, opti
   return Effect.runPromise(write === undefined ? onThisHost : Effect.provideService(onThisHost, OutputWrite, write))
 }
 
+const onProcessStreams = <A, E>(effect: Effect.Effect<A, E>): Promise<A> => Effect.runPromise(Effect.provide(effect, ProcessConsole))
+
 const executorWith = (cli: Layer.Layer<DockerCli>, root: string | undefined) => {
   const place = root === undefined ? Layer.empty : Layer.succeed(PackageRoot, root)
   const built = Effect.runSync(Effect.provide(dockerExecutor, Layer.mergeAll(cli, BunFileSystem.layer, place)))
-  return promiseExecutor(built, (effect) => Effect.runPromise(Effect.provide(effect, ProcessConsole)))
+  return promiseExecutor(built, onProcessStreams)
 }
 
 export const executorOver = (runner: DockerRunner, root?: string) => executorWith(cliOver(runner), root)
 
 export const executorOfThisHost = (root?: string) => executorWith(cliOfThisHost, root)
+
+export const executorOfTheApplication = async (name: ExecutorName) =>
+  promiseExecutor(await Effect.runPromise(Effect.provide(ExecutorRegistry.use((registry) => registry.get(name)), applicationLayer)), onProcessStreams)

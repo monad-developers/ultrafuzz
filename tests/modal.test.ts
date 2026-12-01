@@ -8,11 +8,11 @@ import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mk
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Duration, Effect, Fiber, Layer } from "effect";
-import { modalExecutorOfTests, type ModalWorld, type ObservationAsBefore } from "./support/modal";
+import { dockerInstructions, modalExecutorOfTests, type ModalWorld, type ObservationAsBefore } from "./support/modal";
 import * as TestTime from "./support/time";
 import { ProcessConsole } from "../src/console";
 import { initWorkspace } from "./support/workspace";
-import { createEngine } from "../src/legacy";
+import { engineOverPromiseExecutors as createEngine } from "./support/engine";
 import { LaunchNotStarted, WORKER_COMMAND, unansweredRequests } from "../src/executor";
 import { readRun } from "./support/workspace";
 import type { Config } from "../src/config";
@@ -24,7 +24,6 @@ process.env.MODAL_CONFIG_PATH = join(tmpdir(), "ultrafuzz-test-no-modal-profile.
 const { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError } = await import("modal");
 // The gRPC library of the SDK. A test builds the errors that the SDK passes on from it.
 const { ClientError, Status } = await import("nice-grpc");
-const { dockerInstructions } = await import("../src/modal");
 const executorOverSdk = modalExecutorOfTests({ NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError });
 /** A Modal executor over `connect` that does not pause between two tries. */
 const modalExecutor = (world: ModalWorld) => executorOverSdk({ ...world, settings: { retryPause: Duration.zero, ...world.settings } });

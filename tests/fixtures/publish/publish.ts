@@ -2,8 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Effect, Layer, Predicate } from "effect"
 import { Git } from "../../../src/git"
 import { GitHubCli } from "../../../src/github"
-import { publisherLayer } from "../../../src/publish"
-import { type PublicationFailed, Publisher, type ResultsMerged } from "../../../src/reconciler"
+import { type PublicationFailed, Publisher, type ResultsMerged } from "../../../src/publish"
 import { Subprocess } from "../../../src/subprocess"
 import type { RunRecord } from "../../../src/types"
 
@@ -31,5 +30,5 @@ await Effect.runPromise(Effect.provide(
       process.exitCode = 1
     }
   }),
-  Layer.provide(publisherLayer, hostTools)
+  Layer.provide(Publisher.layer, hostTools)
 ))

@@ -5,8 +5,7 @@ import { Effect, Fiber, FileSystem, Layer, Schedule } from "effect"
 import { Git } from "../src/git"
 import { GitHubCli, type PullRequest, type PullRequestCreation } from "../src/github"
 import { CommandFailed } from "../src/host-command"
-import { mergedResultsDiffer, publisherLayer } from "../src/publish"
-import { Publisher } from "../src/reconciler"
+import { mergedResultsDiffer, Publisher } from "../src/publish"
 import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
@@ -98,7 +97,7 @@ const resultsRepository = Effect.gen(function*() {
       })
     )
     return Effect.flatMap(Publisher, (publisher) => publisher.publish({ record: recordOfRun(), packageDirectory })).pipe(
-      Effect.provide(Layer.provide(publisherLayer, gh)),
+      Effect.provide(Layer.provide(Publisher.layer, gh)),
       Effect.match({
         onSuccess: (pullRequest) => ({ answer: pullRequest.pr_url, calls }),
         onFailure: (failure) => ({ answer: `${failure._tag}: ${failure.message}`, calls })

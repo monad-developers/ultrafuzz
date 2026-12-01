@@ -1,6 +1,6 @@
 import { constants } from "node:os"
 import { Effect, Schema } from "effect"
-import { environmentSecrets, redactText } from "./artifacts"
+import { environmentSecrets, redactText } from "./redaction"
 import type { Command, Ending, Subprocess, SubprocessError } from "./subprocess"
 
 export interface Completed {

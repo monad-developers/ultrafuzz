@@ -6,11 +6,11 @@ import { Header, c as createTar, t as listTar, x as extractTar, type HeaderData 
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { Effect } from "effect";
 import { initWorkspace } from "./support/workspace";
-import { executorOfThisHost, executorOver, runnerOfThisHost, type DockerOptions, type DockerResult, type DockerRunner } from "./support/docker";
+import { executorOfTheApplication as loadExecutor, executorOfThisHost, executorOver, runnerOfThisHost, type DockerOptions, type DockerResult, type DockerRunner } from "./support/docker";
 import { DOCKERFILE_SHA256_LABEL as IMAGE_LABEL, READER_RUN_ID_LABEL as READER_LABEL, RUN_ID_LABEL as RUN_LABEL, RECORD_SCHEMA_LABEL as SCHEMA_LABEL, createArguments as argumentsOfCreate } from "../src/docker";
 import { unpackDockerCopy } from "../src/docker-archive";
 import { LaunchNotStarted, WORKER_COMMAND } from "../src/executor";
-import { createEngine, loadExecutor } from "../src/legacy";
+import { engineOverPromiseExecutors as createEngine } from "./support/engine";
 import { settled } from "../src/reconciler";
 import { readRun } from "./support/workspace";
 import type { Config } from "../src/config";

@@ -1,5 +1,5 @@
 import { join, resolve } from "node:path"
-import { Clock, Console, Context, Deferred, Effect, FiberSet, Layer, Result, Schema, type Scope } from "effect"
+import { Clock, Console, Context, Deferred, Effect, FiberSet, Layer, Result, Schema } from "effect"
 import { Workspace } from "./config"
 import { Engine, statusFailureSentence, WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW } from "./engine"
 import { WorkspaceHome } from "./home"
@@ -272,5 +272,3 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
   yield* Console.error(`Ultrafuzz dashboard: http://${LOOPBACK_ADDRESS}:${server.port}`)
   return { url: `http://${LOOPBACK_ADDRESS}:${port}` }
 })
-
-export type DashboardServices = Exclude<Effect.Services<ReturnType<typeof serve>>, Scope.Scope>

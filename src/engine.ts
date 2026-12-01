@@ -26,8 +26,9 @@ import {
   type StatusFailure
 } from "./reconciler"
 import type { StopSignal } from "./runtime"
+import { type InputToStage, SourceStaging } from "./source"
 import { isRunId, RunRegistry } from "./store"
-import { EXECUTORS, type ExecutorName, HARNESSES, type InputRecord, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
+import { EXECUTORS, type ExecutorName, HARNESSES, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
 
 export const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
 
@@ -42,32 +43,6 @@ const SECONDS_KEPT_FOR_CONTINUATION_AND_EXPORT = 1800
 export const HostEnvironment = Context.Reference<Readonly<Record<string, string | undefined>>>("ultrafuzz/HostEnvironment", {
   defaultValue: () => process.env
 })
-
-export class SourceStagingFailed extends Schema.TaggedError<SourceStagingFailed>()("SourceStagingFailed", { cause: Schema.Defect() }) {
-  override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
-  }
-}
-
-export interface InputToStage {
-  readonly name: string
-  readonly path: string
-  readonly source_run?: string
-}
-
-export class SourceStaging extends Context.Service<SourceStaging, {
-  readonly snapshot: (request: {
-    readonly repository: string
-    readonly destination: string
-    readonly revision: string | undefined
-  }) => Effect.Effect<{ readonly archive: string; readonly commit: string; readonly excluded: ReadonlyArray<string> }, SourceStagingFailed>
-  readonly dependency: (request: {
-    readonly repository: string
-    readonly revision: string | undefined
-    readonly destination: string
-  }) => Effect.Effect<{ readonly checkout: string }, SourceStagingFailed>
-  readonly stageInputs: (inputs: ReadonlyArray<InputToStage>, destination: string) => Effect.Effect<Array<InputRecord>, SourceStagingFailed>
-}>()("ultrafuzz/SourceStaging") {}
 
 export class LaunchRefused extends Schema.TaggedError<LaunchRefused>()("LaunchRefused", { message: Schema.String }) {}
 

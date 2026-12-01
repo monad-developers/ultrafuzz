@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { initWorkspace } from "./support/workspace";
 import { executorOfThisHost, runnerOfThisHost } from "./support/docker";
-import { createEngine } from "../src/legacy";
+import { engineOverPromiseExecutors as createEngine } from "./support/engine";
 import type { RunRecord } from "../src/types";
 
 const enabled = process.env.ULTRAFUZZ_DOCKER_TEST === "1";

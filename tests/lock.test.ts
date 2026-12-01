@@ -1,7 +1,5 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { expect, test } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
-import { tmpdir } from "node:os"
+import { expect } from "bun:test"
 import { dirname, join } from "node:path"
 import { Cause, Effect, Exit, Fiber, FileSystem, type Scope } from "effect"
 import lockfile from "proper-lockfile"
@@ -13,7 +11,6 @@ const live = it.liveLayer(BunFileSystem.layer)
 const timed = it.layer(BunFileSystem.layer)
 
 const quick: LockPolicy = { stale: "10 seconds", update: "5 seconds", retries: 5, every: "40 millis" }
-const once: LockPolicy = { ...quick, retries: 0 }
 
 const isHeld = (file: string) => Effect.promise(() => lockfile.check(file, { realpath: false }))
 
@@ -52,22 +49,11 @@ live("a held lock fails a second taker with LockBusy after its tries, in the wor
     const error = yield* Effect.flip(during(lock(file, quick), Effect.void))
     const waited = performance.now() - started
     expect(error).toBeInstanceOf(LockBusy)
-    expect(error).toMatchObject({ _tag: "LockBusy", file, code: "ELOCKED", message: "Lock file is already being held" })
+    expect(error).toMatchObject({ _tag: "LockBusy", file, message: "Lock file is already being held" })
     expect(waited).toBeGreaterThanOrEqual(190)
     expect(waited).toBeLessThan(1500)
     expect(yield* isHeld(file)).toBe(true)
   }))
-
-test("a Promise caller that is not migrated gets the LockBusy error itself as the rejection", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "ultrafuzz-lock-"))
-  const file = join(directory, "operation")
-  const release = await lockfile.lock(file, { realpath: false })
-  const rejection: unknown = await Effect.runPromise(during(lock(file, once), Effect.void)).then(() => "resolved", (error: unknown) => error)
-  await release()
-  await rm(directory, { recursive: true, force: true })
-  expect(rejection).toBeInstanceOf(LockBusy)
-  expect(rejection).toMatchObject({ code: "ELOCKED", message: "Lock file is already being held" })
-})
 
 live("a waiter gets the lock when the holder releases it", () =>
   Effect.gen(function*() {
@@ -111,16 +97,6 @@ live("a release that fails ends the scope with a defect: the LockFailed error in
     expect(defect).toBeInstanceOf(LockFailed)
     expect(defect).toMatchObject({ _tag: "LockFailed", file, code: "ERELEASED", message: "Lock is already released" })
   }))
-
-test("a Promise caller that is not migrated gets the LockFailed error of a failed release as the rejection", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "ultrafuzz-lock-"))
-  const file = join(directory, "operation")
-  const releasedByAnother = Effect.promise(() => lockfile.unlock(file, { realpath: false }))
-  const rejection: unknown = await Effect.runPromise(during(lock(file, once), releasedByAnother)).then(() => "resolved", (error: unknown) => error)
-  await rm(directory, { recursive: true, force: true })
-  expect(rejection).toBeInstanceOf(LockFailed)
-  expect(rejection).toMatchObject({ code: "ERELEASED", message: "Lock is already released" })
-})
 
 live("a lock directory that was removed inside the scope does not fail the release", () =>
   Effect.gen(function*() {

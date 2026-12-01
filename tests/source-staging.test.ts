@@ -2,16 +2,15 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
 import { Effect, Fiber, FileSystem, Layer } from "effect"
-import { SourceStaging } from "../src/engine"
 import { Git } from "../src/git"
-import { sourceStagingLayer, stagingOperations } from "../src/source"
+import { SourceStaging, stagingOperations } from "../src/source"
 import { KillGrace, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
 import { fakeTool, isAlive } from "./support/host-tools"
 
 const hostTools = Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), Subprocess.layer, BunFileSystem.layer)
 
-const live = it.liveLayer(Layer.provideMerge(sourceStagingLayer, hostTools))
+const live = it.liveLayer(Layer.provideMerge(SourceStaging.layer, hostTools))
 
 const fixtureGit = Effect.fn("fixtureGit")(function*(args: ReadonlyArray<string>, cwd: string) {
   const subprocess = yield* Subprocess

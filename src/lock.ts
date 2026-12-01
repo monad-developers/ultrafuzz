@@ -2,7 +2,6 @@ import { Duration, Effect, Predicate, Schedule, Schema } from "effect"
 import lockfile from "proper-lockfile"
 
 export class LockBusy extends Schema.TaggedError<LockBusy>()("LockBusy", { file: Schema.String }) {
-  readonly code = "ELOCKED"
   override get message() {
     return "Lock file is already being held"
   }

@@ -1,10 +1,12 @@
 import { join } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
-import { environmentSecrets, redactText } from "./redaction"
+import { OutputPackage } from "./artifacts"
 import { type ExecutorFailure, ExecutorRegistry, type Observation, type OmittedOutput, type UnknownExecutor } from "./executor"
 import { failInSystemWords, type FileSystemFailure, isFile as isFileOnDisk, isNonemptyFile as isNonemptyFileOnDisk } from "./files"
 import { WorkspaceHome } from "./home"
 import type { LockFailed } from "./lock"
+import { type PublicationFailed, Publisher, type ResultsMerged } from "./publish"
+import { environmentSecrets, redactText } from "./redaction"
 import { type InvalidRunId, type RunBusy, type RunNotFound, type RunRecordDamaged, RunRegistry, type RunRegistryDamaged } from "./store"
 import type { Collection, RunRecord } from "./types"
 
@@ -25,17 +27,6 @@ export const settled = (record: RunRecord): boolean =>
 export const redactedSentence = (failure: unknown): string =>
   redactText(failure instanceof Error ? failure.message : String(failure), environmentSecrets()).text
 
-export class ResultsMerged extends Schema.TaggedError<ResultsMerged>()("ResultsMerged", {
-  message: Schema.String,
-  pr_url: Schema.optional(Schema.String)
-}) {}
-
-export class PublicationFailed extends Schema.TaggedError<PublicationFailed>()("PublicationFailed", { cause: Schema.Defect() }) {
-  override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
-  }
-}
-
 export class UnforeseenFailure extends Schema.TaggedError<UnforeseenFailure>()("UnforeseenFailure", { cause: Schema.Defect() }) {
   override get message() {
     return this.cause instanceof Error ? this.cause.message : String(this.cause)
@@ -45,28 +36,6 @@ export class UnforeseenFailure extends Schema.TaggedError<UnforeseenFailure>()("
 export const defectAsFailure = Effect.fn("RunReconciler.defectAsFailure")(<A, E, R>(self: Effect.Effect<A, E, R>) =>
   Effect.catchDefect(self, (cause) => Effect.fail(new UnforeseenFailure({ cause })))
 )
-
-export class Publisher extends Context.Service<Publisher, {
-  readonly publish: (request: {
-    readonly record: RunRecord
-    readonly packageDirectory: string
-  }) => Effect.Effect<{ readonly pr_url: string }, ResultsMerged | PublicationFailed>
-}>()("ultrafuzz/Publisher") {}
-
-export class PackagingFailed extends Schema.TaggedError<PackagingFailed>()("PackagingFailed", { cause: Schema.Defect() }) {
-  override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
-  }
-}
-
-export class OutputPackage extends Context.Service<OutputPackage, {
-  readonly prepare: (request: {
-    readonly collected: string
-    readonly artifacts: string
-    readonly record: RunRecord
-    readonly secrets: ReadonlyArray<string>
-  }) => Effect.Effect<{ readonly omitted: Array<OmittedOutput> }, PackagingFailed>
-}>()("ultrafuzz/OutputPackage") {}
 
 export class MandatoryArtifactMissing extends Schema.TaggedError<MandatoryArtifactMissing>()("MandatoryArtifactMissing", {}) {
   override get message() {

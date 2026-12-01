@@ -1,6 +1,6 @@
 # Platform modules
 
-Six modules in `src/` wrap the foreign APIs for child processes, lock files, file system failures, process output, the process entry and Promise code. The code that is moved to Effect builds on them. The source files that are not moved yet still call those APIs directly. This page states the facts that each module rests on. The tests of each module pin the behaviour of the module. The facts about Bun and about the lock library are the reasons for that behaviour, and no test here pins the library itself.
+Five modules in `src/` wrap the foreign APIs for child processes, lock files, file system failures, process output and the process entry. The other modules build on them, and `src/application.ts` connects the modules for the command line. This page states the facts that each module rests on. The tests of each module pin the behaviour of the module. The facts about Bun and about the lock library are the reasons for that behaviour, and no test here pins the library itself.
 
 ## Child processes: `src/subprocess.ts`
 
@@ -33,16 +33,16 @@ The `Subprocess` service starts a child process through `node:child_process`.
 - The library is called without retries. The waits are done by Effect, so an interrupted waiter stops at once. The library cannot stop a wait that it has started: a waiter inside the library waits until the retry time of the library ends.
 - `registryPolicy` gives up after 50 pauses of 20 ms. `operationPolicy` gives up after 120 pauses of 250 ms.
 - A try that fails is tried again after the pause of the policy, whatever the reason. A reason that goes away during the wait costs only a wait. After the last try a held lock fails with `LockBusy`. Any other reason fails with `LockFailed`, in the words and with the code of the system or of the library.
-- A release that fails ends the scope with a defect. The defect is a `LockFailed` with the sentence and the code of the library, and a Promise caller gets it as the rejection. A finalizer has no error channel, and the failure must not be lost. A lock directory that is already gone does not fail the release.
+- A release that fails ends the scope with a defect. The defect is a `LockFailed` with the sentence and the code of the library. A finalizer has no error channel, and the failure must not be lost. A lock directory that is already gone does not fail the release.
 - The library reads the time with `Date.now()` and compares it with the modification time of the lock directory. A held lock looks stale when the system time moves forward by more than the stale time of its policy, as `setSystemTime` does in a test.
 - The library checks a held lock on a timer. When the lock directory is gone or belongs to another holder at that check, the library throws from the timer, outside the scope of the lock, and the process ends with an uncaught error. The module does not replace that handler of the library.
 
 ## File system failures: `src/files.ts`
 
-The moved code reads and writes files through the `FileSystem` service of Effect, with the layer of `@effect/platform-bun`.
+The code reads and writes files through the `FileSystem` service of Effect, with the layer of `@effect/platform-bun`.
 
 - A failure of that service is a `PlatformError`. Its message is a sentence of Effect, and the error of the system is its cause.
-- `failInSystemWords` turns a `PlatformError` into a `FileSystemFailure`. Its message is the sentence of the system, for example `EACCES: permission denied, scandir '<path>'`, and its `code` is the code of the system. These are the sentence and the code that a user saw before the move.
+- `failInSystemWords` turns a `PlatformError` into a `FileSystemFailure`. Its message is the sentence of the system, for example `EACCES: permission denied, scandir '<path>'`, and its `code` is the code of the system. These are the sentence and the code of release 0.1.
 - `isMissing` is true for a path that does not exist, and `ifPresent` gives no value for such a path. A module decides with them, before the conversion, what a missing file means for it.
 
 ## Process output: `src/console.ts`
@@ -50,7 +50,7 @@ The moved code reads and writes files through the `FileSystem` service of Effect
 `ProcessConsole` is the `Console` of Effect on `process.stdout.write` and `process.stderr.write`. The write function is looked up at each call.
 
 - The console of Bun does not write through `process.stdout.write`. A test that replaces that function sees nothing from the default console.
-- `log`, `info` and `debug` go to stdout. `error` and `warn` go to stderr. Each call is one line.
+- `log`, `info` and `debug` go to stdout. `error` and `warn` go to stderr. Each call ends with one newline. A value that is not a string is shown as `Bun.inspect` shows it, which can take more than one line.
 - Every other method of the `Console`, such as `dir`, `table`, `trace`, `assert`, `group`, `time` and `count`, fails with an error that names the method. The console of Bun would write its output past the two write functions.
 
 ## Process entry: `src/runtime.ts`
@@ -67,15 +67,13 @@ The moved code reads and writes files through the `FileSystem` service of Effect
 - The program gets `ProcessConsole`. A line that it prints through `Console` comes after the output that it wrote to the process stream before. The console of Bun writes past the process stream, so its line can arrive in the middle of output that a pipe has not taken yet.
 - The logger of Effect writes to stderr, so a log line cannot enter the output on stdout.
 
-## Promise code: `src/legacy.ts`
+## Composition: `src/application.ts`
 
-`toPromise` and `fromPromise` connect code that is not moved to Effect yet. A rejection and a failure keep their sentence in both directions. An Effect that Promise code runs through `toPromise` gets `ProcessConsole` and the logger on stderr, as the program of `runMain` does. The module is deleted when no Promise code is left.
+`applicationLayer` is the one place that connects the modules for the command line. `src/cli.ts` provides it to the command tree. `runMain` adds the `Stop` service, `ProcessConsole` and the logger on stderr.
 
-The module also has Promise functions with the names that the modules had before their move. Each one runs the service of the moved module with the production layers, and rejects with the error shape that the callers read today. [Run registry](run-registry.md) lists the shapes for the registry. The functions for profiles take the workspace directory as their first argument, because a catalog belongs to a workspace.
-
-The module is also the place where the engine and the code that is not moved meet ([Run lifecycle](run-lifecycle.md)):
-
-- `effectExecutor` gives a Promise executor class the executor contract. An answer `{ code, runtime_id, complete }` becomes one of the four cases of `observe`, the boolean of `cancel` becomes `stop-requested` or `runtime-unknown`, and a launch error that is not `LaunchNotStarted` becomes `LaunchUnconfirmed`. `executorRegistryOf` makes the registry of the Docker and Modal classes, which it loads with a dynamic import.
-- `stageRuntime`, `startingJob` and `storedRecord` are the Promise forms of three functions of `src/executor.ts` for the two adapters. `storedRecord` throws the `SyntaxError` of the JSON parser, or an error whose sentence starts with `Invalid `, because the adapters tell a damaged record from a transport failure by these two marks.
-- `publisherOf`, `sourceStagingOfPromiseCode` and `outputPackageOfPromiseCode` are the layers that call `src/publish.ts`, `src/source.ts` and `src/artifacts.ts`.
-- `createEngine` gives the command line and the dashboard the Promise object that they call: `collect(id, force)`, `wait(id, { interval, patience, busy })`, `recover(id, name)` and `watch` with its options of before, with an `AbortSignal` as the stop request and with the events and rows in their shape of before. A rejection has the error of an executor, a publisher or the source code itself, not its wrapper, so a caller that reads `code` still finds it. The `sleep` option of `watch` replaces the pause between two cycles and no other pause; only tests of the command line set it.
+- The layer provides `FileSystem` (the layer of `@effect/platform-bun`), `Subprocess`, `DockerCli`, `Git`, `GitHubCli`, `Publisher`, `SourceStaging`, `OutputPackage` and `ExecutorRegistry`. Each one is built once for the process.
+- Each service class has its production layer as `layer`. The registry is the exception: its production layer is made in `src/application.ts`, because only that module may name both executors.
+- The registry loads `src/docker.ts` or `src/modal.ts` with a dynamic import at the first use of the name of the executor. The Modal executor gets `ModalSdk.layer` at that moment, and that layer is the only code that loads the `modal` package. So a command that works on no Modal run does not load the package, and the built command line starts on a host that does not have it.
+- A module or a package that cannot be loaded is an `ExecutorFailure` with the sentence of the loader.
+- The command tree builds `RunRegistry`, `Workspace`, `ProfileCatalog` and `Engine` for each command, because the workspace directory comes from `--home` ([Command line](command-line.md)).
+- The worker has its own layer in `src/worker.ts`: `FileSystem` and `Subprocess`. The worker does not import `src/application.ts`, so the worker bundle holds no module of the host.

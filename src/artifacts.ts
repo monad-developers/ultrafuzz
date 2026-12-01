@@ -1,18 +1,22 @@
 import { dirname, join, resolve, sep } from "node:path"
 import { gzipSync } from "node:zlib"
-import { Effect, FileSystem, Layer, Option, Schema } from "effect"
+import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
 import { stringify } from "yaml"
+import type { OmittedOutput } from "./executor"
 import { failInSystemWords } from "./files"
-import { OutputPackage, PackagingFailed } from "./reconciler"
 import { asBuffer, eachOutputInNameOrder, gunzipped, isRedactionTemporary, isText, type OutputEntry, redactText } from "./redaction"
 import type { RunRecord } from "./types"
-
-export { environmentSecrets, redactText } from "./redaction"
 
 const MiB = 1024 * 1024
 const COMPRESS_TEXT_ABOVE_BYTES = 10 * MiB
 const FILE_LIMIT_BYTES = 50 * MiB
 const RUN_LIMIT_BYTES = 200 * MiB
+
+export class PackagingFailed extends Schema.TaggedError<PackagingFailed>()("PackagingFailed", { cause: Schema.Defect() }) {
+  override get message() {
+    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+  }
+}
 
 export class ArtifactRefused extends Schema.TaggedError<ArtifactRefused>()("ArtifactRefused", {
   path: Schema.String,
@@ -162,16 +166,25 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   return { omitted, redactions: found.redactions }
 }, failInSystemWords, Effect.scoped)
 
-export const ArtifactPackager: Layer.Layer<OutputPackage, never, FileSystem.FileSystem> = Layer.effect(
-  OutputPackage,
-  Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    return OutputPackage.of({
-      prepare: (request) =>
-        packageOutputs(request).pipe(
-          Effect.provideService(FileSystem.FileSystem, fs),
-          Effect.mapError((cause) => new PackagingFailed({ cause }))
-        )
+export class OutputPackage extends Context.Service<OutputPackage, {
+  readonly prepare: (request: {
+    readonly collected: string
+    readonly artifacts: string
+    readonly record: RunRecord
+    readonly secrets: ReadonlyArray<string>
+  }) => Effect.Effect<{ readonly omitted: Array<OmittedOutput> }, PackagingFailed>
+}>()("ultrafuzz/OutputPackage") {
+  static readonly layer: Layer.Layer<OutputPackage, never, FileSystem.FileSystem> = Layer.effect(
+    OutputPackage,
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      return OutputPackage.of({
+        prepare: (request) =>
+          packageOutputs(request).pipe(
+            Effect.provideService(FileSystem.FileSystem, fs),
+            Effect.mapError((cause) => new PackagingFailed({ cause }))
+          )
+      })
     })
-  })
-)
+  )
+}

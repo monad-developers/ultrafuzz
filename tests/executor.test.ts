@@ -5,11 +5,11 @@ import { join } from "node:path";
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
 import { Effect, Result } from "effect";
 import { ExecutorRegistry, MODAL_MAX_RUN_SECONDS, RUN_STORE_MOUNT as RUN_ROOT, WORKER_COMMAND, configuredExecutor, executorRecord as plannedExecutorRecord, jobWithDeadlineFromNow, storedRunRecord } from "../src/executor";
-import { executorRegistryOf } from "../src/legacy";
+import { applicationLayer } from "../src/application";
 import type { Config } from "../src/config";
 import type { ExecutorName } from "../src/types";
 
-const loadExecutor = (name: ExecutorName) => Effect.runPromise(Effect.provide(Effect.flatMap(ExecutorRegistry, registry => registry.get(name)), executorRegistryOf()));
+const loadExecutor = (name: ExecutorName) => Effect.runPromise(Effect.provide(Effect.flatMap(ExecutorRegistry, registry => registry.get(name)), applicationLayer));
 const executorRecord = (settings: Config, name: ExecutorName, id: string, timeout_seconds: number) => plannedExecutorRecord({ executor: configuredExecutor(settings, name)!, id, requestedTimeoutSeconds: timeout_seconds });
 const startingJob = (staging: string, timeout_seconds: number) => Effect.runPromise(Effect.provide(jobWithDeadlineFromNow({ stagingDirectory: staging, timeoutSeconds: timeout_seconds }), BunFileSystem.layer));
 const storedRecord = (text: string) => Result.getOrThrow(storedRunRecord(text));

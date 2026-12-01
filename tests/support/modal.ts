@@ -1,12 +1,15 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { onTestFinished } from "bun:test"
-import { Effect, Layer, ManagedRuntime } from "effect"
+import { Effect, Layer, ManagedRuntime, Result } from "effect"
 import type { ModalClient } from "modal"
 import type { Config } from "../../src/config"
 import { ProcessConsole } from "../../src/console"
-import { type Executor, ExecutorFailure, LaunchUnconfirmed, type Observation } from "../../src/executor"
-import { makeModalExecutor, ModalClientRefused, ModalSdk, ModalSettings, PackageRoot } from "../../src/modal"
+import { type Executor, type Observation, PackageRoot } from "../../src/executor"
+import { contextFreeDockerInstructions, makeModalExecutor, ModalClientRefused, ModalSdk, ModalSettings } from "../../src/modal"
 import type { RunRecord } from "../../src/types"
+import { asThrownBeforeTheContract } from "./platform-fakes"
+
+export const dockerInstructions = (text: string) => Result.getOrThrow(contextFreeDockerInstructions(text))
 
 type SdkErrorClasses = ModalSdk["Service"]["errors"]
 
@@ -47,9 +50,6 @@ const answerAsBefore = (record: RunRecord, seen: Observation): ObservationAsBefo
       return seen satisfies never
   }
 }
-
-const asThrownBeforeTheContract = (failure: unknown): unknown =>
-  failure instanceof ExecutorFailure || failure instanceof LaunchUnconfirmed ? failure.cause : failure
 
 export const modalExecutorOfTests = (errors: SdkErrorClasses) => (world: ModalWorld): ModalExecutorAsBefore => {
   const sdk = Layer.succeed(

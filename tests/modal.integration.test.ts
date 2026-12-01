@@ -14,7 +14,7 @@ import { join, resolve } from "node:path";
 import type { ModalClient as ModalSdkClient } from "modal";
 import { modalExecutorOfTests } from "./support/modal";
 import { initWorkspace } from "./support/workspace";
-import { createEngine } from "../src/legacy";
+import { engineOverPromiseExecutors as createEngine } from "./support/engine";
 import type { RunRecord } from "../src/types";
 
 const { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError } = await import("modal");

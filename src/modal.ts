@@ -6,6 +6,7 @@ import { c as createTar, ReadEntry, t as listTar, x as extractTar } from "tar"
 import type { Config } from "./config"
 import {
   type CancelAnswer,
+  COMPLETION_RECORD_SLACK_SECONDS,
   type Executor,
   ExecutorFailure,
   jobWithDeadlineFromNow,
@@ -14,6 +15,7 @@ import {
   MODAL_MAX_RUN_SECONDS,
   type Observation,
   type OmittedOutput,
+  PackageRoot,
   RUN_STORE_MOUNT,
   stageRuntime,
   type StoredRecordInvalid,
@@ -32,7 +34,6 @@ const MODAL_OBJECT_NAME = /^[A-Za-z0-9._-]{1,64}$/
 const COPY_PART_SIZE = /^[1-9]\d*[KMG]?$/
 const BACKSLASH_OR_CONTROL_CHARACTER = /[\\\x00-\x1f]/
 
-const COMPLETION_RECORD_SLACK = Duration.seconds(300)
 const CANCEL_GRACE = Duration.seconds(300)
 const EXIT_AFTER_RECORD_SLACK = Duration.seconds(60)
 const STORE_LOOK_INTERVAL = Duration.seconds(60)
@@ -312,10 +313,6 @@ export const ModalSettings = Context.Reference<ModalSettings>("ultrafuzz/Modal/S
   })
 })
 
-export const PackageRoot = Context.Reference<string>("ultrafuzz/Modal/PackageRoot", {
-  defaultValue: () => resolve(import.meta.dir, "..")
-})
-
 type ModalRecord = Extract<ExecutorRecord, { name: "modal" }>
 
 interface Place {
@@ -342,7 +339,7 @@ interface DockerInstructions {
   readonly commands: Array<string>
 }
 
-const contextFreeDockerInstructions = (text: string): Result.Result<DockerInstructions, WorkerDockerfileRefused> => {
+export const contextFreeDockerInstructions = (text: string): Result.Result<DockerInstructions, WorkerDockerfileRefused> => {
   const lines = text.replace(/\\\r?\n/g, " ").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"))
   const from = lines.shift()
   if (!from?.startsWith("FROM ")) return Result.fail(new WorkerDockerfileRefused({ message: "Worker Dockerfile must start with FROM" }))
@@ -353,8 +350,6 @@ const contextFreeDockerInstructions = (text: string): Result.Result<DockerInstru
   }
   return Result.succeed({ base: from.slice(5).trim(), commands })
 }
-
-export const dockerInstructions = (text: string): DockerInstructions => Result.getOrThrow(contextFreeDockerInstructions(text))
 
 type SandboxLookup = { readonly _tag: "ById"; readonly sandboxId: string } | { readonly _tag: "ByNameOfRun" }
 
@@ -897,7 +892,7 @@ export const makeModalExecutor = Effect.gen(function*() {
               cpuLimit: config.cpu,
               memoryMiB: config.memory_mib,
               memoryLimitMiB: config.memory_mib,
-              timeoutMs: Duration.toMillis(Duration.sum(Duration.seconds(runSecondsThatEndBeforeTheSandbox), COMPLETION_RECORD_SLACK))
+              timeoutMs: Duration.toMillis(Duration.sum(Duration.seconds(runSecondsThatEndBeforeTheSandbox), Duration.seconds(COMPLETION_RECORD_SLACK_SECONDS)))
             })
           ),
           workerRequestFailed
@@ -1141,6 +1136,3 @@ export const makeModalExecutor = Effect.gen(function*() {
   const executor: Executor = { prepare, launch, observe, downloadOutputs, cancel, recoverRecords }
   return executor
 })
-
-export const liveModalExecutor = Effect.mapError(Effect.provide(makeModalExecutor, ModalSdk.layer), (failure) =>
-  failure instanceof ExecutorFailure ? failure : new ExecutorFailure({ cause: failure.cause }))
