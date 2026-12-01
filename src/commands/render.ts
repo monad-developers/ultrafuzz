@@ -59,7 +59,7 @@ export const failsTheCommand = (run: RunRecord): boolean => run.collection.state
 
 const watchRunIdentity = (run: RunRecord): string => [run.id, run.label, run.source.repository].join(COLUMN_GAP)
 
-export const watchRunFields = (run: RunRecord) => ({ ...outcomeFields(run), label: run.label, repository: run.source.repository })
+const watchRunFields = (run: RunRecord) => ({ ...outcomeFields(run), label: run.label, repository: run.source.repository })
 
 const failedStepError = (run: RunRecord): string | null => (run.collection.state === "failed" ? run.collection.error : run.publication.error) ?? null
 
