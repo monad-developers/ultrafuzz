@@ -1,5 +1,5 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { Effect, Layer, Logger, Predicate } from "effect"
+import { Effect, Layer, Logger } from "effect"
 import type { Config } from "../../src/config"
 import { ProcessConsole } from "../../src/console"
 import { type Executor as ExecutorContract, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation as ObservationCase } from "../../src/executor"
@@ -107,8 +107,6 @@ export const publisherOf = (publish: Publisher | undefined): Layer.Layer<Publish
         })
     })
   )
-
-export const hasSystemCode = (thrown: unknown, code: string): boolean => Predicate.hasProperty(thrown, "code") && thrown.code === code
 
 export const platformOf = (fakes: { readonly executors: ExecutorSource; readonly publisher?: Publisher | undefined }) =>
   Layer.mergeAll(

@@ -135,6 +135,15 @@ test("a wrong argument is one line without the help: on standard error, or as JS
   expect(await cli("status", "a", "b", "--once", "--home", home)).toEqual(refusal("Unrecognized flag: --once in command ultrafuzz status"))
 })
 
+test("viewer is not a command: it is refused as an unknown command, with or without a port, and the help does not name it", async () => {
+  const home = await workspace()
+  const unknown = `Unknown subcommand "viewer" for "ultrafuzz"`
+  expect(await cli("viewer", "--home", home)).toEqual(refusal(unknown))
+  expect(await cli("viewer", "--port", "3000", "--home", home)).toEqual(refusal(unknown))
+  expect(await cli("viewer", "--json", "--home", home)).toEqual(refusalAsJson(unknown))
+  expect((await cli("--help")).out).not.toContain("viewer")
+})
+
 test("after the arguments are parsed, the --json flag decides and not the raw arguments", async () => {
   const home = await workspace()
   expect(await cli("watch", "--home", home, "--", "--json")).toEqual(refusal("Invalid run ID: --json"))
@@ -145,7 +154,7 @@ test("after the arguments are parsed, the --json flag decides and not the raw ar
 
 test("an argument error is JSON also when the only --json of the raw arguments comes after --", async () => {
   const home = await workspace()
-  for (const command of ["init", "list", "profiles", "viewer"]) {
+  for (const command of ["init", "list", "profiles"]) {
     expect([command, await cli(command, "--home", home, "--", "--json")]).toEqual([command, refusalAsJson(`Unexpected positional argument: "--json"`)])
   }
   expect(await cli("status", "a", "--home", home, "--", "--json")).toEqual(refusalAsJson(`Unexpected positional argument: "--json"`))
@@ -164,7 +173,7 @@ test("a command name that comes after -- is a positional argument and is refused
 
 test("an empty argument is an argument: a command without arguments refuses it, and it is not a missing run ID", async () => {
   const home = await workspace()
-  for (const command of ["init", "list", "profiles", "viewer"]) {
+  for (const command of ["init", "list", "profiles"]) {
     expect([command, await cli(command, "", "--home", home)]).toEqual([command, refusal(`Unexpected positional argument: ""`)])
   }
   for (const command of ["status", "wait", "collect", "cancel"]) {
@@ -172,11 +181,10 @@ test("an empty argument is an argument: a command without arguments refuses it, 
   }
 })
 
-test("--interval, --port and --timeout take decimal digits only", async () => {
+test("--interval and --timeout take decimal digits only", async () => {
   const home = await workspace()
   for (const written of ["0x10", "1e1", " 60 ", "+60", "60.0", "60.", "0b111100", "0", "-5", "1.5", "soon", ""]) {
     expect([written, await cli("watch", `--interval=${written}`, "--home", home)]).toEqual([written, refusal("--interval must be a positive integer.")])
-    expect([written, await cli("viewer", `--port=${written}`, "--home", home)]).toEqual([written, refusal("--port must be a positive integer.")])
     expect([written, await cli("launch", "example", "--label", "one", `--timeout=${written}`, "--home", home)]).toEqual([
       written,
       refusal("--timeout must be a positive integer.")
@@ -184,7 +192,6 @@ test("--interval, --port and --timeout take decimal digits only", async () => {
   }
   expect(await cli("watch", "--interval", "007", "--once", "--home", home)).toEqual({ code: 0, out: "No runs to watch.\n", err: "" })
   expect(await cli("watch", "--interval", "99999999999999999999", "--home", home)).toEqual(refusal("--interval must be between 5 and 86400 seconds."))
-  expect(await cli("viewer", "--port", "70000", "--home", home)).toEqual(refusal("Dashboard port must be between 1 and 65535."))
 })
 
 test("each rule of a launch input has its sentence", async () => {

@@ -152,7 +152,7 @@ live("outside the plugins, a block of comments is refused also when it holds an 
       "// https://github.com/example/tool/issues/1",
       "export const answer = 42 // https://github.com/example/tool/pull/7"
     ]
-    const roots = ["scripts", "src", "tests", "web"]
+    const roots = ["scripts", "src", "tests"]
     const violations = yield* found(Object.fromEntries(roots.map((root) => [`${root}/linked.js`, lines])), roots)
     expect(violations).toEqual(roots.flatMap((root) => [
       at({ rule: "no-comment", file: `${root}/linked.js`, line: 1, text: "// Any words at all can stand here." }),
@@ -411,7 +411,6 @@ live("a named test file is checked for every rule also when it is on the exempti
 const TEST_FILES_FROM_BEFORE_THE_MOVE_TO_EFFECT = [
   "tests/cli.test.ts",
   "tests/config-store.test.ts",
-  "tests/dashboard.test.ts",
   "tests/docker.integration.test.ts",
   "tests/docker.test.ts",
   "tests/engine.test.ts",

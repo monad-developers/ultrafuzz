@@ -19,7 +19,6 @@ To follow and collect runs:
 
 - [Command line](cli.md): every command and option, and what the commands do when a step fails.
 - [Watch many runs](watch.md): the `watch` command.
-- [Dashboard](dashboard.md): the local web page of the `viewer` command.
 - [Completion and timeouts](completion.md): when a run ends and what its outcome fields mean.
 - [Result package](results.md): the files of a collected run, the size limits and redaction.
 - [Optional GitHub publication](publication.md): a pull request with the result package.

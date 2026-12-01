@@ -165,7 +165,7 @@ live("a record with only the properties that the registry checks is read, listed
     expect(yield* fs.readFileString(join(runDirectory(home), "run.json"))).toBe(`${JSON.stringify({ ...onlyTheCheckedProperties, label: "renamed" }, null, 2)}\n`)
   }))
 
-live("a property that the registry does not check can have any value, as the effort of a launch from the dashboard can", () =>
+live("a property that the registry does not check can have any value", () =>
   Effect.gen(function*() {
     const home = yield* temporaryDirectory
     const runs = yield* registryAt(home)

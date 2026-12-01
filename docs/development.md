@@ -11,7 +11,7 @@ bun run check
 | Step | Command | What it checks |
 |---|---|---|
 | Types | `bun run typecheck` | The TypeScript compiler with the strict flags of `tsconfig.json`, over `src`, `scripts` and `tests`. |
-| Lint | `bun run lint` | Five rules that a file cannot switch off, over `plugins`, `scripts`, `src`, `tests` and `web`: no comments, no type assertion except `as const`, no non-null assertion, no `any`, and no global `console` in `src`. |
+| Lint | `bun run lint` | Five rules that a file cannot switch off, over `plugins`, `scripts`, `src` and `tests`: no comments, no type assertion except `as const`, no non-null assertion, no `any`, and no global `console` in `src`. |
 | Effect diagnostics | `bun run lint:effect` | The diagnostics of the Effect language service over the whole project. Errors and warnings fail the step. The step also fails when the language service did not check every file. |
 | Unit tests | `CI=true bun test` | The tests in `tests/`. Some start real child processes: `sh`, `ps`, `id` and other standard tools, and Bun itself. `CI=true` gives the rules of the CI runner on your machine too: Bun then refuses `test.only`. |
 | Pareto tests | `bun run test:pareto` | The Python tests of the Pareto tools. |
@@ -22,7 +22,7 @@ You can run each step alone. `bun scripts/lint.ts <path>...` checks the files an
 Two lists in `package.json` belong to the lint, and one to the Effect diagnostics.
 
 - `lintPaths` names the directories that `bun run lint` checks. It is the whole tree.
-- `lintTestFilesExemptFromTheTypeAssertionNonNullAndAnyRules` names 14 test files for which the lint does not report a type assertion, a non-null assertion or `any`. They are older than the move of the source to Effect, and their assertion lines hold such expressions. The lint checks these files for comments like every other file. An entry fails the lint when its file does not exist, is not a test file directly in `tests/`, or has no violation of those three rules left. So an entry must leave the list when its file is clean. A test in `tests/lint.test.ts` holds the 14 names and fails when the list names another file. So the list can only shrink. A file that you name on the command line is checked for every rule, also when it is on the list.
+- `lintTestFilesExemptFromTheTypeAssertionNonNullAndAnyRules` names 13 test files for which the lint does not report a type assertion, a non-null assertion or `any`. They are older than the move of the source to Effect, and their assertion lines hold such expressions. The lint checks these files for comments like every other file. An entry fails the lint when its file does not exist, is not a test file directly in `tests/`, or has no violation of those three rules left. So an entry must leave the list when its file is clean. A test in `tests/lint.test.ts` holds the 13 names and fails when the list names another file. So the list can only shrink. A file that you name on the command line is checked for every rule, also when it is on the list.
 - `effectDiagnosticsBaseline` names diagnostics of the Effect language service that are accepted. It is empty. Each entry would accept one diagnostic of one rule in one file, and an entry whose diagnostic is gone fails the step.
 
 The lint allows two kinds of comment. One is `// @ts-expect-error: <reason>` in `tests/`. The other is a block of comments in `plugins/` that holds a link to a GitHub issue or pull request; the header of `plugins/ultrafuzz-task-guard.js` is the only one. Such a block is refused in every other directory. The source has no other comment. A reason that no name in the code can carry is on a page under `docs/internals/`. To change how strict an Effect diagnostic is, change its severity in the `plugins` block of `tsconfig.json`.
@@ -37,7 +37,6 @@ All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged err
 |---|---|---|
 | Entry and composition | `cli.ts`, `application.ts`, `runtime.ts`, `console.ts` | [Platform modules](internals/platform-modules.md) |
 | Command line | `command-line.ts`, `commands/`, `output.ts` | [Command line](internals/command-line.md) |
-| Dashboard | `dashboard.ts`, and the page in `web/` | [Dashboard](internals/dashboard.md) |
 | Run lifecycle | `engine.ts`, `reconciler.ts`, `executor.ts` | [Run lifecycle](internals/run-lifecycle.md) |
 | Run record and registry | `types.ts`, `store.ts`, `lock.ts` | [Run record](internals/run-record.md), [Run registry](internals/run-registry.md) |
 | Workspace and profiles | `home.ts`, `config.ts`, `profiles.ts` | [Workspace and configuration](internals/configuration.md), [Profile catalog](internals/profiles.md) |
@@ -52,7 +51,7 @@ All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged err
 - `dist/worker.js` runs inside the sandbox. `src/worker.ts` imports no module of the host, such as the engine or an executor.
 - Only the layer `ModalSdk.layer` in `src/modal.ts` loads the `modal` package, and only the executor registry asks for it, when a command works on a Modal run.
 
-`tests/support/` holds the helpers of the tests: the Effect test functions and the test clock, fakes of the platforms, and the old call shapes that the 15 older test files use. No module in `src/` exists for a test.
+`tests/support/` holds the helpers of the tests: the Effect test functions and the test clock, fakes of the platforms, and the old call shapes that the 14 older test files use. No module in `src/` exists for a test.
 
 ## Live tests
 

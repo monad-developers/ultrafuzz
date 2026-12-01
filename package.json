@@ -7,7 +7,7 @@
   "bin": {
     "ultrafuzz": "dist/cli.js"
   },
-  "files": ["dist", "profiles", "plugins", "web", "docs", "Dockerfile", "README.md", "LICENSE.md"],
+  "files": ["dist", "profiles", "plugins", "docs", "Dockerfile", "README.md", "LICENSE.md"],
   "scripts": {
     "dev": "bun src/cli.ts",
     "build": "bun scripts/build.ts",
@@ -20,11 +20,10 @@
     "lint:effect": "bun scripts/effect-diagnostics.ts",
     "check": "bun run typecheck && bun run lint && bun run lint:effect && CI=true bun test && bun run test:pareto && bun run build"
   },
-  "lintPaths": ["plugins", "scripts", "src", "tests", "web"],
+  "lintPaths": ["plugins", "scripts", "src", "tests"],
   "lintTestFilesExemptFromTheTypeAssertionNonNullAndAnyRules": [
     "tests/cli.test.ts",
     "tests/config-store.test.ts",
-    "tests/dashboard.test.ts",
     "tests/docker.integration.test.ts",
     "tests/docker.test.ts",
     "tests/engine.test.ts",

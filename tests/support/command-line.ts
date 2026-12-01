@@ -34,8 +34,6 @@ const intervalOf = (args: ReadonlyArray<string>): number => {
   return args.includes("--interval") && given !== undefined ? Number(given) * 1000 : DEFAULT_INTERVAL_MS
 }
 
-const servesUntilASignal = (out: string): boolean => out.startsWith("Dashboard: ") || out.includes("\"schema\":\"ultrafuzz.viewer.v2\"")
-
 const withPausesOfTheTest = <A, E, R>(program: Effect.Effect<A, E, R>, pauses: { readonly every: number; readonly sleep: Timing["sleep"] }) => {
   const { every, sleep } = pauses
   if (sleep === undefined) return program
@@ -55,12 +53,11 @@ const exitCodeOf = (exit: Exit.Exit<void, unknown>): number => {
   throw failure
 }
 
-const captureOfProcessStreams = (onStandardOutput: (out: string) => void) => {
+const captureOfProcessStreams = () => {
   const original = { stdout: process.stdout.write, stderr: process.stderr.write }
   const captured = { out: "", err: "" }
   process.stdout.write = (chunk: string | Uint8Array): boolean => {
     captured.out += chunk.toString()
-    onStandardOutput(captured.out)
     return true
   }
   process.stderr.write = (chunk: string | Uint8Array): boolean => {
@@ -78,10 +75,7 @@ const captureOfProcessStreams = (onStandardOutput: (out: string) => void) => {
 
 export const commandLineOutcome = async (args: ReadonlyArray<string>, fakes: CommandLineFakes): Promise<Outcome> => {
   const stop = makeStop()
-  const serving = Promise.withResolvers<"serving">()
-  const streams = captureOfProcessStreams((out) => {
-    if (servesUntilASignal(out)) serving.resolve("serving")
-  })
+  const streams = captureOfProcessStreams()
   const retry = fakes.timing?.retry
   const services = Layer.mergeAll(platformOf(fakes), stop.layer, retry === undefined ? Layer.empty : Layer.succeed(FirstRetryDelayMs, retry))
   const fiber = Effect.runFork(withPausesOfTheTest(Effect.provide(commandLine(args), services), { every: intervalOf(args), sleep: fakes.timing?.sleep }))
@@ -99,8 +93,8 @@ export const commandLineOutcome = async (args: ReadonlyArray<string>, fakes: Com
     for (const { receive, signal } of listeners) process.off(signal, receive)
   })
   try {
-    const first = await Promise.race([ended, serving.promise])
-    return { out: streams.captured.out, err: streams.captured.err, code: first === "serving" ? 0 : exitCodeOf(first) }
+    const code = exitCodeOf(await ended)
+    return { out: streams.captured.out, err: streams.captured.err, code }
   } finally {
     streams.restore()
   }

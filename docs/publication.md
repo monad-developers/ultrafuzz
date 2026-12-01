@@ -6,7 +6,7 @@ To turn it on:
 
 1. Authenticate the GitHub CLI on the host with `gh auth login`, or set `GH_TOKEN`. Git gets its credentials for `github.com` from the GitHub CLI and never asks at the terminal.
 2. Set `results_repository = "owner/name"` under the repository in `ultrafuzz.toml`. The repository must be private and must have a default branch.
-3. Launch with `--publish`, or tick the checkbox in the dashboard.
+3. Launch with `--publish`.
 
 `--publish` without a results repository is refused before launch. Publication is decided at launch. There is no command that publishes a run that was launched without it.
 

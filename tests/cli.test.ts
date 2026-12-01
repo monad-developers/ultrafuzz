@@ -572,10 +572,10 @@ test("argument errors have their own text, and with --json each one is a JSON li
   expect((await cli("list", "--bogus", "--home", home)).out).toBe("");
   for (const [text, ...args] of [
     ['Unexpected positional argument: "extra"', "init", "extra"], ['Unexpected positional argument: "extra"', "list", "extra"],
-    ['Unexpected positional argument: "extra"', "profiles", "extra"], ['Unexpected positional argument: "extra"', "viewer", "extra"],
+    ['Unexpected positional argument: "extra"', "profiles", "extra"],
     ['Unexpected positional argument: "extra"', "status", id, "extra"], ["Invalid run ID: not-a-run-id", "recover", "not-a-run-id"],
     ["Invalid run ID: not-a-run-id", "status", "not-a-run-id"], ["Missing required argument: id", "status"],
-    ["Unrecognized flag: --port in command ultrafuzz list", "list", "--port", "3000"], ["--port must be a positive integer.", "viewer", "--port", "0"],
+    ["Unrecognized flag: --port in command ultrafuzz list", "list", "--port", "3000"],
     ['Unknown subcommand "frobnicate" for "ultrafuzz"', "frobnicate"],
   ] as const) {
     expect([text, await cli(...args, "--home", home)]).toEqual([text, { code: 1, out: "", err: `Error: ${text}\n` }]);
@@ -603,18 +603,6 @@ test("collect refuses a run that still runs, list marks a failed collection, and
   }
 });
 
-test("viewer serves on port 3000 when no port is given, as the help of viewer and docs/cli.md say", async () => {
-  const home = await workspace(); await settledRun(home);
-  const started = await cli("viewer", "--home", home);
-  if (started.code !== 0 && /in use|EADDRINUSE/i.test(started.err)) return;
-  try {
-    expect(started).toMatchObject({ code: 0, out: "Dashboard: http://127.0.0.1:3000\n" });
-    const runs = await (await fetch("http://127.0.0.1:3000/api/runs")).json() as { runs: RunRecord[] };
-    expect(runs.runs.map(run => run.id)).toEqual([id]);
-    expect((await cli("viewer", "--help")).out).toContain("--port <number>    The port of the dashboard on 127.0.0.1. The default is 3000.");
-  } finally { process.emit("SIGTERM"); }
-});
-
 test("every flag in the help of launch is accepted by launch", async () => {
   const home = await workspace();
   const flags = (await flagsOfCommand("launch")).map(flag => ({ name: flag.name, value: flag.takesValue }));
@@ -634,7 +622,7 @@ test("the version is an experimental semver that matches package.json, and docs/
   expect(help).toContain(`ultrafuzz ${version}`);
   expect(help).toContain("Experimental release");
   const commands = commandsOfTheTree();
-  expect(commands).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "cancel", "recover", "profiles", "viewer"]);
+  expect(commands).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "cancel", "recover", "profiles"]);
   for (const command of commands) expect(reference).toContain(`| \`${command}`);
   const flags = new Set([...await globalFlagsOfTheTree(), ...(await Promise.all(commands.map(flagsOfCommand))).flat()].map(flag => flag.name));
   expect(flags.size).toBeGreaterThan(15);

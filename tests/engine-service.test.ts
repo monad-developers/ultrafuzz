@@ -358,23 +358,6 @@ live("a launch that the executor settles as not started after an interruption wa
     )
   }))
 
-live("a launch from a JSON body runs the launch checks on a body of the right shape and refuses another shape with no record", () =>
-  Effect.gen(function*() {
-    const { home } = yield* workspace
-    const executor = fake({ launch: async () => "runtime-1" })
-    yield* Effect.gen(function*() {
-      const engine = yield* Engine
-      const refused = yield* Effect.flip(engine.launchFromJson({ repository: "example", label: "json", effort: 5 }))
-      expect(refused.message).toBe("Invalid launch request")
-      expect(yield* engine.list).toEqual([])
-      const unsupported = yield* Effect.flip(engine.launchFromJson({ repository: "example", label: "json", harness: "other" }))
-      expect(unsupported.message).toBe("Unsupported harness")
-      const run = yield* engine.launchFromJson({ repository: "example", label: "json", effort: null, unknown_key: 1 })
-      expect(run).toMatchObject({ label: "json", state: "running", harness: { name: "opencode", model: "provider/example" }, executor: { runtime_id: "runtime-1" } })
-      expect(run.harness.effort).toBeUndefined()
-    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
-  }))
-
 live("an engine reads the configuration when it is built, and the API key from the environment at each launch", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

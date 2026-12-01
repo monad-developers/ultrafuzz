@@ -32,7 +32,7 @@ import type { StopSignal } from "./runtime"
 import { type InputToStage, stagingOperations } from "./source"
 import { RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure } from "./thrown"
-import { ENVIRONMENT_VARIABLE_NAME, ExecutorName, EXECUTORS, Harness, isRunId, LaunchRequest, type RunRecord, VERSION, type WorkerJob } from "./types"
+import { ENVIRONMENT_VARIABLE_NAME, ExecutorName, EXECUTORS, Harness, isRunId, type LaunchRequest, type RunRecord, VERSION, type WorkerJob } from "./types"
 
 export const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
 
@@ -168,8 +168,6 @@ const oldestFirst = (a: RunRecord, b: RunRecord): number => a.created_at.localeC
 
 const isLabel = (label: string | null | undefined): label is string => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label ?? "")
 
-const isLaunchRequest = Schema.is(LaunchRequest)
-
 const isHarness = Schema.is(Harness)
 
 const isExecutorName = Schema.is(ExecutorName)
@@ -216,7 +214,6 @@ export class Engine extends Context.Service<Engine, {
   readonly cancel: (id: string) => Effect.Effect<RunRecord, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
   readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Array<RunRecord>, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
   readonly launch: (request: LaunchRequest) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
-  readonly launchFromJson: (body: unknown) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
 }>()("ultrafuzz/Engine") {
   static readonly layerOverReconciler = Layer.effect(
     Engine,
@@ -456,11 +453,6 @@ export class Engine extends Context.Service<Engine, {
         return yield* stageAndSubmit.pipe(Effect.catch(recordFailedLaunch), Effect.catchDefect(recordFailedLaunch))
       })
 
-      const launchFromJson = Effect.fn("Engine.launchFromJson")(function*(body: unknown) {
-        if (!isLaunchRequest(body)) return yield* failed("Invalid launch request")
-        return yield* launch(body)
-      })
-
       const wait = Effect.fn("Engine.wait")(function*(id: string) {
         const limits = yield* WaitLimits
         yield* registry.read(id)
@@ -619,7 +611,7 @@ export class Engine extends Context.Service<Engine, {
         return [...rows.values()].map(rowOf)
       })
 
-      return Engine.of({ list: registry.list, status: reconciler.status, collect: reconciler.collect, wait, watch, cancel, recover, launch, launchFromJson })
+      return Engine.of({ list: registry.list, status: reconciler.status, collect: reconciler.collect, wait, watch, cancel, recover, launch })
     })
   )
 

@@ -45,7 +45,6 @@ bun dist/cli.js wait RUN_ID
 - [Tools in the worker image](docs/worker-image.md)
 - [Command line](docs/cli.md)
 - [Watch many runs](docs/watch.md)
-- [Dashboard](docs/dashboard.md)
 - [Completion and timeouts](docs/completion.md)
 - [Result package](docs/results.md)
 - [Optional GitHub publication](docs/publication.md)
