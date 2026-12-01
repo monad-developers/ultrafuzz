@@ -4,7 +4,14 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { resolveHome } from "./home";
 import { unansweredRequests } from "./executor";
-import { createEngine, initWorkspace, listProfiles, loadConfig, validateRunId, type ExecutorSource, type Publisher, type WatchEvent, type WatchOptions, type WatchRow } from "./legacy";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
+import { Effect, Exit, Layer, Scope } from "effect";
+import { Workspace } from "./config";
+import { Engine } from "./engine";
+import { WorkspaceHome } from "./home";
+import { collaboratorsOfPromiseCode, createEngine, executorRegistryOf, initWorkspace, listProfiles, loadConfig, publisherOf, toPromise, validateRunId, type ExecutorSource, type Publisher, type WatchEvent, type WatchOptions, type WatchRow } from "./legacy";
+import { ProfileCatalog } from "./profiles";
+import { RunRegistry } from "./store";
 import { settled } from "./reconciler";
 import { EXECUTORS, HARNESSES, VERSION, type ExecutorName, type Harness, type LaunchOptions, type RunRecord } from "./types";
 
@@ -162,6 +169,21 @@ async function exitFlushed(code: number): Promise<never> {
   process.exit(code);
 }
 
+async function serveDashboardUntilSignal(home: string, port: number, executors?: ExecutorSource, publisher?: Publisher): Promise<void> {
+  const { serve, usablePort } = await import("./dashboard");
+  const scope = Scope.makeUnsafe();
+  const platform = Layer.mergeAll(BunFileSystem.layer, executorRegistryOf(executors), publisherOf(publisher), collaboratorsOfPromiseCode);
+  const workspace = Layer.provideMerge(Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer), WorkspaceHome.at(home));
+  const stop = () => { process.off("SIGINT", stop); process.off("SIGTERM", stop); void Effect.runPromise(Scope.close(scope, Exit.void)); };
+  await toPromise(Effect.gen(function* () {
+    yield* usablePort(port);
+    const context = yield* Layer.buildWithScope(Layer.provideMerge(Engine.layer, Layer.provideMerge(workspace, platform)), scope);
+    yield* Scope.provide(Effect.provideContext(serve(port), context), scope);
+  }));
+  process.once("SIGINT", stop);
+  process.once("SIGTERM", stop);
+}
+
 /**
  * `executors`, `publisher` and `timing` replace the real adapters, the GitHub publisher and the pauses of `watch` in tests; the command line never sets them.
  * `timing.exit` replaces the end of the process, which only the command line itself does.
@@ -204,8 +226,7 @@ export async function main(args = process.argv.slice(2), executors?: ExecutorSou
     }
     if (command === "viewer") {
       const port = number(values.port, "--port") ?? 3000;
-      const { serveDashboard } = await import("./dashboard");
-      await serveDashboard(home, port, executors, publisher); emit("viewer", { url: `http://127.0.0.1:${port}` }, `Dashboard: http://127.0.0.1:${port}`); return;
+      await serveDashboardUntilSignal(home, port, executors, publisher); emit("viewer", { url: `http://127.0.0.1:${port}` }, `Dashboard: http://127.0.0.1:${port}`); return;
     }
     const engine = await createEngine(home, executors, publisher);
     if (command === "watch") {
