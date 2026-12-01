@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
 import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, LaunchRefused, RecoveryRefused, statusFailureSentence, WaitGaveUp, type WatchEvent } from "../src/engine"
 import { type CancelAnswer, type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, type Observation, storedRunRecord, type Submission } from "../src/executor"
-import { Publisher } from "../src/publish"
+import { PublicationFailed, Publisher } from "../src/publish"
 import { ForcedCollectionFailed, RunReconciler } from "../src/reconciler"
 import { RunBusy, RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
@@ -114,6 +114,83 @@ live("an interruption does not cut a collection in flight: the package and its r
       expect(stored).toMatchObject({ state: "finished", status: "succeeded", collection: { state: "collected", path: join(home, "runs", run.id, "artifacts") } })
       expect(yield* (yield* FileSystem.FileSystem).readFileString(join(home, "runs", run.id, "artifacts/raw/report.md"))).toBe("# Report\n")
     }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+  }))
+
+live("a collection that fails after an interruption was requested is not written: the record stays pending, as a killed command left it", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    const download = { entered: false, fail: () => {} }
+    const finished: Observation = { _tag: "Exited", code: 0 }
+    const executor = fake({
+      launch: async () => "runtime-1",
+      observe: async () => finished,
+      downloadOutputs: async () => {
+        download.entered = true
+        await new Promise<void>((_resolve, reject) => {
+          download.fail = () => reject(new Error("docker cp failed (exit 1): no error output"))
+        })
+        return []
+      }
+    })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const reconciler = yield* RunReconciler
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "cut" })
+      const status = yield* Effect.forkChild(reconciler.status(run.id))
+      yield* untilTrue(() => download.entered)
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(status))
+      expect(yield* stillRunningAfterAMoment(status)).toBe(true)
+      download.fail()
+      yield* Fiber.join(interruption)
+      expect(Exit.hasInterrupts(yield* Fiber.await(status))).toBe(true)
+      expect((yield* registry.read(run.id)).collection).toEqual({ state: "pending", path: null, report: null })
+
+      download.entered = false
+      const undisturbed = yield* Effect.forkChild(reconciler.status(run.id))
+      yield* untilTrue(() => download.entered)
+      download.fail()
+      expect((yield* Fiber.join(undisturbed)).collection).toEqual({ state: "failed", path: null, report: null, error: "docker cp failed (exit 1): no error output" })
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+  }))
+
+live("a publication that fails after an interruption was requested is not written, and neither is the collection before it", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, source } = yield* workspace
+    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), `${config(source, DOCKER)}results_repository="owner/private-results"\n`)
+    const publication = { entered: false }
+    const refusal = yield* Deferred.make<void>()
+    const publisher = Layer.succeed(Publisher, Publisher.of({
+      publish: () =>
+        Effect.gen(function*() {
+          publication.entered = true
+          yield* Deferred.await(refusal)
+          return yield* new PublicationFailed({ cause: new Error("gh repo failed (130): ") })
+        })
+    }))
+    const finished: Observation = { _tag: "Exited", code: 0 }
+    const executor = fake({
+      launch: async () => "runtime-1",
+      observe: async () => finished,
+      downloadOutputs: async ({ destination }) => outputsOfAWorker(destination)
+    })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const reconciler = yield* RunReconciler
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "cut", publish: true })
+      const status = yield* Effect.forkChild(reconciler.status(run.id))
+      yield* untilTrue(() => publication.entered)
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(status))
+      expect(yield* stillRunningAfterAMoment(status)).toBe(true)
+      yield* Deferred.succeed(refusal, undefined)
+      yield* Fiber.join(interruption)
+      expect(Exit.hasInterrupts(yield* Fiber.await(status))).toBe(true)
+      expect(yield* registry.read(run.id)).toMatchObject({ collection: { state: "pending", path: null, report: null }, publication: { state: "pending", pr_url: null } })
+      expect((yield* registry.read(run.id)).publication.error).toBeUndefined()
+      expect(yield* reconciler.status(run.id)).toMatchObject({ collection: { state: "collected" }, publication: { state: "failed", error: "gh repo failed (130): " } })
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor), publisher })), Effect.provideService(HostEnvironment, environment))
   }))
 
 live("an interruption while the executor is asked to launch leaves the run for status, and one after it accepted waits for the last writes", () =>

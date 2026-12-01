@@ -109,4 +109,4 @@ From the clone on, a failure keeps the last 3000 characters of its sentence, wit
 
 ### Interruption
 
-The temporary checkout is removed on every path, also after an interruption. The engine runs a whole collection without interruption, so a publication that it started runs to its end.
+The temporary checkout is removed on every path, also after an interruption. The engine runs a whole collection without interruption, so a publication that it started runs to its end. A publication that fails after an interruption was requested is not recorded, and the collection before it is not recorded either (`docs/internals/run-lifecycle.md`, "Collection and publication").

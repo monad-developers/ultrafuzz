@@ -37,6 +37,8 @@ export const defectAsFailure = Effect.fn("RunReconciler.defectAsFailure")(<A, E,
   Effect.catchDefect(self, (cause) => Effect.fail(new UnforeseenFailure({ cause })))
 )
 
+const endHereWhenAnInterruptionWasRequested = Effect.interruptible(Effect.void)
+
 export class MandatoryArtifactMissing extends Schema.TaggedError<MandatoryArtifactMissing>()("MandatoryArtifactMissing", {}) {
   override get message() {
     return "A mandatory artifact could not be collected. Original outputs remain in the run store."
@@ -283,6 +285,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
           draft.publication = { ...publication, state: "published", pr_url: attempt.success.pr_url }
           return
         }
+        yield* endHereWhenAnInterruptionWasRequested
         const url = mergedPullRequestUrl(draft, attempt.failure)
         const reason = redactedSentence(attempt.failure)
         if (attempt.failure._tag === "ResultsMerged" && url) return yield* closePublicationAsMerged(draft, { url, reason, artifacts })
@@ -309,6 +312,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
             ? yield* Effect.result(defectAsFailure(downloadAndPackage(draft, place)))
             : Result.succeed(undefined)
           if (Result.isFailure(packaged)) {
+            yield* endHereWhenAnInterruptionWasRequested
             const detail = redactedSentence(packaged.failure)
             if (downloadAgain && intactEarlierPackage) return yield* new ForcedCollectionFailed({ id, detail })
             draft.collection = { ...draft.collection, state: "failed", error: detail }
