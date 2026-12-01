@@ -60,7 +60,7 @@ const listedFiles = targets
   .filter((target) => !missing.includes(target))
   .flatMap((target) =>
     statSync(resolve(root, target)).isDirectory()
-      ? [...sourceFiles.scanSync({ cwd: resolve(root, target), absolute: true })]
+      ? [...sourceFiles.scanSync({ cwd: resolve(root, target), absolute: true, dot: true })]
       : [resolve(root, target)]
   )
   .sort()

@@ -271,6 +271,22 @@ live("a directory is checked in every TypeScript and JavaScript file, whatever t
     ])
   }))
 
+live("a directory is checked also in a file whose name starts with a dot and in a directory whose name starts with a dot", () =>
+  Effect.gen(function*() {
+    const dirty = ["declare const loose: any // why", "console.log(loose!.deep as unknown)"]
+    const violations = yield* found({ "src/.unseen.ts": dirty, "src/.hidden/inner.ts": dirty, "src/seen.ts": ["export const answer = 42"] }, ["src"])
+    expect(violations).toEqual(["src/.hidden/inner.ts", "src/.unseen.ts"].flatMap((file) => [
+      at({ rule: "no-comment", file, line: 1, text: "// why" }),
+      at({ rule: "no-any", file, line: 1, text: "any" }),
+      at({ rule: "no-console", file, line: 2, text: "console.log" }),
+      at({ rule: "no-type-assertion", file, line: 2, text: "loose!.deep as unknown" }),
+      at({ rule: "no-non-null", file, line: 2, text: "loose!" })
+    ]))
+    const listed = yield* lint({ "src/.unseen.ts": dirty, "src/seen.ts": ["export const answer = 42"], "package.json": [JSON.stringify({ name: "fixture", lintPaths: ["src"] })] }, [])
+    expect(listed.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(listed.summary).toBe("lint: 2 files, 5 violations no-comment=1 no-any=1 no-console=1 no-type-assertion=1 no-non-null=1")
+  }))
+
 live("a clean file passes, and the text report has one line for each violation and a summary", () =>
   Effect.gen(function*() {
     const clean = yield* lint({ "src/clean.ts": ["#!/usr/bin/env bun", "export const answer = [42] as const"] }, ["src"])
