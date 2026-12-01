@@ -7,8 +7,10 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { Duration } from "effect";
+import { Duration, Effect, Fiber, Layer } from "effect";
 import { modalExecutorOfTests, type ModalWorld, type ObservationAsBefore } from "./support/modal";
+import * as TestTime from "./support/time";
+import { ProcessConsole } from "../src/console";
 import { initWorkspace } from "./support/workspace";
 import { createEngine } from "../src/legacy";
 import { LaunchNotStarted, WORKER_COMMAND, unansweredRequests } from "../src/executor";
@@ -1129,6 +1131,51 @@ describe("observe", () => {
       expect(stuck.box.terminated).toHaveLength(2);
     } finally { setSystemTime(); }
   });
+
+  test("only a fault of the stored record makes a run a run without a record: a fault of the request stays an error", async () => {
+    // The SDK reads the answer of its own stat command as JSON, and some of its errors start with "Invalid".
+    for (const fault of [new SyntaxError("Unexpected token < in JSON at position 0"), new Error("Invalid file descriptor: 7")]) {
+      const { modal, executor } = world();
+      modal.store(id, { "complete.json": finished() });
+      const { run } = modal.worker(id, 0);
+      const create = modal.sandboxes.create;
+      modal.sandboxes.create = async (app, image, params) => {
+        const helper = await create(app, image, params);
+        modal.boxes.at(-1)!.filesystem.stat = async () => { throw fault; };
+        return helper;
+      };
+      expect(await notices(async () => { expect(await executor.observe(run).catch(error => error)).toBe(fault); })).toBe("");
+      expectReader(modal.helpers()[0]!);
+    }
+  });
+
+  test("a helper whose stop is not answered is given up after two minutes, and the request counts as open until it is answered", async () => {
+    const { modal, executor } = world();
+    modal.store(id, { "complete.json": finished() });
+    const { box, run } = modal.worker(id, 0);
+    let answer!: () => void;
+    const create = modal.sandboxes.create;
+    modal.sandboxes.create = async (app, image, params) => {
+      const helper = await create(app, image, params), reader = modal.boxes.at(-1)!;
+      reader.terminate = async () => { reader.terminated.push({ wait: false }); await new Promise<void>(done => { answer = done; }); return undefined; };
+      return helper;
+    };
+    const contract = await executor.contract(), open = unansweredRequests();
+    let seen: unknown;
+    const printed = await notices(async () => {
+      // The clock of the test moves by two minutes each time the executor waits for two minutes.
+      const paced = Effect.flatMap(TestTime.TestTime, time => time.pace(contract.observe(run), 120_000));
+      seen = await Effect.runPromise(Effect.provide(paced, Layer.merge(TestTime.layer, ProcessConsole)));
+    });
+    // The stop that got no answer did not change the answer of the observation.
+    expect(seen).toEqual({ _tag: "Completed", record: finished(), runtimeId: box.sandboxId });
+    expect(printed).toBe("Could not stop Modal helper sandbox sb-2; Modal ends it within 30 minutes. The stop request was not answered in 2 minutes.\n");
+    expectReader(modal.helpers()[0]!);
+    expect(unansweredRequests()).toBe(open + 1);
+    answer();
+    await Bun.sleep(1);
+    expect(unansweredRequests()).toBe(open);
+  });
 });
 
 describe("download", () => {
@@ -1296,6 +1343,16 @@ describe("download", () => {
       expect(listing(root)).toEqual(["collected/"]);
       expectReader(modal.helpers()[0]!);
     }
+  });
+
+  test("a pack command that failed is not read as a pack that ran out of time, whatever its output says", async () => {
+    const { modal, executor } = world();
+    modal.store(id, outputs);
+    modal.exits.set("sh", 2);
+    modal.stderr = "tar: /run-data/outputs/raw: Cannot read: Deadline exceeded\n";
+    const root = scratch();
+    await expect(executor.download(record({ state: "finished" }), join(root, "collected"))).rejects.toThrow("Could not pack the run outputs (exit 2): tar: /run-data/outputs/raw: Cannot read: Deadline exceeded");
+    expect(listing(root)).toEqual(["collected/"]);
   });
 
   test("a pack or a copy that does not end in its time is an error that names the run and the Volume", async () => {
@@ -1466,6 +1523,68 @@ describe("cancel", () => {
     await expect(failing.executor.cancel(alive.run)).rejects.toThrow("exec failed");
     failing.modal.pollFailure = grpc(14, "UNAVAILABLE: connection refused");
     await expect(failing.executor.cancel(alive.run)).rejects.toThrow("UNAVAILABLE");
+  });
+});
+
+describe("interruption", () => {
+  /** Start a launch in a fiber that the test can interrupt. */
+  async function launching(executor: ReturnType<typeof world>["executor"], staging: string) {
+    const contract = await executor.contract();
+    return Effect.runFork(Effect.provide(contract.launch({ record: record(), stagingDirectory: staging, apiKey: key }), ProcessConsole));
+  }
+
+  test("an interruption during the worker request waits for the answer of Modal, and nothing of the run is removed", async () => {
+    const { modal, executor } = world();
+    const create = modal.sandboxes.create;
+    let requested!: () => void, answer!: () => void;
+    const workerRequested = new Promise<void>(done => { requested = done; }), answered = new Promise<void>(done => { answer = done; });
+    modal.sandboxes.create = async (app, image, params) => { if (params.name) { requested(); await answered; } return create(app, image, params); };
+    await notices(async () => {
+      const fiber = await launching(executor, staged());
+      await workerRequested;
+      let ended = false;
+      const interruption = Effect.runPromise(Fiber.interrupt(fiber)).then(() => { ended = true; });
+      await Bun.sleep(50);
+      expect(ended).toBe(false);
+      expect(modal.workers()).toEqual([]);
+      answer();
+      await interruption;
+      expect(ended).toBe(true);
+    });
+    // Modal accepted the worker. The store is kept, and nobody asked whether a sandbox with the name of the run exists.
+    expect(modal.workers()).toHaveLength(1);
+    expect(modal.secretEntries).toEqual([{ OPENROUTER_API_KEY: key }]);
+    expect(modal.deleted).toEqual([]);
+    expect(modal.lookups).toEqual([]);
+    expect(listing(modal.stores.get(id)!)).toContain("job.json");
+  });
+
+  test("an interruption while the helper fills the store stops the helper with a wait, removes the local archive and keeps the store", async () => {
+    const { modal, executor } = world(), staging = staged();
+    const create = modal.sandboxes.create;
+    let started!: () => void;
+    const unpacking = new Promise<void>(done => { started = done; });
+    modal.sandboxes.create = async (app, image, params) => {
+      const helper = await create(app, image, params);
+      // The unpack command never ends.
+      modal.boxes.at(-1)!.exec = async command => { modal.boxes.at(-1)!.execs.push(command); started(); return { wait: () => new Promise<number>(() => {}), stderr: { readText: async () => "" } }; };
+      return helper;
+    };
+    await notices(async () => {
+      const fiber = await launching(executor, staging);
+      await unpacking;
+      expect(existsSync(`${staging}.tar`)).toBe(true);
+      await Effect.runPromise(Fiber.interrupt(fiber));
+    });
+    expect(modal.helpers()).toHaveLength(1);
+    expect(modal.helpers()[0]!.terminated).toEqual([{ wait: true }]);
+    expect(modal.helpers()[0]!.detached).toBe(1);
+    expect(existsSync(`${staging}.tar`)).toBe(false);
+    // An interruption is not a failed launch: no worker is requested, no secret is made, and the store is not removed.
+    expect(modal.workers()).toEqual([]);
+    expect(modal.secretEntries).toEqual([]);
+    expect(modal.lookups).toEqual([]);
+    expect(modal.deleted).toEqual([]);
   });
 });
 
