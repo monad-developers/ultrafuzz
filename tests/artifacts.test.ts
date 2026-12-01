@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync, gunzipSync } from "node:zlib";
 import { parse } from "yaml";
-import { environmentSecrets, prepareArtifacts, redactDirectory, redactText } from "../src/artifacts";
+import { environmentSecrets, redactText } from "../src/redaction";
+import { prepareArtifacts, redactDirectory } from "./support/artifacts";
 import type { RunRecord } from "../src/types";
 
 const directories: string[] = [];
