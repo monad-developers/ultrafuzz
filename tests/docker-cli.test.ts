@@ -1,9 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join, resolve } from "node:path"
-import { Effect, FileSystem, Layer, Schedule } from "effect"
+import { Effect, Fiber, FileSystem, Layer, Schedule } from "effect"
 import { DockerCli, DockerClientFailed, DockerCommandNotFound } from "../src/docker-cli"
-import { Subprocess } from "../src/subprocess"
+import { exitCode, KillGrace, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
 
 const live = it.liveLayer(Layer.mergeAll(Layer.provide(DockerCli.layer, Subprocess.layer), Subprocess.layer, BunFileSystem.layer))
@@ -128,6 +128,23 @@ live("a client that a signal ended has exit code 1", () =>
     yield* clientFirstOnPath("echo before; kill -KILL $$")
     expect(yield* docker.run({ args: ["start"] })).toEqual({ _tag: "Exited", code: 1, stdout: "before\n", stderr: "" })
   }))
+
+live("a client that is given up while it runs gets SIGTERM, and one that ignores it is killed after the kill grace period", () =>
+  Effect.gen(function*() {
+    const docker = yield* DockerCli
+    const subprocess = yield* Subprocess
+    const fs = yield* FileSystem.FileSystem
+    const quietPause = "sleep 0.1 < /dev/null > /dev/null 2>&1"
+    const directory = yield* clientFirstOnPath(`trap '' TERM; echo $$ > "$0.pid"; i=0; while [ $i -lt 300 ]; do i=$((i+1)); ${quietPause}; done`)
+    const fiber = yield* Effect.forkChild(docker.run({ args: ["rm", "--force", "reader"] }))
+    yield* appears(fs.exists(join(directory, "docker.pid")))
+    const started = performance.now()
+    yield* Fiber.interrupt(fiber)
+    expect(performance.now() - started).toBeGreaterThanOrEqual(290)
+    expect(performance.now() - started).toBeLessThan(3000)
+    const client = (yield* fs.readFileString(join(directory, "docker.pid"))).trim()
+    expect(exitCode((yield* subprocess.run(["ps", "-p", client])).ending)).toBe(1)
+  }).pipe(Effect.provideService(KillGrace, "300 millis")))
 
 live("the client runs in the process group of this process, so the terminal's interrupt key reaches it", () =>
   Effect.gen(function*() {
