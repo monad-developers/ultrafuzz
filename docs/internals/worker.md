@@ -93,7 +93,7 @@ The worker is the program that runs inside the sandbox of a run. `scripts/build.
 - The worker registers the copy in the `plugin` list of the generated configuration, after the plugins of the profile. The copy is not in the `plugins` directory that OpenCode scans, so it is loaded once.
 - The file has one export. OpenCode registers every exported function, so a second export would run the guard twice.
 - The guard calls the client with `path` and `body` arguments, which is the form of the OpenCode 1.19 client.
-- The guard is a workaround for subagent results that are empty or cut at the output limit. It can go when the two upstream issues that [Completion and timeouts](../completion.md) links are fixed and the shipped profile was run with the fix.
+- The guard is a workaround for subagent results that are empty or cut at the output limit. It can go when the two upstream issues that [Completion and timeouts](../completion.md) links are fixed and the shipped profile was run with the fix. The file starts with a comment that names the workaround, the condition to retire it and the two issue links. The file travels alone into each run store and each result package, where this page is not at hand.
 - The worker finds the file at `plugins/` beside the bundle, and from the source tree at `plugins/` above `src/`. A bundle without the file fails an OpenCode run before the harness starts.
 
 ## Sessions and usage

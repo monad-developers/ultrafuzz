@@ -1,3 +1,7 @@
+// Temporary workaround for OpenCode 1.19.x task completion on empty/truncated output.
+// Retire after upstream fixes are qualified with the shipped profile.
+// https://github.com/anomalyco/opencode/issues/52378
+// https://github.com/anomalyco/opencode/issues/59051
 const MAX_CONTINUATIONS = 2
 
 const CONTINUE_PROMPT =
