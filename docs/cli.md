@@ -49,7 +49,7 @@ Global options: `--home <directory>`, `--json`, `--help` (or `-h`), `--version`,
 
 A switch (`--json`, `--publish`, `--force`, `--once`) takes no value. The form `--once=false` is accepted and switches it off. An option that is given again takes its last value; only `--input` collects every value. `--timeout`, `--interval` and `--port` take decimal digits only: `0x50`, `1e4` and `+5` are refused.
 
-`--completions <shell>` prints a completion script for `bash`, `zsh`, `fish`, `powershell`, `sh` or `pwsh`. The first lines of the script say how to install it. The script is printed as it is, also with `--json`.
+`--completions <shell>` prints a completion script for `bash`, `zsh`, `fish`, `powershell`, `sh` or `pwsh`. The first lines of the script say how to install it. The script completes the command name `ultrafuzz` only, and its install line starts with that name. It does nothing for `bun dist/cli.js`. To get the name, run `bun link` in the checkout after the build: it links `dist/cli.js` as `ultrafuzz` into the `bin` directory of Bun (`~/.bun/bin`), which must be on `PATH`. The script is printed as it is, also with `--json`.
 
 ## Argument errors
 
