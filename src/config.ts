@@ -1,7 +1,7 @@
 import { dirname, join, resolve } from "node:path"
 import { Context, Effect, FileSystem, Layer, Option, Order, type PlatformError, Predicate, Result, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { parse } from "smol-toml"
-import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing } from "./files"
+import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
 import { catalogOfWorkspace, isToolLitter } from "./profiles"
 import { EXECUTORS, type ExecutorName, HARNESSES, VERSION } from "./types"
@@ -378,9 +378,9 @@ export class Workspace extends Context.Service<Workspace, {
 
       const loadConfig = Effect.gen(function*() {
         const path = join(home, CONFIG_FILE)
-        const toml = yield* Effect.catchIf(fs.readFileString(path), isMissing, () =>
+        const bytes = yield* Effect.catchIf(fs.readFile(path), isMissing, () =>
           Effect.fail(new ConfigError({ message: `No config at ${path}. Run ultrafuzz init first.` })))
-        const outcomeOfLaterChecks = yield* checkedBeforeProfileCatalog(toml)
+        const outcomeOfLaterChecks = yield* checkedBeforeProfileCatalog(textWithByteOrderMarkKept(bytes))
         yield* requireCatalog
         return yield* Effect.fromResult(outcomeOfLaterChecks)
       }).pipe(failInSystemWords, Effect.withSpan("Workspace.loadConfig"))

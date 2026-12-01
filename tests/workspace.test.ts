@@ -163,6 +163,19 @@ live("a configuration file with one fault is refused with its frozen sentence", 
     }
   }))
 
+const MARK = "\uFEFF"
+
+live("a byte order mark at the start of the configuration file reaches the TOML parser: one mark loads, two are refused, and a syntax error shows the mark", () =>
+  Effect.gen(function*() {
+    expect(JSON.stringify(yield* loadedFrom(MARK + base + docker))).toBe(`{${dockerDefaults},${dockerTable},${key},"repositories":{}}`)
+    expect((yield* Effect.flip(loadedFrom(MARK + MARK + base + docker))).message).toBe(
+      `Invalid TOML document: illegal character in key\n\n1:  ${MARK}${MARK}[defaults]\n     ^\n2:  harness = "opencode"\n`
+    )
+    expect((yield* Effect.flip(loadedFrom(`${MARK}version = = 1\n${base}${docker}`))).message).toBe(
+      `Invalid TOML document: invalid value\n\n1:  ${MARK}version = = 1\n               ^\n2:  [defaults]\n`
+    )
+  }))
+
 live("a repository alias with the name of an object method is an unknown repository unless the file has it", () =>
   Effect.gen(function*() {
     const config = yield* loadedFrom(base + docker + repository)
