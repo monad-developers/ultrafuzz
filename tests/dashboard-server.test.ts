@@ -278,3 +278,74 @@ live("a stop request waits for a launch that the executor has not accepted, and 
     yield* Fiber.join(stopping)
     expect((yield* runs.list).map((record) => [record.state, record.executor.runtime_id])).toEqual([["running", "container-9"]])
   }), 15_000)
+
+live("a client that leaves during the image step of a launch does not interrupt the launch", () =>
+  Effect.gen(function*() {
+    const prepare = callThatIsHeld()
+    const executor: Executor = { ...noExecutor, prepare: prepare.enter, launch: async () => "container-9" }
+    const { home, stop, outcomeOfPost } = yield* dashboard({ executor, config: configOf(yield* sourceRepository), environment: { [KEY]: "not-a-real-key" } })
+    const client = new AbortController()
+    const answer = yield* Effect.forkScoped(outcomeOfPost("/api/runs", { repository: "example", label: "one" }, client.signal))
+    yield* prepare.reached
+    client.abort()
+    expect(yield* Fiber.join(answer)).toBe("no answer: AbortError")
+    yield* Effect.sleep("300 millis")
+    yield* prepare.release
+    yield* stop
+    expect((yield* (yield* registryAt(home)).list).map((record) => [record.state, record.executor.runtime_id])).toEqual([["running", "container-9"]])
+  }), 15_000)
+
+live("a client that leaves during a cancel does not interrupt the cancel", () =>
+  Effect.gen(function*() {
+    const cancel = callThatIsHeld()
+    const executor: Executor = {
+      ...noExecutor,
+      cancel: async () => {
+        await cancel.enter()
+        return true
+      }
+    }
+    const { home, stop, outcomeOfPost } = yield* dashboard({ executor })
+    const runs = yield* registryAt(home)
+    yield* runs.write(running(RUN))
+    const client = new AbortController()
+    const answer = yield* Effect.forkScoped(outcomeOfPost(`/api/runs/${RUN}/cancel`, {}, client.signal))
+    yield* cancel.reached
+    client.abort()
+    expect(yield* Fiber.join(answer)).toBe("no answer: AbortError")
+    yield* Effect.sleep("300 millis")
+    expect((yield* runs.read(RUN)).end).toBeNull()
+    yield* cancel.release
+    yield* stop
+    expect((yield* runs.read(RUN)).end).toBe("cancelled")
+  }))
+
+live("a client that leaves during the status check of a run does not stop the collection that follows", () =>
+  Effect.gen(function*() {
+    const observe = callThatIsHeld()
+    const calls: Array<string> = []
+    const executor: Executor = {
+      ...noExecutor,
+      observe: async () => {
+        await observe.enter()
+        return { code: 0, complete: null }
+      },
+      download: async () => {
+        calls.push("download")
+        throw new Error("Simulated store failure")
+      }
+    }
+    const { home, stop, outcomeOfGet } = yield* dashboard({ executor })
+    const runs = yield* registryAt(home)
+    yield* runs.write(running(RUN))
+    const client = new AbortController()
+    const answer = yield* Effect.forkScoped(outcomeOfGet(`/api/runs/${RUN}`, client.signal))
+    yield* observe.reached
+    client.abort()
+    expect(yield* Fiber.join(answer)).toBe("no answer: AbortError")
+    yield* Effect.sleep("300 millis")
+    yield* observe.release
+    yield* stop
+    const record = yield* runs.read(RUN)
+    expect([record.state, record.collection.state, calls]).toEqual(["finished", "failed", ["download"]])
+  }))
