@@ -169,7 +169,7 @@ live("a stop request is a value: the worker stops the harness, exports and write
     expect((yield* fs.readFileString(staged.syncCalls)).trim().split("\n")).toEqual([`-f ${staged.root}`, staged.root, `-f ${staged.root}`, staged.root])
   }), 20_000)
 
-live("a heartbeat write that the system refuses ends the worker in the words of the system: the harness is stopped and there is no completion record", () =>
+live("a heartbeat write that the system refuses ends the worker in the words of the system: the harness is stopped, no temporary file is left and there is no completion record", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const staged = yield* stagedRun({
@@ -183,6 +183,7 @@ live("a heartbeat write that the system refuses ends the worker in the words of 
     const temporary = String(failure.message.match(/rename '([^']+)'/)?.[1])
     expect(temporary.startsWith(`${record}.${process.pid}.`) && temporary.endsWith(".tmp")).toBe(true)
     expect(failure.message).toBe(`EISDIR: illegal operation on a directory, rename '${temporary}' -> '${record}'`)
+    expect((yield* fs.readDirectory(staged.root)).filter((name) => name.endsWith(".tmp"))).toEqual([])
     expect(took).toBeLessThan(10_000)
     expect(isRunning(yield* harnessProcess(staged.raw))).toBe(false)
     expect(yield* fs.exists(join(staged.root, "complete.json"))).toBe(false)

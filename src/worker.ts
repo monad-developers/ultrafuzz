@@ -412,8 +412,10 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       yield* fs.makeDirectory(dirname(path), { recursive: true })
       temporaries.made++
       const temporary = `${path}.${process.pid}.${temporaries.made}.tmp`
-      yield* fs.writeFileString(temporary, `${JSON.stringify(value(), null, 2)}\n`, { mode: 0o600 })
-      yield* fs.rename(temporary, path)
+      yield* fs.writeFileString(temporary, `${JSON.stringify(value(), null, 2)}\n`, { mode: 0o600 }).pipe(
+        Effect.andThen(fs.rename(temporary, path)),
+        Effect.onError(() => Effect.ignore(fs.remove(temporary, { force: true })))
+      )
     },
     Effect.uninterruptible,
     (written) => oneWriterAtATime.withPermit(written),
