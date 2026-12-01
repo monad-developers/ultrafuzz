@@ -525,7 +525,8 @@ live("a second name of a hard-linked file whose copy ends with a defect is left 
     yield* fs.link(join(home, "outputs/raw/a-first-name.md"), join(home, "outputs/raw/b-second-name.md"))
     yield* fs.link(join(home, "outputs/raw/a-first-name.md"), join(home, "outputs/raw/c-third-name.md"))
     const archive = join(home, "outputs.tar")
-    yield* Effect.promise(() => createArchive({ cwd: home, file: archive }, ["outputs"]))
+    const inArchiveOrder = ["outputs", "outputs/raw", "outputs/raw/a-first-name.md", "outputs/raw/b-second-name.md", "outputs/raw/c-third-name.md"]
+    createArchive({ cwd: home, file: archive, sync: true, noDirRecurse: true }, inArchiveOrder)
     const destination = join(home, "collected")
     const copyThatEndsWithADefect = join(destination, "raw/b-second-name.md")
     const files: FileSystem.FileSystem = {
