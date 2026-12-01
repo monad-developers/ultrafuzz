@@ -430,6 +430,32 @@ live("an answer of docker info without an operating system is refused in the wor
     expect(failure.message).toBe("This Docker Engine runs undefined containers. Ultrafuzz needs Linux containers.")
   }))
 
+live("a failed command, pull or build carries the exit code of its client as exitCode, and none has the property code that callers read for a system code", () =>
+  Effect.gen(function*() {
+    const absent = () => Effect.succeed(exited({ code: 1, stderr: "Error response from daemon: No such image" }))
+    const refused = (code: number) => () => Effect.succeed(exited({ code, stderr: "Error response from daemon: refused" }))
+    const builtFromTheDockerfile: RunRecord = {
+      ...launching,
+      executor: { name: "docker", cpu: 2, memory_mib: 4096, timeout_seconds: 3600, container_name: NAME, volume_name: NAME, runtime_id: null }
+    }
+    const failures = [
+      yield* Effect.flip((yield* executorOn(dockerThatAnswers({ info: refused(125) }))).prepare(launching)),
+      yield* Effect.flip((yield* executorOn(dockerThatAnswers({ "image inspect": absent, "pull": refused(7) }))).prepare(launching)),
+      yield* Effect.flip((yield* executorOn(dockerThatAnswers({ "image inspect": absent, "build": refused(9) }))).prepare(builtFromTheDockerfile))
+    ]
+    expect(failures.map((failure) => failure.cause)).toMatchObject([
+      { _tag: "DockerCommandFailed", exitCode: 125 },
+      { _tag: "ImagePullFailed", exitCode: 7 },
+      { _tag: "ImageBuildFailed", exitCode: 9 }
+    ])
+    for (const failure of failures) expect(failure.cause).not.toHaveProperty("code")
+    expect(failures.map((failure) => failure.message)).toEqual([
+      "docker info failed (exit 125): Error response from daemon: refused",
+      "docker pull example/worker:1 failed (exit 7). Check image under [docker] in ultrafuzz.toml. The output of docker is above.",
+      "docker build failed (exit 9). The output of docker is above."
+    ])
+  }))
+
 live("recover reads the stores in the order of the listing, skips lines that are not a volume and a run, and uses the image of the configuration", () =>
   Effect.gen(function*() {
     const other = "20261103-130000-11223344"

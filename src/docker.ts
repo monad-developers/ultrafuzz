@@ -77,11 +77,11 @@ export class DockerDaemonUnreachable extends Schema.TaggedError<DockerDaemonUnre
 
 export class DockerCommandFailed extends Schema.TaggedError<DockerCommandFailed>()("DockerCommandFailed", {
   verb: Schema.String,
-  code: Schema.Number,
+  exitCode: Schema.Number,
   detail: Schema.String
 }) {
   override get message() {
-    return `docker ${this.verb} failed (exit ${this.code}): ${this.detail}`
+    return `docker ${this.verb} failed (exit ${this.exitCode}): ${this.detail}`
   }
 }
 
@@ -136,15 +136,15 @@ export class HostHasTooLittleMemory extends Schema.TaggedError<HostHasTooLittleM
   }
 }
 
-export class ImagePullFailed extends Schema.TaggedError<ImagePullFailed>()("ImagePullFailed", { image: Schema.String, code: Schema.Number }) {
+export class ImagePullFailed extends Schema.TaggedError<ImagePullFailed>()("ImagePullFailed", { image: Schema.String, exitCode: Schema.Number }) {
   override get message() {
-    return `docker pull ${this.image} failed (exit ${this.code}). Check image under [docker] in ultrafuzz.toml. The output of docker is above.`
+    return `docker pull ${this.image} failed (exit ${this.exitCode}). Check image under [docker] in ultrafuzz.toml. The output of docker is above.`
   }
 }
 
-export class ImageBuildFailed extends Schema.TaggedError<ImageBuildFailed>()("ImageBuildFailed", { code: Schema.Number }) {
+export class ImageBuildFailed extends Schema.TaggedError<ImageBuildFailed>()("ImageBuildFailed", { exitCode: Schema.Number }) {
   override get message() {
-    return `docker build failed (exit ${this.code}). The output of docker is above.`
+    return `docker build failed (exit ${this.exitCode}). The output of docker is above.`
   }
 }
 
@@ -238,7 +238,7 @@ const verbOf = (args: DockerArguments): string => VERBS_OF_TWO_WORDS.includes(ar
 
 const failureOf = (args: DockerArguments, exit: Pick<ClientExit, "code" | "stderr">): DockerDaemonUnreachable | DockerCommandFailed => {
   const detail = exit.stderr.trim().slice(-FAILURE_DETAIL_CHARACTERS) || "no error output"
-  return DAEMON_DID_NOT_ANSWER.test(detail) ? new DockerDaemonUnreachable({ detail }) : new DockerCommandFailed({ verb: verbOf(args), code: exit.code, detail })
+  return DAEMON_DID_NOT_ANSWER.test(detail) ? new DockerDaemonUnreachable({ detail }) : new DockerCommandFailed({ verb: verbOf(args), exitCode: exit.code, detail })
 }
 
 type HostRefusal = DockerDaemonUnreachable | DockerCommandFailed | NotLinuxContainers | HostHasTooFewCpus | HostHasTooLittleMemory
@@ -394,7 +394,7 @@ export const dockerExecutor = Effect.gen(function*() {
     if (yield* isInLocalImageStore(image)) return image
     yield* Console.error(`Pulling worker image ${image}.`)
     const pulled = yield* exited({ args: ["pull", image], stdout: SHOWN_ON_STDERR })
-    if (pulled.code !== 0) return yield* new ImagePullFailed({ image, code: pulled.code })
+    if (pulled.code !== 0) return yield* new ImagePullFailed({ image, exitCode: pulled.code })
     return image
   })
 
@@ -421,7 +421,7 @@ export const dockerExecutor = Effect.gen(function*() {
       const context = yield* buildContextWithOnlyTheRuntime({ dockerfile, bundle })
       yield* Console.error(`Building worker image ${tag}. The first build can take a long time.`)
       const built = yield* exited({ args: ["build", "--tag", tag, "--label", `${DOCKERFILE_SHA256_LABEL}=${sha256}`, context], stdout: SHOWN_ON_STDERR })
-      if (built.code !== 0) return yield* new ImageBuildFailed({ code: built.code })
+      if (built.code !== 0) return yield* new ImageBuildFailed({ exitCode: built.code })
     }))
     if (!(yield* isInLocalImageStore(tag))) return yield* new BuiltImageNotInLocalStore({ tag })
     return tag
