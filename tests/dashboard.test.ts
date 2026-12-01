@@ -3,8 +3,8 @@ import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promis
 import { networkInterfaces, tmpdir } from "node:os";
 import { join } from "node:path";
 import { initWorkspace } from "./support/workspace";
-import { serveDashboard } from "../src/dashboard";
-import type { Executor } from "../src/legacy";
+import { serveDashboard } from "./support/dashboard";
+import type { Executor } from "./support/platform-fakes";
 import { readRun, writeRun } from "./support/workspace";
 import type { RunRecord } from "../src/types";
 
@@ -44,7 +44,7 @@ async function dashboard(overrides: Partial<Executor> = {}, patience?: number) {
   await probe.stop(true);
   const stderr = process.stderr.write;
   process.stderr.write = (() => true) as typeof process.stderr.write; // The start notice stays out of the test output.
-  try { servers.push(await serveDashboard(home, port, async () => executor, undefined, patience)); } finally { process.stderr.write = stderr; }
+  try { servers.push(await serveDashboard({ home, port, executor, listPatienceMs: patience })); } finally { process.stderr.write = stderr; }
   const get = (path: string, headers?: Record<string, string>) => fetch(`http://127.0.0.1:${port}${path}`, { headers } as RequestInit);
   const post = (path: string, body: unknown, headers: Record<string, string> = { "x-ultrafuzz-client": "dashboard" }) =>
     fetch(`http://127.0.0.1:${port}${path}`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });

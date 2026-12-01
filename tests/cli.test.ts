@@ -2,10 +2,9 @@ import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { endHeldProcess, main } from "../src/cli";
+import { commandLineOutcome, commandsOfTheTree, flagsOfCommand, globalFlagsOfTheTree, type Timing } from "./support/command-line";
 import { initWorkspace } from "./support/workspace";
-import { unansweredRequest, unansweredRequests } from "../src/executor";
-import type { ExecutorSource, Publisher } from "../src/legacy";
+import type { ExecutorSource, Publisher } from "./support/platform-fakes";
 import { writeRun } from "./support/workspace";
 import type { RunRecord } from "../src/types";
 
@@ -54,16 +53,10 @@ const noExecutor: ExecutorSource = async () => {
   return { launch: fail, observe: fail, download: fail, cancel: fail, recover: fail };
 };
 /** What the next `cli` calls use in place of the real adapters. Reset after each test. */
-let executors: ExecutorSource = noExecutor, publisher: Publisher | undefined, timing: Parameters<typeof main>[3];
-/** Run the CLI in-process and capture what it prints and whether it failed. */
+let executors: ExecutorSource = noExecutor, publisher: Publisher | undefined, timing: Timing | undefined;
+/** Run the command tree in-process, with the fakes above as its layers, and capture what it prints and its exit code. */
 async function cli(...args: string[]): Promise<{ out: string; err: string; code: number }> {
-  const stdout = process.stdout.write, stderr = process.stderr.write, previous = process.exitCode;
-  let out = "", err = "";
-  process.exitCode = 0;
-  process.stdout.write = ((chunk: string | Uint8Array) => { out += chunk.toString(); return true; }) as typeof process.stdout.write;
-  process.stderr.write = ((chunk: string | Uint8Array) => { err += chunk.toString(); return true; }) as typeof process.stderr.write;
-  try { await main(args, executors, publisher, timing); return { out, err, code: Number(process.exitCode ?? 0) }; }
-  finally { process.stdout.write = stdout; process.stderr.write = stderr; process.exitCode = previous ?? 0; }
+  return commandLineOutcome(args, { executors, publisher, timing });
 }
 
 test("status, wait, collect and list show where the local report is", async () => {
@@ -244,56 +237,6 @@ test("a run whose pull request was merged before a later collection stays publis
     expect(failed.out).toContain("Results PR: https://github.com/owner/results/pull/7\nPublication failed: push failed\n");
     expect(failed.out).not.toContain("Not published again");
   }
-});
-
-test("a command ends the process itself when a request to the executor is still open; viewer never does", async () => {
-  const home = await workspace(); await settledRun(home);
-  const exits: number[] = [];
-  timing = { exit: code => { exits.push(code); } };
-  // No request is open: no command ends the process.
-  expect(unansweredRequests()).toBe(0);
-  for (const args of [["status", id], ["list"], ["wait", id], ["watch", "--once"]]) await cli(...args, "--home", home);
-  expect(exits).toEqual([]);
-  // A look at a Modal sandbox got no answer in its time limit and is still open.
-  const answered = unansweredRequest();
-  try {
-    // Each one-shot command ends the process after its output, with its own exit code. `recover` and `launch` fail here.
-    const results = [];
-    for (const args of [["status", id], ["collect", id], ["cancel", id], ["list"], ["recover"], ["launch", "example", "--label", "one"]]) results.push(await cli(...args, "--home", home));
-    expect(results.map(result => result.code)).toEqual([0, 0, 0, 0, 1, 1]);
-    expect(exits).toEqual([0, 0, 0, 0, 1, 1]);
-    expect(results[0]!.out).toContain(`${id}  baseline  succeeded (completed)`);
-    // The commands that poll need this most: they look at running sandboxes for hours, and a script waits for their
-    // end. Each one ends the process after its last line, with its own exit code.
-    exits.length = 0;
-    const polled = [];
-    for (const args of [["wait", id], ["watch", "--once"], ["watch", id], ["watch", "20200101-000000-00000000", "--once"]]) polled.push(await cli(...args, "--home", home));
-    expect(polled.map(result => result.code)).toEqual([0, 0, 0, 1]);
-    expect(exits).toEqual([0, 0, 0, 1]);
-    expect(polled[0]!.out).toContain(`${id}  baseline  succeeded (completed)`);
-    expect(polled[2]!.out).toStartWith("Summary. Runs: 1.");
-    // Without a command, and for an argument error before the command is known, nothing is ended.
-    exits.length = 0;
-    for (const args of [["--version"], ["--help"], ["no-such-command"]]) await cli(...args, "--home", home);
-    expect(exits).toEqual([]);
-    // The rule itself, for each command of the command line. `viewer` serves until it is stopped.
-    const ended: string[] = [];
-    for (const command of ["init", "launch", "list", "status", "wait", "watch", "collect", "cancel", "recover", "profiles", "viewer"]) {
-      if (await endHeldProcess(command, () => { ended.push(command); }, 1)) expect(ended.at(-1)).toBe(command);
-      expect(await endHeldProcess(command, () => { ended.push(`${command} with nothing open`); }, 0)).toBe(false);
-    }
-    expect(ended).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "cancel", "recover", "profiles"]);
-    expect(await endHeldProcess(undefined, () => { ended.push("no command"); }, 1)).toBe(false);
-    // An answer is counted once: a second call of the function that reports it changes nothing.
-    const second = unansweredRequest();
-    expect(unansweredRequests()).toBe(2);
-    second(); second();
-    expect(unansweredRequests()).toBe(1);
-  } finally { answered(); }
-  expect(unansweredRequests()).toBe(0);
-  // The request was answered late: the process ends by itself again.
-  await cli("status", id, "--home", home);
-  expect(exits).toEqual([]);
 });
 
 test("the real command line ends a command that an open request holds, with its output whole", async () => {
@@ -492,10 +435,10 @@ test("watch checks its arguments, and its options do not apply to other commands
     [["watch", "--interval", "4"], "--interval must be between 5 and 86400 seconds."],
     [["watch", "--interval", "86401"], "--interval must be between 5 and 86400 seconds."],
     [["watch", "--interval", "soon"], "--interval must be a positive integer."],
-    [["watch", "--force"], "--force does not apply to watch."],
-    [["status", second, "--once"], "--once does not apply to status."],
-    [["list", "--interval", "60"], "--interval does not apply to list."],
-    [["status", second, third], "Unexpected positional arguments."],
+    [["watch", "--force"], "Unrecognized flag: --force in command ultrafuzz watch\n\n  Did you mean this?\n    --once"],
+    [["status", second, "--once"], "Unrecognized flag: --once in command ultrafuzz status"],
+    [["list", "--interval", "60"], "Unrecognized flag: --interval in command ultrafuzz list"],
+    [["status", second, third], `Unexpected positional argument: "${third}"`],
   ] as const) expect(await cli(...args, "--home", home)).toEqual({ code: 1, out: "", err: `Error: ${error}\n` });
   expect(JSON.parse((await cli("watch", "--interval", "4", "--json", "--home", home)).out)).toEqual({ schema: "ultrafuzz.error.v2", error: "--interval must be between 5 and 86400 seconds." });
 });
@@ -593,9 +536,9 @@ test("launch flags select the executor and publication, and are checked before l
   const unconfigured = await cli("launch", "example", "--label", "one", "--executor", "modal", "--home", home, "--json");
   expect(JSON.parse(unconfigured.out)).toEqual({ schema: "ultrafuzz.error.v2", error: "Executor modal is not configured. Add a [modal] table to ultrafuzz.toml." });
   expect((await cli("recover", "--executor", "modal", "--home", home)).err).toContain("Executor modal is not configured");
-  expect((await cli("status", id, "--publish", "--home", home)).err).toContain("--publish does not apply to status.");
-  expect((await cli("status", id, "--force", "--home", home)).err).toContain("--force does not apply to status.");
-  expect((await cli("list", "--executor", "docker", "--home", home)).err).toContain("--executor does not apply to list.");
+  expect((await cli("status", id, "--publish", "--home", home)).err).toContain("Unrecognized flag: --publish in command ultrafuzz status");
+  expect((await cli("status", id, "--force", "--home", home)).err).toContain("Unrecognized flag: --force in command ultrafuzz status");
+  expect((await cli("list", "--executor", "docker", "--home", home)).err).toContain("Unrecognized flag: --executor in command ultrafuzz list");
   // Nothing above reached an executor or wrote a run.
   expect((await cli("list", "--home", home)).out).toContain("No runs yet.");
 });
@@ -628,7 +571,7 @@ test("launch --revision audits the named commit, and the flag stays a launch fla
   expect(await commit()).toBe(head);
   // The check of the value is the one of the source step, and the flag applies to no other command.
   expect((await cli("launch", "example", "--label", "bad", "--revision=--upload-pack=x", "--home", home)).err).toContain("Invalid repository revision");
-  for (const command of ["status", "collect", "watch"]) expect((await cli(command, id, "--revision", old, "--home", home)).err).toContain(`--revision does not apply to ${command}.`);
+  for (const command of ["status", "collect", "watch"]) expect((await cli(command, id, "--revision", old, "--home", home)).err).toContain(`Unrecognized flag: --revision in command ultrafuzz ${command}`);
 });
 
 test("each documented launch rule refuses the launch with its own text, before a run is recorded", async () => {
@@ -682,12 +625,12 @@ test("argument errors have their own text, and with --json each one is a JSON li
   expect(JSON.parse(bogus.out)).toEqual({ schema: "ultrafuzz.error.v2", error: expect.stringContaining("--bogus") });
   expect((await cli("list", "--bogus", "--home", home)).out).toBe("");
   for (const [text, ...args] of [
-    ["init takes no positional argument.", "init", "extra"], ["list takes no positional argument.", "list", "extra"],
-    ["profiles takes no positional argument.", "profiles", "extra"], ["viewer takes no positional argument.", "viewer", "extra"],
-    ["Unexpected positional arguments.", "status", id, "extra"], ["Invalid run ID: not-a-run-id", "recover", "not-a-run-id"],
-    ["Invalid run ID: not-a-run-id", "status", "not-a-run-id"], ["status requires a run ID.", "status"],
-    ["--port does not apply to list.", "list", "--port", "3000"], ["--port must be a positive integer.", "viewer", "--port", "0"],
-    ["Unknown command frobnicate. Run ultrafuzz --help.", "frobnicate"],
+    ['Unexpected positional argument: "extra"', "init", "extra"], ['Unexpected positional argument: "extra"', "list", "extra"],
+    ['Unexpected positional argument: "extra"', "profiles", "extra"], ['Unexpected positional argument: "extra"', "viewer", "extra"],
+    ['Unexpected positional argument: "extra"', "status", id, "extra"], ["Invalid run ID: not-a-run-id", "recover", "not-a-run-id"],
+    ["Invalid run ID: not-a-run-id", "status", "not-a-run-id"], ["Missing required argument: id", "status"],
+    ["Unrecognized flag: --port in command ultrafuzz list", "list", "--port", "3000"], ["--port must be a positive integer.", "viewer", "--port", "0"],
+    ['Unknown subcommand "frobnicate" for "ultrafuzz"', "frobnicate"],
   ] as const) {
     expect([text, await cli(...args, "--home", home)]).toEqual([text, { code: 1, out: "", err: `Error: ${text}\n` }]);
     const json = await cli(...args, "--json", "--home", home);
@@ -715,7 +658,7 @@ test("collect refuses a run that still runs, list marks a failed collection, and
   }
 });
 
-test("viewer serves on port 3000 when no port is given, as the help text and docs/cli.md say", async () => {
+test("viewer serves on port 3000 when no port is given, as the help of viewer and docs/cli.md say", async () => {
   const home = await workspace(); await settledRun(home);
   const started = await cli("viewer", "--home", home);
   // Another program can have the port on this machine. Then there is nothing to check.
@@ -724,23 +667,22 @@ test("viewer serves on port 3000 when no port is given, as the help text and doc
     expect(started).toMatchObject({ code: 0, out: "Dashboard: http://127.0.0.1:3000\n" });
     const runs = await (await fetch("http://127.0.0.1:3000/api/runs")).json() as { runs: RunRecord[] };
     expect(runs.runs.map(run => run.id)).toEqual([id]);
-    expect((await cli("--help")).out).toContain("Viewer option: --port <number> (default 3000)");
+    expect((await cli("viewer", "--help")).out).toContain("--port <number>    The port of the dashboard on 127.0.0.1. The default is 3000.");
   } finally { process.emit("SIGTERM"); } // The dashboard stops at this signal.
 });
 
-test("every flag of the launch options in --help is accepted by launch", async () => {
+test("every flag in the help of launch is accepted by launch", async () => {
   const home = await workspace();
-  const block = (await cli("--help")).out.split("Launch options:")[1]!.split("\n\n")[0]!;
-  const flags = [...block.matchAll(/^  (--[a-z-]+)( <)?/gm)].map(match => ({ name: match[1]!, value: !!match[2] }));
+  const flags = (await flagsOfCommand("launch")).map(flag => ({ name: flag.name, value: flag.takesValue }));
   expect(flags.length).toBeGreaterThan(10);
   for (const { name, value } of flags) {
     // No key is set, so each launch ends at a later check. None may end at the check of the flag list.
     const result = await cli("launch", "example", "--label", "one", name, ...(value ? ["x"] : []), "--home", home);
-    expect(result.err.includes("does not apply to launch") ? name : "").toBe("");
+    expect(result.err.includes("Unrecognized flag") ? name : "").toBe("");
   }
 });
 
-test("the version is an experimental semver that matches package.json, and docs/cli.md documents every command and flag of --help", async () => {
+test("the version is an experimental semver that matches package.json, and docs/cli.md documents every command and flag of the command tree", async () => {
   const root = join(import.meta.dir, "..");
   const version = (await cli("--version")).out.trim();
   expect(version).toBe(JSON.parse(await readFile(join(root, "package.json"), "utf8")).version);
@@ -748,10 +690,10 @@ test("the version is an experimental semver that matches package.json, and docs/
   const help = (await cli("--help")).out, reference = await readFile(join(root, "docs/cli.md"), "utf8");
   expect(help).toContain(`ultrafuzz ${version}`);
   expect(help).toContain("Experimental release");
-  const commands = [...help.matchAll(/^  ([a-z]+) /gm)].map(match => match[1]!);
+  const commands = commandsOfTheTree();
   expect(commands).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "cancel", "recover", "profiles", "viewer"]);
   for (const command of commands) expect(reference).toContain(`| \`${command}`);
-  const flags = new Set(help.match(/--[a-z][a-z-]*/g));
+  const flags = new Set([...await globalFlagsOfTheTree(), ...(await Promise.all(commands.map(flagsOfCommand))).flat()].map(flag => flag.name));
   expect(flags.size).toBeGreaterThan(15);
   // Each flag needs its own row in the options table, or a place in the list of global options.
   // A mention in running text does not count, and `--inputs` does not count for `--input`.

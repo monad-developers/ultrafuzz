@@ -1,0 +1,37 @@
+# Dashboard
+
+This page gives the rules of the dashboard server that no name in the code states. [Dashboard](../dashboard.md) is the page for users.
+
+## A request
+
+`serve` in `src/dashboard.ts` starts `Bun.serve` on the loopback address. Each request is an Effect that returns a `Response`. It runs with the services that `serve` had when it started. It does not get the signal of the client, so a browser tab that closes cannot interrupt a launch, a cancel or a collection.
+
+The order of the checks is the contract: the host name, then the method and the origin, then the path. A failure of a route becomes an answer in one place. `RunNotFound` under `/api/runs/` is 404. Each other failure and each defect is 400. The body is `{ "error": <sentence> }`. There is no 500.
+
+The body of a launch request is given to the launch checks of the engine as it is. Those checks give the sentences that the page shows, for example `publish must be true or false.`
+
+A launch builds a fresh engine, because an engine reads the configuration when it is built and the page shows the configuration as it is now. The executors are those of the server.
+
+## The run list
+
+One pass refreshes every run that is not settled, four runs at a time. A request for the list starts a pass or joins the pass in work. If the pass does not end in the list patience, the answer is the stored records, and the pass goes on. A timer asks for a pass every five seconds, with or without a page.
+
+A run that could not be checked keeps its stored record in the list, with the sentence of the failure in `refresh_error`. That field is in the answer only, never in the record. A busy lock of the run is not a failure: another command works on the run.
+
+A failed collection or publication is not tried again in each pass. The pauses before the next attempts double from the first retry delay, and after five failures in a row the list leaves the run alone. The counts live in the server. A record that another command changed starts a new count.
+
+## Limits
+
+The list patience, the refresh period, the first retry delay and the idle time limit of a static request are references with a default, so a test can shorten them.
+
+`Bun.serve` closes a connection that is idle for the idle time limit. A request to the API can wait for an image build or a collection, so the limit is switched off for each such request. Bun checks the limit in steps of four seconds: with a limit of one second, a request without an answer was closed after 4.0 seconds (measured with Bun 1.4.4).
+
+## Stop
+
+Each request and each pass is a fiber in one set, the work in progress of the server.
+
+When the scope of `serve` closes, three things happen in this order. The timer stops. The server stops listening and closes its connections, so a request that was open gets no answer. Then the scope waits until the set is empty. Nothing in the set is interrupted: a launch, a cancel, a status check with its collection and the pass in work run to their end, as they do without a stop. An interruption here could leave a sandbox that the platform accepted with a record that still says `launching`.
+
+The wait has no time limit, because a launch can wait for an image build. The entry runner ends the process when a second signal comes more than two seconds after the first.
+
+`viewer` closes the scope of the server inside the scope of its engine. So the work in progress keeps the engine that it started with.

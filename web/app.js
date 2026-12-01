@@ -25,19 +25,22 @@ function fill(select, values, preferred) {
   const match = values.find(value => value.value === preferred && !value.disabled) || values.find(value => !value.disabled);
   select.value = match?.value || "";
 }
+const hasResultsRepository = alias => !!repositories[alias]?.results_repository;
 function updateProfile() {
   const profile = profiles.find(item => item.name === $("profile").value);
   $("profile-description").textContent = profile?.description || "No available profile supports this harness.";
   $("properties-field").hidden = !profile?.requires_properties;
   $("properties").required = !!profile?.requires_properties;
   $("launch").disabled = launching || !profile?.available || !$("repository").value;
-  // Publication is optional and needs a results repository in the local config.
-  $("publish-field").hidden = !repositories[$("repository").value]?.results_repository;
+  $("publish-field").hidden = !hasResultsRepository($("repository").value);
 }
 function updateHarness(preferred) {
   const previous = preferred || $("profile").value;
   fill($("profile"), profiles.filter(profile => profile.harnesses.includes($("harness").value)).map(profile => ({ value: profile.name, label: `${profile.name}${profile.available ? "" : " · TBD"}`, disabled: !profile.available })), previous);
   updateProfile();
+}
+function httpsUrlOrNull(text) {
+  try { const url = new URL(text); return url.protocol === "https:" ? url : null; } catch { return null; }
 }
 function repositoryName(url) {
   try { return new URL(url).pathname.replace(/^\//, "").replace(/\.git$/, ""); } catch { return url; }
@@ -68,19 +71,12 @@ function renderRuns() {
     state.append(node("span", displayState.charAt(0).toUpperCase() + displayState.slice(1), `badge ${displayState}`));
     state.append(node("div", run.state === "finished" ? `${run.end || "finished"} · ${age(run.finished_at || run.created_at)}` : `Started ${age(run.started_at || run.created_at)}`, "end-label"));
     if (run.error) state.title = run.error;
-    // The last status check of the dashboard failed, so this row shows the stored record.
     if (run.refresh_error) { const stale = node("div", "Status check failed", "end-label"); stale.title = run.refresh_error; state.append(stale); }
     cost.className = "align-right cost"; cost.textContent = run.usage.cost_usd == null ? "—" : `$${run.usage.cost_usd.toFixed(2)}`;
     cost.title = run.usage.cost_provenance || "Cost unavailable";
     const actions = node("div", undefined, "actions");
-    if (run.publication.pr_url) {
-      try {
-        const url = new URL(run.publication.pr_url);
-        if (url.protocol === "https:") { const link = node("a", "Results ↗", "result-link"); link.href = url.href; link.target = "_blank"; link.rel = "noopener noreferrer"; actions.append(link); }
-      } catch { /* A malformed URL must not become a clickable action. */ }
-    }
-    // No pull request is normal for a local-only run, so only enabled publication is shown. A run with a pull
-    // request can have a later publication that failed. "published" with an error is a merged result, not a failure.
+    const pullRequest = run.publication.pr_url ? httpsUrlOrNull(run.publication.pr_url) : null;
+    if (pullRequest) { const link = node("a", "Results ↗", "result-link"); link.href = pullRequest.href; link.target = "_blank"; link.rel = "noopener noreferrer"; actions.append(link); }
     if (run.state === "finished" && (run.publication.state === "failed" || run.publication.state === "pending")) {
       const publication = node("span", run.publication.state === "failed" ? "Publish retry pending" : "Publishing…", "end-label");
       publication.title = run.publication.error || "Results publication is retried during collection."; actions.append(publication);
