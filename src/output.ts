@@ -1,6 +1,6 @@
 import { Cause, Console, Context, Effect, Layer, Ref } from "effect"
 import { CliError } from "effect/cli"
-import { ProcessExit } from "./runtime"
+import { FAILURE_EXIT_CODE, ProcessExit } from "./runtime"
 import { sentenceOf } from "./thrown"
 
 export type OutputFormat = "text" | "json"
@@ -40,8 +40,6 @@ const endingOf = (failure: unknown): Ending => {
   return first === undefined ? { _tag: "HelpWasShown" } : { _tag: "Refused", sentence: first.message }
 }
 
-const FAILED_COMMAND = 1
-
 export const failuresAsOutput = Effect.fn("Output.failuresAsOutput")(<A, E, R>(command: Effect.Effect<A, E, R>) =>
   Effect.catchCauseIf(Effect.asVoid(command), (cause) => !Cause.hasInterruptsOnly(cause), (cause) => {
     const ending = endingOf(Cause.squash(cause))
@@ -51,7 +49,7 @@ export const failuresAsOutput = Effect.fn("Output.failuresAsOutput")(<A, E, R>(c
       case "HelpWasShown":
         return Effect.void
       case "Refused":
-        return Effect.andThen(emitFailure(ending.sentence), Effect.fail(new ProcessExit({ code: FAILED_COMMAND })))
+        return Effect.andThen(emitFailure(ending.sentence), Effect.fail(new ProcessExit({ code: FAILURE_EXIT_CODE })))
       default:
         return ending satisfies never
     }

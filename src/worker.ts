@@ -23,7 +23,7 @@ import {
   Stream
 } from "effect"
 import { stringify as yaml } from "yaml"
-import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure } from "./files"
+import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 import { type HarnessEvent, isAccountingEvent, jsonObjectOfLine, sessionFromEvent, usageFromEvents } from "./harness-adapters"
 import {
   asThrownByTheSystem,
@@ -43,10 +43,10 @@ import {
   WorkerEnvironment
 } from "./harnesses"
 import { redactDirectory, redactText, type WalkStep } from "./redaction"
-import { ProcessExit, runMain, Stop } from "./runtime"
+import { FAILURE_EXIT_CODE, ProcessExit, runMain, Stop } from "./runtime"
 import { extractSourceArchive } from "./source-archive"
 import { type Command, exitCode, type Handle, type PipeError, Subprocess } from "./subprocess"
-import { defectAsFailure, sentenceOf } from "./thrown"
+import { defectAsFailure, parsedJson, sentenceOf } from "./thrown"
 import { checked, type Continuation, Harness, type HarnessEnd, type RunRecord, type WorkerJob } from "./types"
 
 const MINUTE_MS = 60_000
@@ -75,7 +75,6 @@ const VERSION_CHECK_LIMIT_MS = 10_000
 const STOP_OR_CUTOFF_LOOK_MS = 200
 const KILL_AFTER_UNHEEDED_TERMINATE_MS = 5_000
 const KILL_GROUP_AFTER_LEAD_EXIT_MS = 1_000
-const TEMPORARY_REMOVAL_LIMIT: Duration.Input = "10 seconds"
 const SESSION_EXPORT_SHARE_MS = 8 * MINUTE_MS
 const SESSION_EXPORT_SHARE_AFTER_STOP_MS = 4 * MINUTE_MS
 const EXPORT_SHARE_OF_GRACE = 1 / 2
@@ -136,7 +135,7 @@ const isTrustedAsWorkerJob = (staged: unknown): staged is WorkerJob => hasJobFie
 const stagedJob = Effect.fn("Worker.stagedJob")(function*(root: string) {
   const path = join(root, "job.json")
   const text = yield* readTextKeepingBom(path)
-  const staged = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => failed(sentenceOf(cause)) })
+  const staged = yield* parsedJson(text, failed)
   if (!isTrustedAsWorkerJob(staged)) return yield* failed(`Invalid worker job: ${path}`)
   return staged
 })
@@ -365,7 +364,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       const temporary = `${path}.${process.pid}.${temporaries.made}.tmp`
       yield* fs.writeFileString(temporary, `${JSON.stringify(value(), null, 2)}\n`, { mode: 0o600 }).pipe(
         Effect.andThen(fs.rename(temporary, path)),
-        Effect.onError(() => fs.remove(temporary, { force: true }).pipe(Effect.timeoutOption(TEMPORARY_REMOVAL_LIMIT), Effect.ignore))
+        Effect.onError(() => fs.remove(temporary, { force: true }).pipe(Effect.timeoutOption(TEMPORARY_FILE_REMOVAL_LIMIT), Effect.ignore))
       )
     },
     Effect.uninterruptible,
@@ -726,7 +725,7 @@ export const workerEntry = Effect.gen(function*() {
     Effect.gen(function*() {
       if (Cause.hasInterruptsOnly(cause)) return yield* Effect.failCause(cause)
       yield* Console.error(sentenceOf(Cause.squash(cause)))
-      return yield* new ProcessExit({ code: 1 })
+      return yield* new ProcessExit({ code: FAILURE_EXIT_CODE })
     })
   )
 )

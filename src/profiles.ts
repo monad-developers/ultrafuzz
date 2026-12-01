@@ -1,10 +1,9 @@
-import { isUtf8 } from "node:buffer"
 import { createHash } from "node:crypto"
-import { dirname, join, relative, resolve, sep } from "node:path"
+import { dirname, join, resolve, sep } from "node:path"
 import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
-import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept } from "./files"
+import { failInSystemWords, type FileSystemFailure, ifPresent, isInside, isText, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
-import { sentenceOf } from "./thrown"
+import { parsedJson } from "./thrown"
 import { Harness, type InputRecord } from "./types"
 
 export class ProfileError extends Schema.TaggedError<ProfileError>()("ProfileError", { message: Schema.String }) {}
@@ -64,13 +63,6 @@ const inEnglishCollationOrder = (a: FileSystem.DirectoryEntry, b: FileSystem.Dir
 
 const withForwardSlashes = (path: string): string => path.split(sep).join("/")
 
-const isOutside = (directory: string, path: string): boolean => {
-  const fromDirectory = relative(directory, path)
-  return fromDirectory === ".." || fromDirectory.startsWith(`..${sep}`)
-}
-
-const isText = (bytes: Uint8Array): boolean => !bytes.includes(0) && isUtf8(bytes)
-
 const fuzzBudgetSeconds = (timeoutSeconds: number): number => Math.max(1, Math.floor(Math.min(LONGEST_FUZZ_BUDGET_SECONDS, timeoutSeconds / 3)))
 
 const runContext = (context: PromptContext) => ({
@@ -118,10 +110,7 @@ const make = Effect.fn("ProfileCatalog.make")(function*(root: string) {
   const described = Effect.fn("ProfileCatalog.described")(function*(directory: string, expectedName: string) {
     const path = join(directory, MANIFEST_FILE)
     const text = textWithByteOrderMarkKept(yield* fs.readFile(path))
-    const manifest = yield* Effect.try({
-      try: (): unknown => JSON.parse(text),
-      catch: (cause) => new ProfileError({ message: sentenceOf(cause) })
-    })
+    const manifest = yield* parsedJson(text, (message) => new ProfileError({ message }))
     if (!isManifest(manifest) || manifest.name !== expectedName) return yield* new ProfileError({ message: `Invalid profile metadata: ${path}` })
     const profile: Profile = {
       name: manifest.name,
@@ -175,7 +164,7 @@ const make = Effect.fn("ProfileCatalog.make")(function*(root: string) {
   const stage = Effect.fn("ProfileCatalog.stage")(function*(profile: Profile, destination: string) {
     const source = resolve(profile.directory)
     const target = resolve(destination)
-    if (!isOutside(source, target)) return yield* new ProfileError({ message: "A staged profile must be outside its source directory." })
+    if (isInside(source, target)) return yield* new ProfileError({ message: "A staged profile must be outside its source directory." })
     const paths = yield* filesOf(source, "")
     yield* fs.makeDirectory(target, { recursive: true })
     if ((yield* fs.readDirectory(target)).length > 0) return yield* new ProfileError({ message: `Profile destination is not empty: ${target}` })

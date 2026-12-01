@@ -38,7 +38,7 @@ All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged err
 | Entry and composition | `cli.ts`, `application.ts`, `runtime.ts`, `console.ts` | [Platform modules](internals/platform-modules.md) |
 | Command line | `command-line.ts`, `commands/`, `output.ts` | [Command line](internals/command-line.md) |
 | Dashboard | `dashboard.ts`, and the page in `web/` | [Dashboard](internals/dashboard.md) |
-| Run lifecycle | `engine.ts`, `reconciler.ts`, `executor.ts`, `retry.ts` | [Run lifecycle](internals/run-lifecycle.md) |
+| Run lifecycle | `engine.ts`, `reconciler.ts`, `executor.ts` | [Run lifecycle](internals/run-lifecycle.md) |
 | Run record and registry | `types.ts`, `store.ts`, `lock.ts` | [Run record](internals/run-record.md), [Run registry](internals/run-registry.md) |
 | Workspace and profiles | `home.ts`, `config.ts`, `profiles.ts` | [Workspace and configuration](internals/configuration.md), [Profile catalog](internals/profiles.md) |
 | Docker executor | `docker.ts`, `docker-cli.ts`, `docker-archive.ts` | [Docker executor](internals/docker-executor.md) |
@@ -46,7 +46,7 @@ All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged err
 | Source and publication | `source.ts`, `publish.ts`, `git.ts`, `github.ts`, `host-command.ts` | [Source and publication](internals/source-and-publication.md) |
 | Result package and redaction | `artifacts.ts`, `redaction.ts` | [Redaction](internals/redaction.md) |
 | Worker | `worker.ts`, `harnesses.ts`, `harness-adapters.ts`, `source-archive.ts`, and `plugins/` | [Worker](internals/worker.md) |
-| Child processes and files | `subprocess.ts`, `files.ts` | [Platform modules](internals/platform-modules.md) |
+| Child processes, files and thrown values | `subprocess.ts`, `files.ts`, `thrown.ts` | [Platform modules](internals/platform-modules.md) |
 
 - `src/application.ts` is the only module that connects the services of the command line with their production layers. `src/worker.ts` has the layer of the worker.
 - `dist/worker.js` runs inside the sandbox. `src/worker.ts` imports no module of the host, such as the engine or an executor.

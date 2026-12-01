@@ -1,11 +1,11 @@
 import { dirname, join, resolve } from "node:path"
 import { Context, Effect, FileSystem, Layer, Option, Order, type PlatformError, Predicate, Result, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { parse } from "smol-toml"
-import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, textWithByteOrderMarkKept } from "./files"
+import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, OWNER_ONLY_DIRECTORY, OWNER_ONLY_FILE, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
 import { catalogOfWorkspace, isToolLitter } from "./profiles"
 import { sentenceOf } from "./thrown"
-import { EXECUTORS, type ExecutorName, HARNESSES, VERSION } from "./types"
+import { ENVIRONMENT_VARIABLE_NAME, EXECUTORS, type ExecutorName, GITHUB_OWNER_AND_NAME, HARNESSES, SIMPLE_NAME, VERSION } from "./types"
 
 export class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", { message: Schema.String }) {}
 
@@ -14,8 +14,6 @@ export const BundledProfiles = Context.Reference<string>("ultrafuzz/BundledProfi
 })
 
 const CONFIG_FILE = "ultrafuzz.toml"
-const OWNER_ONLY_DIRECTORY = 0o700
-const OWNER_ONLY_FILE = 0o600
 const PERMISSION_BITS = 0o7777
 const AUDIT_PROFILE_WHEN_OMITTED = "v2/pareto"
 
@@ -95,7 +93,7 @@ const withoutGitHubAddress = (repository: string): string =>
   repository.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "")
 
 const isGitHubOwnerAndName = (repository: string): boolean =>
-  /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(withoutGitHubAddress(repository))
+  GITHUB_OWNER_AND_NAME.test(withoutGitHubAddress(repository))
 
 const ResultsRepository = text()
   .check(Schema.makeFilter(isGitHubOwnerAndName, { message: must("a GitHub owner/name") }))
@@ -108,7 +106,7 @@ const Repository = Schema.Struct({
   revision: Schema.optionalKey(text())
 }).annotate(table)
 
-const RepositoryAlias = Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/))
+const RepositoryAlias = Schema.String.check(Schema.isPattern(SIMPLE_NAME))
 
 const ConfigFile = Schema.Struct({
   defaults: needed(
@@ -128,7 +126,7 @@ const ConfigFile = Schema.Struct({
   openrouter: needed(
     Schema.Struct({
       key_env: needed(
-        text().check(Schema.isPattern(/^[A-Za-z_][A-Za-z0-9_]*$/, { message: "must name an environment variable." })),
+        text().check(Schema.isPattern(ENVIRONMENT_VARIABLE_NAME, { message: "must name an environment variable." })),
         "a non-empty string"
       )
     }).annotate(table),

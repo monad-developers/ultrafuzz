@@ -29,7 +29,7 @@ import {
   WORKER_COMMAND,
   workerBundleMissing
 } from "./executor"
-import { failInSystemWords, isFile, sizeOfRegularFile, textWithByteOrderMarkKept } from "./files"
+import { BYTES_PER_MEBIBYTE, failInSystemWords, isFile, sizeOfRegularFile, textWithByteOrderMarkKept } from "./files"
 import { checked, type ExecutorRecord, type ExecutorResources, isRunId, RunId, RunRecord } from "./types"
 
 export const RUN_ID_LABEL = "ultrafuzz.run"
@@ -44,7 +44,6 @@ export const CleanupTimeLimit = Context.Reference<Duration.Input>("ultrafuzz/Doc
 const RECORD_SCHEMA = RunRecord.fields.schema.literal
 const SIGTERM_TO_SIGKILL_SECONDS = 300
 const CONTAINER_TIMER_MARGIN_SECONDS = 120
-const BYTES_PER_MEBIBYTE = 1024 * 1024
 const TAR_OVERHEAD_ALLOWANCE_BYTES = BYTES_PER_MEBIBYTE
 const RECORD_ARCHIVE_MAX_BYTES = STORED_RECORD_MAX_BYTES + TAR_OVERHEAD_ALLOWANCE_BYTES
 const FAILURE_DETAIL_CHARACTERS = 2000

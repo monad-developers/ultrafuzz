@@ -1,12 +1,21 @@
 import { createHash } from "node:crypto"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
-import { type Duration, Effect, FileSystem, Option, Result, Schema } from "effect"
+import { Effect, FileSystem, Option, Result, Schema } from "effect"
 import { create as createTar } from "tar"
 import { RUN_STORE_MOUNT } from "./executor"
-import { failInSystemWords, type FileSystemFailure, ifPresent, isInside, sha256OfFile, textWithByteOrderMarkKept } from "./files"
+import {
+  ANY_EXECUTE_BIT,
+  failInSystemWords,
+  type FileSystemFailure,
+  ifPresent,
+  isInside,
+  sha256OfFile,
+  textWithByteOrderMarkKept,
+  TREE_REMOVAL_LIMIT
+} from "./files"
 import { Git, type GitCall } from "./git"
 import { sentenceOf } from "./thrown"
-import type { InputRecord } from "./types"
+import { GITHUB_OWNER_AND_NAME, type InputRecord, SIMPLE_NAME } from "./types"
 
 export class SourceRefused extends Schema.TaggedError<SourceRefused>()("SourceRefused", { message: Schema.String }) {}
 
@@ -40,11 +49,9 @@ const LONGEST_LINK_CHAIN = 40
 const ARCHIVE_FILE = "source.tar.gz"
 const WORKSPACE_DIRECTORY = "workspace"
 const UNIX_EPOCH = new Date(0)
-const TREE_REMOVAL_LIMIT: Duration.Input = "5 minutes"
 const DIRECTORY_MODE = 0o755
 const EXECUTABLE_FILE_MODE = 0o755
 const PLAIN_FILE_MODE = 0o644
-const ANY_EXECUTE_BIT = 0o111
 
 type Tree = "fresh-clone" | "host-directory"
 
@@ -55,7 +62,7 @@ const isAllowedUrl = (url: URL): boolean =>
 
 const cloneAddress = (repository: string): Result.Result<string, SourceRefused> => {
   if (!repository || /[\x00-\x20\x7f]/.test(repository) || repository.startsWith("-")) return refused("Invalid source repository")
-  if (/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repository)) return Result.succeed(`https://github.com/${repository}.git`)
+  if (GITHUB_OWNER_AND_NAME.test(repository)) return Result.succeed(`https://github.com/${repository}.git`)
   if (isAbsolute(repository) || repository.startsWith("./") || repository.startsWith("../")) return Result.succeed(resolve(repository))
   if (/^git@[A-Za-z0-9.-]+:[A-Za-z0-9_./-]+$/.test(repository)) return Result.succeed(repository)
   if (!URL.canParse(repository)) return refused("Source must be a Git URL, GitHub owner/repo, or local repository path")
@@ -67,7 +74,7 @@ const cloneAddress = (repository: string): Result.Result<string, SourceRefused> 
 
 const isRevision = (revision: string): boolean => /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(revision) && !revision.includes("..")
 
-const isInputName = (name: string): boolean => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && name !== ".." && !NAMES_LEFT_OUT_AT_ANY_DEPTH.has(name)
+const isInputName = (name: string): boolean => SIMPLE_NAME.test(name) && !NAMES_LEFT_OUT_AT_ANY_DEPTH.has(name)
 
 const firstInvalidOrRepeatedName = (inputs: ReadonlyArray<InputToStage>): string | undefined => {
   const seen = new Set<string>()

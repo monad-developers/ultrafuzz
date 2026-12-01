@@ -2,8 +2,8 @@ import { isAbsolute, join, resolve } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
 import { create as createTar } from "tar"
 import type { Config } from "./config"
-import { failInSystemWords, type FileSystemFailure, isFile, isInside } from "./files"
-import { sentenceOf } from "./thrown"
+import { ANY_EXECUTE_BIT, BYTES_PER_MEBIBYTE, failInSystemWords, type FileSystemFailure, isFile, isInside } from "./files"
+import { parsedJson, sentenceOf } from "./thrown"
 import { checked, ExecutorName, type ExecutorRecord, RunId, RunRecord, WorkerJob } from "./types"
 
 export const RUN_STORE_MOUNT = "/run-data"
@@ -51,13 +51,15 @@ export class ExecutorFailure extends Schema.TaggedError<ExecutorFailure>()("Exec
 
 export class ExecutorRefused extends Schema.TaggedError<ExecutorRefused>()("ExecutorRefused", { message: Schema.String }) {}
 
+const refused = (message: string): ExecutorRefused => new ExecutorRefused({ message })
+
 export class StoredRecordUnusable extends Schema.TaggedError<StoredRecordUnusable>()("StoredRecordUnusable", { message: Schema.String }) {}
 
 export const INVALID_RUN_ID = "Invalid run id"
 
 export const notConfigured = (name: ExecutorName): string => `Executor ${name} is not configured. Add a [${name}] table to ultrafuzz.toml.`
 
-export const workerBundleMissing = (): ExecutorRefused => new ExecutorRefused({ message: "Worker bundle missing. Run bun run build before launching." })
+export const workerBundleMissing = (): ExecutorRefused => refused("Worker bundle missing. Run bun run build before launching.")
 
 export interface Submission {
   readonly record: RunRecord
@@ -94,7 +96,7 @@ export class ExecutorRegistry extends Context.Service<ExecutorRegistry, {
               case "modal":
                 return modal
               default:
-                return Effect.fail(new ExecutorRefused({ message: `Unknown executor ${String(name satisfies never)}. Use one of: ${ExecutorName.literals.join(", ")}.` }))
+                return Effect.fail(refused(`Unknown executor ${String(name satisfies never)}. Use one of: ${ExecutorName.literals.join(", ")}.`))
             }
           }
         })
@@ -154,7 +156,6 @@ export const stageRuntime = Effect.fn("Executor.stageRuntime")(function*(place: 
 }, failInSystemWords)
 
 const READABLE_BY_THE_HARNESS_USER = { directory: 0o755, executable: 0o755, file: 0o644 }
-const ANY_EXECUTE_BIT = 0o111
 
 export const admitStagedInputs: (
   directory: string,
@@ -167,7 +168,7 @@ export const admitStagedInputs: (
       if (entry.type === "SymbolicLink") {
         const link = yield* fs.readLink(path)
         if (isAbsolute(link) || !isInside(stagedRun, resolve(directory, link))) {
-          return yield* new ExecutorRefused({ message: "Input symlink escapes the staged run" })
+          return yield* refused("Input symlink escapes the staged run")
         }
       } else if (entry.type === "Directory") {
         yield* fs.chmod(path, READABLE_BY_THE_HARNESS_USER.directory)
@@ -175,7 +176,7 @@ export const admitStagedInputs: (
       } else if (entry.type === "File") {
         const isExecutable = ((yield* fs.stat(path)).mode & ANY_EXECUTE_BIT) !== 0
         yield* fs.chmod(path, isExecutable ? READABLE_BY_THE_HARNESS_USER.executable : READABLE_BY_THE_HARNESS_USER.file)
-      } else return yield* new ExecutorRefused({ message: `Cannot upload non-regular input: ${entry.name}` })
+      } else return yield* refused(`Cannot upload non-regular input: ${entry.name}`)
     }
   },
   failInSystemWords
@@ -186,7 +187,7 @@ export const tarOfDirectory = Effect.fn("Executor.tarOfDirectory")(function*(pac
   const names = yield* fs.readDirectory(pack.directory)
   yield* Effect.tryPromise({
     try: () => createTar({ file: pack.archive, cwd: pack.directory, portable: true }, names.map((name) => `./${name}`)),
-    catch: (cause) => new ExecutorRefused({ message: sentenceOf(cause) })
+    catch: (cause) => refused(sentenceOf(cause))
   })
 }, failInSystemWords)
 
@@ -203,8 +204,8 @@ export const jobWithDeadlineFromNow = Effect.fn("Executor.jobWithDeadlineFromNow
 }) {
   const fs = yield* FileSystem.FileSystem
   const text = yield* fs.readFileString(join(start.stagingDirectory, "job.json"))
-  const staged = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => new ExecutorRefused({ message: sentenceOf(cause) }) })
-  if (!isTrustedAsWorkerJob(staged)) return yield* new ExecutorRefused({ message: "The staged job.json is not a worker job." })
+  const staged = yield* parsedJson(text, refused)
+  if (!isTrustedAsWorkerJob(staged)) return yield* refused("The staged job.json is not a worker job.")
   const now = yield* DateTime.now
   staged.deadline_at = DateTime.formatIso(DateTime.add(now, { seconds: start.timeoutSeconds }))
   staged.record.started_at = DateTime.formatIso(now)
@@ -212,7 +213,7 @@ export const jobWithDeadlineFromNow = Effect.fn("Executor.jobWithDeadlineFromNow
   return staged
 }, failInSystemWords)
 
-export const STORED_RECORD_MAX_BYTES = 16 * 1024 * 1024
+export const STORED_RECORD_MAX_BYTES = 16 * BYTES_PER_MEBIBYTE
 
 export type StoredRecordFile = "complete.json" | "run.json"
 

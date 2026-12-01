@@ -1,11 +1,11 @@
 import { dirname, join, resolve } from "node:path"
-import { Context, type Duration, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
-import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept } from "./files"
+import { Context, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
+import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept, TREE_REMOVAL_LIMIT } from "./files"
 import { Git, type GitCall } from "./git"
 import { GitHubCli, type GitHubCliFailure, type PullRequest } from "./github"
 import { PUBLICATION_FAILURE_TAIL, redactedTail, whatTheCommandSaid } from "./host-command"
-import { sentenceOf } from "./thrown"
-import type { RunRecord } from "./types"
+import { parsedJson } from "./thrown"
+import { GITHUB_OWNER_AND_NAME, type RunRecord, SIMPLE_NAME } from "./types"
 
 export class ResultsMerged extends Schema.TaggedError<ResultsMerged>()("ResultsMerged", {
   message: Schema.String,
@@ -24,11 +24,10 @@ export const mergedResultsDiffer = (run: { readonly id: string; readonly pr_url?
     pr_url: run.pr_url
   })
 
-const OWNERSHIP_MANIFEST = ".ultrafuzz-files.json"
+export const OWNERSHIP_MANIFEST = ".ultrafuzz-files.json"
 const OWNERSHIP_SCHEMA = "ultrafuzz.files.v1"
 const PUSH_ATTEMPTS = 3
 const PACKAGE_FILE_MODE = 0o644
-const TREE_REMOVAL_LIMIT: Duration.Input = "5 minutes"
 const A_COMPETING_PUSH_WON = /(non-fast-forward|fetch first|stale info|cannot lock ref|\[rejected\])/
 
 const isPathInsideItsRoot = (path: string): boolean =>
@@ -47,8 +46,6 @@ const failureText = (text: string): string => redactedTail(text, PUBLICATION_FAI
 
 const refused = (message: string): Result.Result<never, PublicationFailed> => Result.fail(failed(message))
 
-const isSimpleName = (name: string): boolean => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && name !== ".."
-
 interface Destination {
   readonly repository: string
   readonly branch: string
@@ -58,8 +55,8 @@ interface Destination {
 const destinationOf = (record: RunRecord): Result.Result<Destination, PublicationFailed> => {
   const repository = record.publication.repository
   if (!repository) return refused("No results repository is recorded for this run. Set results_repository in ultrafuzz.toml and launch with --publish.")
-  if (!/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repository)) return refused("Results repository must be owner/name")
-  if (!isSimpleName(record.id) || !isSimpleName(record.label)) return refused("Unsafe run id or label")
+  if (!GITHUB_OWNER_AND_NAME.test(repository)) return refused("Results repository must be owner/name")
+  if (!SIMPLE_NAME.test(record.id) || !SIMPLE_NAME.test(record.label)) return refused("Unsafe run id or label")
   const branch = `ultrafuzz/${record.id}`
   const runDirectory = `attempts/${record.label}/runs/${record.id}`
   if (record.publication.branch !== branch || record.publication.path !== runDirectory) {
@@ -154,7 +151,7 @@ export class Publisher extends Context.Service<Publisher, {
         const path = yield* targetWithNoLinkOnPath(place.checkout, `${place.runDirectory}/${OWNERSHIP_MANIFEST}`)
         const bytes = yield* ifPresent(fs.readFile(path))
         if (Option.isNone(bytes)) return new Set<string>()
-        const manifest = yield* Effect.try({ try: (): unknown => JSON.parse(textWithByteOrderMarkKept(bytes.value)), catch: (cause) => failed(sentenceOf(cause)) })
+        const manifest = yield* parsedJson(textWithByteOrderMarkKept(bytes.value), failed)
         if (!isOwnership(manifest) || manifest.run_id !== place.id) {
           return yield* failed("Existing publication ownership manifest is invalid")
         }

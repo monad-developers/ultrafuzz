@@ -3,6 +3,8 @@ import { ProcessConsole } from "./console"
 
 export type StopSignal = "SIGINT" | "SIGTERM"
 
+export const FAILURE_EXIT_CODE = 1
+
 export const signalExitCode = (signal: StopSignal): number => signal === "SIGINT" ? 130 : 143
 
 export class ProcessExit extends Data.TaggedError("ProcessExit")<{ readonly code: number }> {

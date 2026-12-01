@@ -2,8 +2,8 @@ import { join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { validateMnemonic } from "@scure/bip39"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
-import { type Duration, Effect, FileSystem, Option, Predicate } from "effect"
-import { failInSystemWords, type FileSystemFailure } from "./files"
+import { Effect, FileSystem, Option, Predicate } from "effect"
+import { failInSystemWords, type FileSystemFailure, isText, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 
 const bip39Words = new Set(wordlist)
 
@@ -161,19 +161,7 @@ const REDACTION_TEMPORARY = /\.ultrafuzz-redact-\d+\.tmp$/
 
 export const isRedactionTemporary = (path: string): boolean => REDACTION_TEMPORARY.test(path)
 
-const TEMPORARY_REMOVAL_LIMIT: Duration.Input = "10 seconds"
-
 const redactionTemporaryPath = (path: string): string => `${path}.ultrafuzz-redact-${process.pid}.tmp`
-
-export const isText = (bytes: Buffer): boolean => {
-  if (bytes.includes(0)) return false
-  try {
-    new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-    return true
-  } catch {
-    return false
-  }
-}
 
 export const gunzipped = (bytes: Buffer): Option.Option<Buffer> => {
   try {
@@ -185,7 +173,7 @@ export const gunzipped = (bytes: Buffer): Option.Option<Buffer> => {
 
 export const asBuffer = (bytes: Uint8Array): Buffer => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
 
-export type OutputKind = "file" | "symlink" | "other"
+type OutputKind = "file" | "symlink" | "other"
 
 export interface OutputEntry {
   readonly path: string
@@ -248,7 +236,7 @@ const replacedWhole = Effect.fn("Redaction.replacedWhole")(function*(path: strin
     Effect.andThen(copyOwnerWhenRoot),
     Effect.andThen(copyMode),
     Effect.andThen(fs.rename(temporary, path)),
-    Effect.onError(() => fs.remove(temporary, { force: true }).pipe(Effect.timeoutOption(TEMPORARY_REMOVAL_LIMIT), Effect.ignore)),
+    Effect.onError(() => fs.remove(temporary, { force: true }).pipe(Effect.timeoutOption(TEMPORARY_FILE_REMOVAL_LIMIT), Effect.ignore)),
     Effect.uninterruptible
   )
 }, failInSystemWords)

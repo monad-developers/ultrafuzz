@@ -1,7 +1,7 @@
 import { Context, Effect, Layer, Schema } from "effect"
 import { type CommandFailed, completedOnHost, commandFailed, whatTheCommandSaid } from "./host-command"
 import { type Command, Subprocess } from "./subprocess"
-import { sentenceOf } from "./thrown"
+import { parsedJson } from "./thrown"
 
 export class GitHubAnswerUnusable extends Schema.TaggedError<GitHubAnswerUnusable>()("GitHubAnswerUnusable", { message: Schema.String }) {}
 
@@ -96,7 +96,7 @@ export class GitHubCli extends Context.Service<GitHubCli, {
         question: { readonly command: Command; readonly fields: string; readonly answer: S }
       ) {
         const { stdout } = yield* succeeded([...question.command, "--json", question.fields])
-        const parsed = yield* Effect.try({ try: (): unknown => JSON.parse(stdout), catch: (cause) => new GitHubAnswerUnusable({ message: sentenceOf(cause) }) })
+        const parsed = yield* parsedJson(stdout, (message) => new GitHubAnswerUnusable({ message }))
         return yield* Effect.mapError(
           Schema.decodeUnknownEffect(question.answer)(parsed),
           () =>

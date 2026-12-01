@@ -13,13 +13,15 @@ import type { Collection, RunRecord } from "./types"
 
 export const LOST_AFTER_UNKNOWN_MS = 30 * 60_000
 
-const MILLIS_PER_MINUTE = 60_000
+export const MILLIS_PER_MINUTE = 60_000
 
 const WORKER_TRANSCRIPT = /^raw\/transcript\.jsonl(\.gz)?$/
 
-const NOTHING_COLLECTED: Collection = { state: "pending", path: null, report: null }
+export const NOTHING_COLLECTED: Collection = { state: "pending", path: null, report: null }
 
 const NOTHING_TO_COLLECT: Collection = { state: "collected", path: null, report: null }
+
+export const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 
 export const settled = (record: RunRecord): boolean =>
   record.state === "finished" && record.collection.state === "collected" &&
@@ -201,8 +203,6 @@ export class RunReconciler extends Context.Service<RunReconciler, {
       const executors = yield* ExecutorRegistry
       const publisher = yield* Publisher
       const runsWarnedAsUnknown = new Set<string>()
-
-      const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 
       const files = Effect.provideService(FileSystem.FileSystem, fs)
 

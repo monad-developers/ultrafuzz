@@ -5,11 +5,12 @@ import { Workspace } from "../../src/config"
 import { ProcessConsole } from "../../src/console"
 import {
   Engine,
-  type WaitLimitValues,
+  FirstRetryDelayMs,
   WaitLimits,
+  type WaitLimitValues,
   type WatchEvent as WatchEventCase,
-  type WatchLimitValues,
   WatchLimits,
+  type WatchLimitValues,
   type WatchRow as WatchRowCase,
   type WatchSelection
 } from "../../src/engine"
@@ -20,7 +21,6 @@ import { LockFailed } from "../../src/lock"
 import { ProfileCatalog } from "../../src/profiles"
 import type { Publisher as PublisherService } from "../../src/publish"
 import { ReconcilerFailure, RunReconciler, type StatusFailure } from "../../src/reconciler"
-import { FirstRetryDelayMs } from "../../src/retry"
 import type { StopSignal } from "../../src/runtime"
 import { RunBusy, RunNotFound, RunRegistry, RunRegistryFailure } from "../../src/store"
 import type { ExecutorName, LaunchOptions, RunRecord } from "../../src/types"

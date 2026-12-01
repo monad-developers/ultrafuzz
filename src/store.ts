@@ -1,10 +1,19 @@
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
-import { Context, type Duration, Effect, FileSystem, Layer, Option, Schema, type Scope } from "effect"
-import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, textWithByteOrderMarkKept } from "./files"
+import { Context, Effect, FileSystem, Layer, Option, Schema, type Scope } from "effect"
+import {
+  failInSystemWords,
+  type FileSystemFailure,
+  ifPresent,
+  isMissing,
+  OWNER_ONLY_DIRECTORY,
+  OWNER_ONLY_FILE,
+  TEMPORARY_FILE_REMOVAL_LIMIT,
+  textWithByteOrderMarkKept
+} from "./files"
 import { WorkspaceHome } from "./home"
 import { lock, type LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "./lock"
-import { sentenceOf } from "./thrown"
+import { parsedJson } from "./thrown"
 import { checked, Collection, ExecutorName, isRunId, RunId, RunRecord } from "./types"
 
 export class RunRegistryFailure extends Schema.TaggedError<RunRegistryFailure>()("RunRegistryFailure", { message: Schema.String }) {}
@@ -27,9 +36,6 @@ export class RunBusy extends Schema.TaggedError<RunBusy>()("RunBusy", {
 }
 
 const RECORD_FILE = "run.json"
-const OWNER_ONLY_DIRECTORY = 0o700
-const OWNER_ONLY_FILE = 0o600
-const CLEANUP_LIMIT: Duration.Input = "10 seconds"
 
 const Truthy = Schema.Unknown.check(Schema.makeFilter((value: unknown) => Boolean(value)))
 
@@ -97,13 +103,13 @@ export class RunRegistry extends Context.Service<RunRegistry, {
         const info = yield* Effect.catchIf(fs.lstat(path), isMissing, absent)
         if (info.type === "SymbolicLink") return yield* failed(`Run record must not be a symlink: ${id}`)
         const text = textWithByteOrderMarkKept(yield* Effect.catchIf(fs.readFile(path), isMissing, absent))
-        const stored = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => failed(sentenceOf(cause)) })
+        const stored = yield* parsedJson(text, failed)
         return yield* recordOf(stored, id)
       })
 
       const replaceRecord = Effect.fn("RunRegistry.replaceRecord")(function*(directory: string, record: RunRecord) {
         const temporary = join(directory, `.run-${randomUUID()}.tmp`)
-        const removeTemporary = fs.remove(temporary, { force: true }).pipe(Effect.timeoutOption(CLEANUP_LIMIT), Effect.ignore)
+        const removeTemporary = fs.remove(temporary, { force: true }).pipe(Effect.timeoutOption(TEMPORARY_FILE_REMOVAL_LIMIT), Effect.ignore)
         yield* fs.writeFileString(temporary, `${JSON.stringify(record, null, 2)}\n`, { mode: OWNER_ONLY_FILE, flag: "wx" }).pipe(
           Effect.andThen(fs.rename(temporary, join(directory, RECORD_FILE))),
           Effect.onError(() => removeTemporary),

@@ -48,6 +48,13 @@ The code reads and writes files through the `FileSystem` service of Effect, with
 - `isMissing` is true for a path that does not exist, and `ifPresent` gives no value for such a path. A module decides with them, before the conversion, what a missing file means for it.
 - `copyOneFileOrLink` is the one file operation that does not go through the service. It calls `cp` of `node:fs/promises` without the recursive option, because the `copy` of the service always copies a whole tree. A file replaces the file at the destination and keeps its mode, and a link stays a link. A directory at the source fails in the words of the system (`Path is a directory: cp returned EISDIR …`), and nothing is copied. The worker copies the prompt and each exported workspace file with it, so a path that turns into a directory after the worker looked at it cannot bring a tree into the outputs.
 
+## Thrown values: `src/thrown.ts`
+
+- `sentenceOf` gives the sentence of a thrown value: the message of an `Error`, and the text of every other value. `systemCode` gives the code of a system error.
+- `parsedJson` parses JSON text and fails with the error that its caller builds from the sentence of the parser.
+- `defectAsFailure` turns a defect into the failure `Thrown`, which keeps the thrown value as its cause. A loop that must go on after a throw without an error type uses it.
+- The module imports only `effect`, so the worker bundle can use it.
+
 ## Process output: `src/console.ts`
 
 `ProcessConsole` is the `Console` of Effect on `process.stdout.write` and `process.stderr.write`. The write function is looked up at each call.

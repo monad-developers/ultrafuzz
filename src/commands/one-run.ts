@@ -1,7 +1,7 @@
 import { Effect } from "effect"
 import { Argument } from "effect/cli"
 import { emit } from "../output"
-import { ProcessExit } from "../runtime"
+import { FAILURE_EXIT_CODE, ProcessExit } from "../runtime"
 import type { RunRecord } from "../types"
 import { failsTheCommand, outcomeFields, runDetailLines } from "./render"
 
@@ -11,8 +11,6 @@ export const emitRun = Effect.fn("Commands.emitRun")(function*(command: string, 
   yield* emit({ command, fields: { ...outcomeFields(run), run }, text: runDetailLines(run) })
 })
 
-const FAILED_COLLECTION_OR_PUBLICATION = 1
-
 export const failIfNotCollectedOrNotPublished = Effect.fn("Commands.failIfNotCollectedOrNotPublished")(function*(run: RunRecord) {
-  if (failsTheCommand(run)) return yield* new ProcessExit({ code: FAILED_COLLECTION_OR_PUBLICATION })
+  if (failsTheCommand(run)) return yield* new ProcessExit({ code: FAILURE_EXIT_CODE })
 })

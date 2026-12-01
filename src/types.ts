@@ -14,6 +14,10 @@ export const RunId = Schema.String.check(Schema.isPattern(/^\d{8}-\d{6}-[a-f0-9]
 export type RunId = typeof RunId.Type
 export const isRunId = Schema.is(RunId)
 
+export const SIMPLE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+export const GITHUB_OWNER_AND_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/
+export const ENVIRONMENT_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+
 type Untransformed<S extends Schema.Constraint> = [S["Type"]] extends [S["Encoded"]] ? ([S["Encoded"]] extends [S["Type"]] ? S : never) : never
 
 export const checked = <S extends Schema.Constraint>(schema: Untransformed<S>) => {

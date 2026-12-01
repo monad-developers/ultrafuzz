@@ -2,7 +2,7 @@ import { DateTime, Deferred, Effect, Option } from "effect"
 import { Argument, Command } from "effect/cli"
 import { Engine, type WatchSelection } from "../engine"
 import { emit, OutputFormatInUse } from "../output"
-import { ProcessExit, signalExitCode, Stop } from "../runtime"
+import { FAILURE_EXIT_CODE, ProcessExit, signalExitCode, Stop, type StopSignal } from "../runtime"
 import { ArgumentRefused, positiveInteger, runId } from "./arguments"
 import { watchEventResult, watchSummary } from "./render"
 import { engineOfCommand, switchFlag, textFlag } from "./shared"
@@ -10,7 +10,6 @@ import { engineOfCommand, switchFlag, textFlag } from "./shared"
 const DEFAULT_INTERVAL_SECONDS = 60
 const SHORTEST_INTERVAL_SECONDS = 5
 const LONGEST_INTERVAL_SECONDS = 86_400
-const WATCH_FAILURE = 1
 
 interface WatchArguments {
   readonly ids: ReadonlyArray<string>
@@ -24,8 +23,8 @@ const selectionOf = (ids: ReadonlyArray<string>, label: Option.Option<string>): 
   return Option.match(label, { onNone: () => ({ _tag: "Unsettled" }), onSome: (name) => ({ _tag: "Label", label: name }) })
 }
 
-const watchExitCode = (ended: { readonly failed: number; readonly notSettled: number; readonly stoppedBy: Option.Option<"SIGINT" | "SIGTERM"> }): number => {
-  if (ended.failed > 0) return WATCH_FAILURE
+const watchExitCode = (ended: { readonly failed: number; readonly notSettled: number; readonly stoppedBy: Option.Option<StopSignal> }): number => {
+  if (ended.failed > 0) return FAILURE_EXIT_CODE
   return Option.match(ended.stoppedBy, { onNone: () => 0, onSome: (signal) => ended.notSettled > 0 ? signalExitCode(signal) : 0 })
 }
 

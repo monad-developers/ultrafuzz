@@ -1,8 +1,16 @@
+import { isUtf8 } from "node:buffer"
 import { createHash } from "node:crypto"
 import { cp } from "node:fs/promises"
 import { isAbsolute, relative, sep } from "node:path"
-import { Effect, FileSystem, PlatformError, Schema, Stream } from "effect"
+import { type Duration, Effect, FileSystem, PlatformError, Schema, Stream } from "effect"
 import { sentenceOf, systemCode } from "./thrown"
+
+export const OWNER_ONLY_DIRECTORY = 0o700
+export const OWNER_ONLY_FILE = 0o600
+export const ANY_EXECUTE_BIT = 0o111
+export const BYTES_PER_MEBIBYTE = 1024 * 1024
+export const TEMPORARY_FILE_REMOVAL_LIMIT: Duration.Input = "10 seconds"
+export const TREE_REMOVAL_LIMIT: Duration.Input = "5 minutes"
 
 export class FileSystemFailure extends Schema.TaggedError<FileSystemFailure>()("FileSystemFailure", {
   reason: Schema.String,
@@ -24,6 +32,8 @@ const inSystemWords = (error: PlatformError.PlatformError): FileSystemFailure =>
 const utf8WithoutMarkRemoval = new TextDecoder("utf-8", { ignoreBOM: true })
 
 export const textWithByteOrderMarkKept = (bytes: Uint8Array): string => utf8WithoutMarkRemoval.decode(bytes)
+
+export const isText = (bytes: Uint8Array): boolean => !bytes.includes(0) && isUtf8(bytes)
 
 export const isInside = (root: string, path: string): boolean => {
   const fromRoot = relative(root, path)

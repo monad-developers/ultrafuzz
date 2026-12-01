@@ -2,8 +2,8 @@ import { resolve } from "node:path"
 import { Effect, FileSystem, Option, Predicate, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { failInSystemWords } from "../files"
 import { invalidRunId } from "../store"
-import { sentenceOf } from "../thrown"
-import { EXECUTORS, ExecutorName, Harness, HARNESSES, isRunId, type LaunchInput } from "../types"
+import { parsedJson } from "../thrown"
+import { EXECUTORS, ExecutorName, Harness, HARNESSES, isRunId, type LaunchInput, SIMPLE_NAME } from "../types"
 
 export class ArgumentRefused extends Schema.TaggedError<ArgumentRefused>()("ArgumentRefused", { message: Schema.String }) {}
 
@@ -65,7 +65,7 @@ const InputFields = Schema.Record(Schema.String, Schema.Unknown).annotate({ mess
     () => "Unknown input field; use name, path, repository and revision."
   ),
   refusedUnless(
-    (input) => Predicate.isString(input["name"]) && /^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(input["name"]),
+    (input) => Predicate.isString(input["name"]) && SIMPLE_NAME.test(input["name"]),
     () => "Input name must be a simple name without slashes."
   ),
   refusedUnless(
@@ -101,12 +101,10 @@ const InputRecord = InputFields.pipe(
 
 const refusal = (message: string): SchemaIssue.Issue => new SchemaIssue.InvalidValue({ message })
 
-const parsedAsJson = (text: string) => Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => refusal(sentenceOf(cause)) })
-
 const NameEqualsPathOrJson = Schema.String.pipe(
   Schema.decodeTo(Schema.Unknown, {
     decode: SchemaGetter.transformEffect((text: string) => {
-      if (text.trimStart().startsWith("{")) return parsedAsJson(text)
+      if (text.trimStart().startsWith("{")) return parsedJson(text, refusal)
       const separator = text.indexOf("=")
       return separator < 1
         ? Effect.fail(refusal("An input must be name=path or a JSON object."))
@@ -132,7 +130,7 @@ const decodeInputsDocument = Schema.decodeUnknownEffect(InputsDocument)
 export const launchInputsOfFile = Effect.fn("Arguments.launchInputsOfFile")(function*(file: string) {
   const fs = yield* FileSystem.FileSystem
   const text = yield* failInSystemWords(fs.readFileString(resolve(file)))
-  const document = yield* Effect.try({ try: (): unknown => JSON.parse(text), catch: (cause) => new ArgumentRefused({ message: sentenceOf(cause) }) })
+  const document = yield* parsedJson(text, (message) => new ArgumentRefused({ message }))
   const records = yield* Effect.mapError(decodeInputsDocument(document), inTheWordsOfItsCheck)
   return yield* Effect.forEach(records, launchInput, { concurrency: 1 })
 })

@@ -7,6 +7,7 @@ import {
   afterFailedPoll,
   afterStatus,
   Engine,
+  FirstRetryDelayMs,
   HostEnvironment,
   statusFailureSentence,
   WaitLimits,
@@ -16,7 +17,6 @@ import {
 import { type CancelAnswer, type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, type Observation, storedRunRecord, type Submission } from "../src/executor"
 import { PublicationFailed, Publisher } from "../src/publish"
 import { RunReconciler } from "../src/reconciler"
-import { FirstRetryDelayMs } from "../src/retry"
 import { RunBusy, RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"

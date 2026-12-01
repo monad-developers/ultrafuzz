@@ -19,22 +19,25 @@ import { WorkspaceHome } from "./home"
 import { ProfileCatalog, type ProfileError } from "./profiles"
 import {
   endedWithNothingOnExecutor,
+  MILLIS_PER_MINUTE,
+  NOTHING_COLLECTED,
+  nowIso,
   redactedSentence,
   type RegistryFailure,
   RunReconciler,
   settled,
   type StatusFailure
 } from "./reconciler"
-import { FirstRetryDelayMs } from "./retry"
 import type { StopSignal } from "./runtime"
 import { type InputToStage, stagingOperations } from "./source"
 import { RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure } from "./thrown"
-import { ExecutorName, EXECUTORS, Harness, isRunId, LaunchRequest, type RunRecord, VERSION, type WorkerJob } from "./types"
+import { ENVIRONMENT_VARIABLE_NAME, ExecutorName, EXECUTORS, Harness, isRunId, LaunchRequest, type RunRecord, VERSION, type WorkerJob } from "./types"
 
 export const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
 
-const MILLIS_PER_MINUTE = 60_000
+export const FirstRetryDelayMs = Context.Reference<number>("ultrafuzz/FirstRetryDelayMs", { defaultValue: () => 2 * MILLIS_PER_MINUTE })
+
 const BUSY_LINE_EVERY_MS = 10 * MILLIS_PER_MINUTE
 const PROGRESS_LINE_EVERY_MS = 10 * MILLIS_PER_MINUTE
 const LONG_STATUS_CALL_NOTICE_EVERY_MS = 10 * MILLIS_PER_MINUTE
@@ -163,10 +166,7 @@ export const afterStatus = (
 
 const oldestFirst = (a: RunRecord, b: RunRecord): number => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
 
-const isLabel = (label: string | null | undefined): label is string =>
-  /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label ?? "") && label !== "." && label !== ".."
-
-const namesAnEnvironmentVariable = (name: string): boolean => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name)
+const isLabel = (label: string | null | undefined): label is string => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label ?? "")
 
 const isLaunchRequest = Schema.is(LaunchRequest)
 
@@ -232,8 +232,6 @@ export class Engine extends Context.Service<Engine, {
       const runsDirectory = join(absoluteHome, "runs")
       const files = Effect.provideService(FileSystem.FileSystem, fs)
 
-      const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
-
       const usableExecutor = (name: unknown) => {
         if (!isExecutorName(name)) return Result.fail(`--executor must be one of ${EXECUTORS.join(", ")}.`)
         const configured = configuredExecutor(config, name)
@@ -269,7 +267,7 @@ export class Engine extends Context.Service<Engine, {
         const found = yield* executor.recoverRecords({ config, id: request.id })
         return yield* Effect.forEach(
           found,
-          (record) => keepLocalRecordOrWrite({ ...record, collection: { state: "pending", path: null, report: null } }),
+          (record) => keepLocalRecordOrWrite({ ...record, collection: { ...NOTHING_COLLECTED } }),
           { concurrency: 1 }
         )
       })
@@ -337,7 +335,7 @@ export class Engine extends Context.Service<Engine, {
           return yield* failed("Timeout must be between 3600 and 86400 seconds, including continuation and export time.")
         }
         const keyName = options.key_env ?? config.openrouter.key_env
-        if (!namesAnEnvironmentVariable(keyName)) return yield* failed("Invalid key environment variable name")
+        if (!ENVIRONMENT_VARIABLE_NAME.test(keyName)) return yield* failed("Invalid key environment variable name")
         const apiKey = (yield* HostEnvironment)[keyName]
         if (!apiKey) return yield* failed(`Set ${keyName} to an OpenRouter API key.`)
         const model = options.model ?? config.defaults.model
@@ -367,7 +365,7 @@ export class Engine extends Context.Service<Engine, {
           omitted: [],
           usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
           executor: executorRecord({ executor, id, requestedTimeoutSeconds }),
-          collection: { state: "pending", path: null, report: null },
+          collection: { ...NOTHING_COLLECTED },
           publication: {
             state: publish ? "pending" : "disabled",
             repository: repository.results_repository ?? null,
@@ -436,7 +434,7 @@ export class Engine extends Context.Service<Engine, {
               exit_code: null,
               started_at: acceptedAt,
               finished_at: null,
-              collection: { state: "pending", path: null, report: null },
+              collection: { ...NOTHING_COLLECTED },
               executor: { ...current.executor, runtime_id: runtimeId }
             }))
             if (running.end === "cancelled") yield* platform.cancel(running)
