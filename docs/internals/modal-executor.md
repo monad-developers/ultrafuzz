@@ -14,7 +14,7 @@ Line numbers of the SDK are those of `node_modules/modal/dist/index.js` of `moda
 
 ## How the SDK is loaded
 
-- Only the layer `ModalSdk.layer` imports the `modal` package, with `import("modal")` when the layer is built. Every other import of the package in `src` is a type. A static import of a value would be moved to the top of `dist/cli.js` by the bundler, and every command would then load the SDK. `tests/modal-sdk.test.ts` builds the bundle and looks for such an import.
+- Only the layer `ModalSdk.layer` imports the `modal` package, with `import("modal")` when the layer is built. Every other import of the package in `src` is a type. A static import of a value would load the SDK when the module of the adapter is loaded, also in a test that gives another `ModalSdk`. In a bundle of one file, the bundler of Bun 1.4.4 moves such an import to the top, and every command would then load the SDK. `tests/modal-sdk.test.ts` builds the command line as one file and looks for such an import.
 - The SDK reads its profile file when it is loaded (line 74100) and the environment when a client is made (line 79149).
 - The layer makes no client. `client` makes it at the first use, so an executor can be made on a machine without credentials, and a check that needs no client (the record, the worker bundle, the run ID) fails first.
 - The process has one client. `close()` of the SDK only forgets the token manager (lines 79260 to 79264). The gRPC channel that `createClient` opened (line 79269) stays open. A client for each operation or for each executor would leave one open channel behind each time, so the client is kept in the module and never closed.

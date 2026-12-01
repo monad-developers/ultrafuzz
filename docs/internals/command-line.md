@@ -42,4 +42,4 @@ The entry runner ends the process after each command: it closes both output stre
 
 ## The build
 
-`scripts/build.ts` builds the command line with its lazily loaded modules as files of their own. The Docker and the Modal adapter are such modules. In one file, the bundler moves the import of the Modal SDK to the top, and then each command loads the SDK and fails where it is not installed. The worker is built as one file, because the executors copy that one file into the store of a run.
+`scripts/build.ts` builds the command line with its lazily loaded modules as files of their own. The Docker and the Modal adapter are such modules. A command that uses no executor then does not read the code of the adapters, and it starts sooner. The split is not needed to start without the `modal` package: the Modal adapter loads the SDK with `import("modal")` when a Modal command runs, so a build as one file starts without the package too. A step of the Check workflow proves that the built command line starts in a folder without the package. The worker is built as one file, because the executors copy that one file into the store of a run.
