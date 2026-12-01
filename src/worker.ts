@@ -358,7 +358,7 @@ type HarnessEnd = "completed" | "error" | "timeout"
 
 const endOf = (result: InvocationResult): HarnessEnd => result.timedOut ? "timeout" : result.code === 0 ? "completed" : "error"
 
-const countOf = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`
+const counted = (count: number, noun: { readonly one: string; readonly many: string }): string => `${count} ${count === 1 ? noun.one : noun.many}`
 
 const sentenceOf = (thrown: unknown): string => thrown instanceof Error ? thrown.message : String(thrown)
 
@@ -388,25 +388,31 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const baseline = new Map<string, string>()
   const stopRequested = (): boolean => stop.requestedAt !== undefined
 
-  const onDisk = Effect.provideService(FileSystem.FileSystem, fs)
-
-  const logBestEffort = (message: string) =>
-    onDisk(Effect.ignore(Effect.scoped(Effect.gen(function*() {
+  const logBestEffort = Effect.fn("Worker.logBestEffort")(
+    function*(message: string) {
       const log = yield* openAppendRefusingLinks(join(raw, "worker.log"))
       yield* log.writeAll(Buffer.from(`${yield* nowIso} ${redactText(message, [key]).text}\n`))
-    }))))
+    },
+    Effect.scoped,
+    (appended) => Effect.ignore(appended),
+    (attempted) => Effect.provideService(attempted, FileSystem.FileSystem, fs)
+  )
 
   const oneWriterAtATime = yield* Semaphore.make(1)
   const temporaries = { made: 0 }
 
-  const replaceJsonFile = (path: string, value: () => unknown) =>
-    failInSystemWords(oneWriterAtATime.withPermit(Effect.uninterruptible(Effect.gen(function*() {
+  const replaceJsonFile = Effect.fn("Worker.replaceJsonFile")(
+    function*(path: string, value: () => unknown) {
       yield* fs.makeDirectory(dirname(path), { recursive: true })
       temporaries.made++
       const temporary = `${path}.${process.pid}.${temporaries.made}.tmp`
       yield* fs.writeFileString(temporary, `${JSON.stringify(value(), null, 2)}\n`, { mode: 0o600 })
       yield* fs.rename(temporary, path)
-    }))))
+    },
+    Effect.uninterruptible,
+    (written) => oneWriterAtATime.withPermit(written),
+    failInSystemWords
+  )
 
   const saveRecord = replaceJsonFile(join(root, "run.json"), () => redactedCopy(record, key))
 
@@ -450,8 +456,10 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     const { context, cutoff } = call
     const startedAt = yield* Clock.currentTimeMillis
     if (startedAt >= cutoff || stopRequested()) return { code: null, timedOut: startedAt >= cutoff } satisfies InvocationResult
-    const transcript = yield* openAppendRefusingLinks(join(context.raw, "transcript.jsonl"))
-    const errors = yield* openAppendRefusingLinks(join(context.raw, "stderr.log"))
+    const logsOpenedBeforeSpawn = yield* Effect.all(
+      { transcript: openAppendRefusingLinks(join(context.raw, "transcript.jsonl")), errors: openAppendRefusingLinks(join(context.raw, "stderr.log")) },
+      { concurrency: 1 }
+    )
     const harness = yield* Effect.mapError(
       subprocess.spawn(harnessCommand(context, call.sessionId), { cwd: context.workspace, env: context.env, input: call.prompt, ...harnessUser() }),
       (failure) => new HarnessProcessFailed({ reason: failure.reason })
@@ -489,8 +497,8 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     })
     yield* Effect.all(
       [
-        redactedInto(harness.stdout, { file: transcript, key: context.key, onRedaction, onChunk: lines.chunk }),
-        redactedInto(harness.stderr, { file: errors, key: context.key, onRedaction, onChunk: () => {} })
+        redactedInto(harness.stdout, { file: logsOpenedBeforeSpawn.transcript, key: context.key, onRedaction, onChunk: lines.chunk }),
+        redactedInto(harness.stderr, { file: logsOpenedBeforeSpawn.errors, key: context.key, onRedaction, onChunk: () => {} })
       ],
       { concurrency: "unbounded" }
     ).pipe(Effect.mapError((failure) => failure._tag === "PipeError" ? new HarnessProcessFailed({ reason: failure.reason }) : failure))
@@ -641,7 +649,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (Result.isFailure(agentsCopied)) {
       yield* logBestEffort(`Export of the agents directory incomplete; it remains in the run store: ${asTheSystemPrintsIt(agentsCopied.failure)}`)
     }
-    const entries = countOf(failed.count, "entry", "entries")
+    const entries = counted(failed.count, { one: "entry", many: "entries" })
     if (failed.count > 0) yield* logBestEffort(`Workspace export incomplete; source remains in the run store: ${entries} could not be copied. First error: ${failed.first}`)
     if (failed.count > 0 && !stopped) {
       record.omitted.push({ path: "raw/workspace", reason: `Export incomplete: ${entries} could not be copied; the workspace stays in the run store` })
