@@ -5,6 +5,7 @@ import { stringify } from "yaml"
 import type { OmittedOutput } from "./executor"
 import { failInSystemWords } from "./files"
 import { asBuffer, eachOutputInNameOrder, gunzipped, isRedactionTemporary, isText, type OutputEntry, redactText } from "./redaction"
+import { sentenceOf } from "./thrown"
 import type { RunRecord } from "./types"
 
 const MiB = 1024 * 1024
@@ -15,7 +16,7 @@ const STAGE_REMOVAL_LIMIT: Duration.Input = "5 minutes"
 
 export class PackagingFailed extends Schema.TaggedError<PackagingFailed>()("PackagingFailed", { cause: Schema.Defect() }) {
   override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+    return sentenceOf(this.cause)
   }
 }
 

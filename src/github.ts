@@ -1,10 +1,11 @@
 import { Context, Effect, Layer, Schema } from "effect"
 import { type CommandFailed, type CommandNotCompleted, completedOnHost, firstTwoWordsFailed, whatTheCommandSaid } from "./host-command"
 import { type Command, Subprocess } from "./subprocess"
+import { sentenceOf } from "./thrown"
 
 export class GitHubAnswerNotJson extends Schema.TaggedError<GitHubAnswerNotJson>()("GitHubAnswerNotJson", { cause: Schema.Defect() }) {
   override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+    return sentenceOf(this.cause)
   }
 }
 

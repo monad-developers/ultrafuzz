@@ -1,5 +1,6 @@
 import { cp } from "node:fs/promises"
-import { Effect, FileSystem, PlatformError, Predicate, Schema } from "effect"
+import { Effect, FileSystem, PlatformError, Schema } from "effect"
+import { sentenceOf, systemCode } from "./thrown"
 
 export class FileSystemFailure extends Schema.TaggedError<FileSystemFailure>()("FileSystemFailure", {
   reason: Schema.String,
@@ -10,9 +11,6 @@ export class FileSystemFailure extends Schema.TaggedError<FileSystemFailure>()("
     return this.reason
   }
 }
-
-const systemCode = (cause: unknown): string | undefined =>
-  Predicate.hasProperty(cause, "code") && Predicate.isString(cause.code) ? cause.code : undefined
 
 const inSystemWords = (error: PlatformError.PlatformError): FileSystemFailure => {
   const cause = error.reason.cause
@@ -43,7 +41,7 @@ export const failInSystemWords = Effect.fn("Files.failInSystemWords")(<A, E, R>(
 export const copyOneFileOrLink = Effect.fn("Files.copyOneFileOrLink")((from: string, to: string) =>
   Effect.tryPromise({
     try: () => cp(from, to),
-    catch: (cause) => new FileSystemFailure({ reason: cause instanceof Error ? cause.message : String(cause), code: systemCode(cause), cause })
+    catch: (cause) => new FileSystemFailure({ reason: sentenceOf(cause), code: systemCode(cause), cause })
   })
 )
 

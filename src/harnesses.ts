@@ -19,6 +19,7 @@ import {
 } from "./harness-adapters"
 import { redactText } from "./redaction"
 import { type Command, type Ending, exitCode, type PipeError, Subprocess } from "./subprocess"
+import { sentenceOf, Thrown } from "./thrown"
 import type { Harness, Usage, WorkerJob } from "./types"
 
 export const WorkerEnvironment = Context.Reference<Readonly<Record<string, string | undefined>>>("ultrafuzz/WorkerEnvironment", {
@@ -39,8 +40,6 @@ export interface HarnessContext {
   readonly effort: string | undefined
   readonly key: string
 }
-
-const sentenceOf = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause)
 
 export class ProfileConfigUnreadable extends Schema.TaggedError<ProfileConfigUnreadable>()("ProfileConfigUnreadable", { cause: Schema.Defect() }) {
   override get message() {
@@ -66,18 +65,8 @@ export class SessionStoreUnreadable extends Schema.TaggedError<SessionStoreUnrea
   }
 }
 
-export class Unforeseen extends Schema.TaggedError<Unforeseen>()("Unforeseen", { cause: Schema.Defect() }) {
-  override get message() {
-    return sentenceOf(this.cause)
-  }
-}
-
-export const defectAsFailure = Effect.fn("Harnesses.defectAsFailure")(<A, E, R>(self: Effect.Effect<A, E, R>) =>
-  Effect.catchDefect(self, (cause) => Effect.fail(new Unforeseen({ cause })))
-)
-
-const carriesWhatWasThrown = (failure: unknown): failure is FileSystemFailure | SessionStoreUnreadable | ProfileConfigUnreadable | Unforeseen =>
-  failure instanceof FileSystemFailure || failure instanceof SessionStoreUnreadable || failure instanceof ProfileConfigUnreadable || failure instanceof Unforeseen
+const carriesWhatWasThrown = (failure: unknown): failure is FileSystemFailure | SessionStoreUnreadable | ProfileConfigUnreadable | Thrown =>
+  failure instanceof FileSystemFailure || failure instanceof SessionStoreUnreadable || failure instanceof ProfileConfigUnreadable || failure instanceof Thrown
 
 export const asThrownByTheSystem = (failure: unknown): unknown => carriesWhatWasThrown(failure) ? failure.cause : failure
 

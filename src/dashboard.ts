@@ -4,9 +4,10 @@ import { Workspace } from "./config"
 import { Engine, statusFailureSentence, WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW } from "./engine"
 import { WorkspaceHome } from "./home"
 import { ProfileCatalog } from "./profiles"
-import { defectAsFailure, settled } from "./reconciler"
+import { settled } from "./reconciler"
 import { FirstRetryDelayMs } from "./retry"
 import { InvalidRunId, isRunId } from "./store"
+import { defectAsFailure, sentenceOf } from "./thrown"
 import type { RunRecord } from "./types"
 
 export const ListPatienceMs = Context.Reference<number>("ultrafuzz/DashboardListPatienceMs", { defaultValue: () => 2000 })
@@ -46,8 +47,6 @@ export class DashboardPortRefused extends Schema.TaggedError<DashboardPortRefuse
     return "Dashboard port must be between 1 and 65535."
   }
 }
-
-const sentenceOf = (thrown: unknown): string => thrown instanceof Error ? thrown.message : String(thrown)
 
 export class DashboardNotStarted extends Schema.TaggedError<DashboardNotStarted>()("DashboardNotStarted", { cause: Schema.Defect() }) {
   override get message() {

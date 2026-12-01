@@ -1,10 +1,11 @@
 import { createReadStream } from "node:fs"
 import { Effect, Schema } from "effect"
 import { x as extractTar } from "tar"
+import { sentenceOf } from "./thrown"
 
 export class SourceArchiveNotExtracted extends Schema.TaggedError<SourceArchiveNotExtracted>()("SourceArchiveNotExtracted", { cause: Schema.Defect() }) {
   override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+    return sentenceOf(this.cause)
   }
 }
 

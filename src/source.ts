@@ -6,13 +6,14 @@ import { RUN_STORE_MOUNT } from "./executor"
 import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept } from "./files"
 import { Git, type GitCall } from "./git"
 import type { CommandFailed, CommandNotCompleted } from "./host-command"
+import { sentenceOf } from "./thrown"
 import type { InputRecord } from "./types"
 
 export class SourceRefused extends Schema.TaggedError<SourceRefused>()("SourceRefused", { message: Schema.String }) {}
 
 export class ArchiveNotWritten extends Schema.TaggedError<ArchiveNotWritten>()("ArchiveNotWritten", { cause: Schema.Defect() }) {
   override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+    return sentenceOf(this.cause)
   }
 }
 
@@ -20,7 +21,7 @@ export type SourceFailure = SourceRefused | ArchiveNotWritten | CommandFailed | 
 
 export class SourceStagingFailed extends Schema.TaggedError<SourceStagingFailed>()("SourceStagingFailed", { cause: Schema.Defect() }) {
   override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+    return sentenceOf(this.cause)
   }
 }
 

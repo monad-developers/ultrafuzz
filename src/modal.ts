@@ -27,6 +27,7 @@ import {
   WorkerBundleMissing
 } from "./executor"
 import { failInSystemWords, type FileSystemFailure, textWithByteOrderMarkKept } from "./files"
+import { sentenceOf } from "./thrown"
 import { type ExecutorRecord, RunId, type RunRecord } from "./types"
 
 const MODAL_OBJECT_NAME = /^[A-Za-z0-9._-]{1,64}$/
@@ -111,8 +112,6 @@ const untranslatedGrpcStatus = Schema.decodeUnknownOption(UntranslatedGrpcError)
 
 const isBuildFailureInWordsOfSdk = Schema.is(Schema.TemplateLiteral(["Image build for ", Schema.String]))
 const isTimeLimitInWordsOfSdk = Schema.is(Schema.String.check(Schema.isPattern(/deadline exceeded/i)))
-
-const sentenceOf = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause)
 
 export class ModalSdkNotLoaded extends Schema.TaggedError<ModalSdkNotLoaded>()("ModalSdkNotLoaded", { cause: Schema.Defect() }) {
   override get message() {

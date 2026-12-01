@@ -2,11 +2,10 @@ import { resolve } from "node:path"
 import { Effect, FileSystem, Option, Predicate, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { failInSystemWords } from "../files"
 import { InvalidRunId, isRunId } from "../store"
+import { sentenceOf } from "../thrown"
 import { EXECUTORS, ExecutorName, Harness, HARNESSES, type LaunchInput } from "../types"
 
 export class ArgumentRefused extends Schema.TaggedError<ArgumentRefused>()("ArgumentRefused", { message: Schema.String }) {}
-
-const sentenceOf = (thrown: unknown): string => thrown instanceof Error ? thrown.message : String(thrown)
 
 const standardIssues = SchemaIssue.makeFormatterStandardSchemaV1()
 

@@ -1,5 +1,6 @@
-import { Duration, Effect, Exit, Predicate, Schedule, Schema } from "effect"
+import { Duration, Effect, Exit, Schedule, Schema } from "effect"
 import lockfile from "proper-lockfile"
+import { sentenceOf, systemCode } from "./thrown"
 
 export class LockBusy extends Schema.TaggedError<LockBusy>()("LockBusy", { file: Schema.String }) {
   override get message() {
@@ -31,11 +32,8 @@ export const operationPolicy: LockPolicy = { stale: "30 seconds", update: "10 se
 
 const RELEASE_LIMIT: Duration.Input = "10 seconds"
 
-const systemCode = (cause: unknown): string | undefined =>
-  Predicate.hasProperty(cause, "code") && Predicate.isString(cause.code) ? cause.code : undefined
-
 const failed = (file: string, cause: unknown): LockFailed =>
-  new LockFailed({ file, reason: cause instanceof Error ? cause.message : String(cause), code: systemCode(cause), cause })
+  new LockFailed({ file, reason: sentenceOf(cause), code: systemCode(cause), cause })
 
 const refused = (file: string, cause: unknown): LockBusy | LockFailed =>
   systemCode(cause) === "ELOCKED" ? new LockBusy({ file }) : failed(file, cause)

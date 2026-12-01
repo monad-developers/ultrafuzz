@@ -10,15 +10,14 @@ import {
   asThrownByTheSystem,
   capture,
   type Captured,
-  defectAsFailure,
-  exitedWithZero,
-  HARNESS_UID,
-  pathExists,
   copyDirectory,
+  exitedWithZero,
   exportSessions,
+  HARNESS_UID,
   harnessCommand,
   type HarnessContext,
   harnessUser,
+  pathExists,
   prepareHarness,
   readTextAsNodeDoes,
   regularFilesBelow,
@@ -28,6 +27,7 @@ import { redactDirectory, redactText } from "./redaction"
 import { ProcessExit, runMain, Stop } from "./runtime"
 import { extractSourceArchive } from "./source-archive"
 import { type Command, exitCode, type Handle, type PipeError, Subprocess } from "./subprocess"
+import { defectAsFailure, sentenceOf } from "./thrown"
 import { checked, type Continuation, Harness, type RunRecord, type WorkerJob } from "./types"
 
 const MINUTE_MS = 60_000
@@ -140,7 +140,7 @@ export class HarnessProcessFailed extends Schema.TaggedError<HarnessProcessFaile
 
 export class JobNotJson extends Schema.TaggedError<JobNotJson>()("JobNotJson", { cause: Schema.Defect() }) {
   override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+    return sentenceOf(this.cause)
   }
 }
 
@@ -362,8 +362,6 @@ type HarnessEnd = "completed" | "error" | "timeout"
 const endOf = (result: InvocationResult): HarnessEnd => result.timedOut ? "timeout" : result.code === 0 ? "completed" : "error"
 
 const counted = (count: number, noun: { readonly one: string; readonly many: string }): string => `${count} ${count === 1 ? noun.one : noun.many}`
-
-const sentenceOf = (thrown: unknown): string => thrown instanceof Error ? thrown.message : String(thrown)
 
 const asTheSystemPrintsIt = (failure: unknown): string => String(asThrownByTheSystem(failure))
 

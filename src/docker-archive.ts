@@ -3,10 +3,11 @@ import { Effect, FileSystem, Schema, Stream } from "effect"
 import { extract, ReadEntry } from "tar"
 import type { OmittedOutput } from "./executor"
 import { failInSystemWords } from "./files"
+import { sentenceOf } from "./thrown"
 
 export class ArchiveRefused extends Schema.TaggedError<ArchiveRefused>()("ArchiveRefused", { cause: Schema.Defect() }) {
   override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+    return sentenceOf(this.cause)
   }
 }
 

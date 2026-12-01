@@ -4,6 +4,7 @@ import { dirname, join, relative, resolve, sep } from "node:path"
 import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
 import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
+import { sentenceOf } from "./thrown"
 import { Harness, type InputRecord } from "./types"
 
 export class ProfileError extends Schema.TaggedError<ProfileError>()("ProfileError", { message: Schema.String }) {}
@@ -119,7 +120,7 @@ const make = Effect.fn("ProfileCatalog.make")(function*(root: string) {
     const text = textWithByteOrderMarkKept(yield* fs.readFile(path))
     const manifest = yield* Effect.try({
       try: (): unknown => JSON.parse(text),
-      catch: (cause) => new ProfileError({ message: cause instanceof Error ? cause.message : String(cause) })
+      catch: (cause) => new ProfileError({ message: sentenceOf(cause) })
     })
     if (!isManifest(manifest) || manifest.name !== expectedName) return yield* new ProfileError({ message: `Invalid profile metadata: ${path}` })
     const profile: Profile = {

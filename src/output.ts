@@ -1,6 +1,7 @@
 import { Cause, Console, Context, Effect, Layer, Ref } from "effect"
 import { CliError } from "effect/cli"
 import { ProcessExit } from "./runtime"
+import { sentenceOf } from "./thrown"
 
 export type OutputFormat = "text" | "json"
 
@@ -31,8 +32,6 @@ type Ending =
   | { readonly _tag: "ExitCodeOfTheCommand"; readonly exit: ProcessExit }
   | { readonly _tag: "HelpWasShown" }
   | { readonly _tag: "Refused"; readonly sentence: string }
-
-const sentenceOf = (failure: unknown): string => failure instanceof Error ? failure.message : String(failure)
 
 const endingOf = (failure: unknown): Ending => {
   if (failure instanceof ProcessExit) return { _tag: "ExitCodeOfTheCommand", exit: failure }

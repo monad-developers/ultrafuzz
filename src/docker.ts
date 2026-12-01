@@ -25,6 +25,7 @@ import {
   WorkerBundleMissing
 } from "./executor"
 import { failInSystemWords, type FileSystemFailure, isFile, textWithByteOrderMarkKept } from "./files"
+import { sentenceOf } from "./thrown"
 import { checked, type ExecutorRecord, type ExecutorResources, RunId, RunRecord } from "./types"
 
 export const RUN_ID_LABEL = "ultrafuzz.run"
@@ -111,7 +112,7 @@ export class InputNotRegular extends Schema.TaggedError<InputNotRegular>()("Inpu
 
 export class ArchiveNotWritten extends Schema.TaggedError<ArchiveNotWritten>()("ArchiveNotWritten", { cause: Schema.Defect() }) {
   override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+    return sentenceOf(this.cause)
   }
 }
 

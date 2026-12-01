@@ -2,6 +2,7 @@ import { join, resolve } from "node:path"
 import { Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
 import type { Config } from "./config"
 import { failInSystemWords } from "./files"
+import { sentenceOf } from "./thrown"
 import { checked, ExecutorName, type ExecutorRecord, RunId, RunRecord, WorkerJob } from "./types"
 
 export const RUN_STORE_MOUNT = "/run-data"
@@ -28,8 +29,6 @@ export type Observation =
 export type CancelAnswer = "stop-requested" | "runtime-unknown"
 
 export type OmittedOutput = RunRecord["omitted"][number]
-
-const sentenceOf = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause)
 
 export class LaunchNotStarted extends Schema.TaggedError<LaunchNotStarted>()("LaunchNotStarted", { cause: Schema.Defect() }) {
   override get message() {

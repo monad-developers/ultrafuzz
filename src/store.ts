@@ -4,6 +4,7 @@ import { Context, type Duration, Effect, FileSystem, Layer, Option, Schema, type
 import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
 import { lock, type LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "./lock"
+import { sentenceOf } from "./thrown"
 import { checked, Collection, ExecutorName, RunId, RunRecord } from "./types"
 
 export class InvalidRunId extends Schema.TaggedError<InvalidRunId>()("InvalidRunId", { id: Schema.String }) {
@@ -110,7 +111,7 @@ export class RunRegistry extends Context.Service<RunRegistry, {
         const text = textWithByteOrderMarkKept(yield* Effect.catchIf(fs.readFile(path), isMissing, absent))
         const stored = yield* Effect.try({
           try: (): unknown => JSON.parse(text),
-          catch: (cause) => new RunRecordDamaged({ id, message: cause instanceof Error ? cause.message : String(cause) })
+          catch: (cause) => new RunRecordDamaged({ id, message: sentenceOf(cause) })
         })
         return yield* recordOf(stored, id)
       })

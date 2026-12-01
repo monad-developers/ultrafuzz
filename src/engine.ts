@@ -17,7 +17,6 @@ import { WorkspaceHome } from "./home"
 import { ProfileCatalog, type ProfileError } from "./profiles"
 import {
   type CollectFailure,
-  defectAsFailure,
   endedWithNothingOnExecutor,
   redactedSentence,
   type RegistryFailure,
@@ -29,6 +28,7 @@ import { FirstRetryDelayMs } from "./retry"
 import type { StopSignal } from "./runtime"
 import { type InputToStage, SourceStaging } from "./source"
 import { isRunId, RunRegistry } from "./store"
+import { defectAsFailure } from "./thrown"
 import { ExecutorName, EXECUTORS, Harness, LaunchRequest, type RunRecord, VERSION, type WorkerJob } from "./types"
 
 export const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5

@@ -8,6 +8,7 @@ import type { LockFailed } from "./lock"
 import { type PublicationFailed, Publisher, type ResultsMerged } from "./publish"
 import { environmentSecrets, redactText } from "./redaction"
 import { type InvalidRunId, type RunBusy, type RunNotFound, type RunRecordDamaged, RunRegistry, type RunRegistryDamaged } from "./store"
+import { defectAsFailure, sentenceOf, type Thrown } from "./thrown"
 import type { Collection, RunRecord } from "./types"
 
 export const LOST_AFTER_UNKNOWN_MS = 30 * 60_000
@@ -25,17 +26,7 @@ export const settled = (record: RunRecord): boolean =>
   (record.publication.state === "disabled" || record.publication.state === "published")
 
 export const redactedSentence = (failure: unknown): string =>
-  redactText(failure instanceof Error ? failure.message : String(failure), environmentSecrets()).text
-
-export class UnforeseenFailure extends Schema.TaggedError<UnforeseenFailure>()("UnforeseenFailure", { cause: Schema.Defect() }) {
-  override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
-  }
-}
-
-export const defectAsFailure = Effect.fn("RunReconciler.defectAsFailure")(<A, E, R>(self: Effect.Effect<A, E, R>) =>
-  Effect.catchDefect(self, (cause) => Effect.fail(new UnforeseenFailure({ cause })))
-)
+  redactText(sentenceOf(failure), environmentSecrets()).text
 
 const endHereWhenAnInterruptionWasRequested = Effect.interruptible(Effect.void)
 
@@ -265,7 +256,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         draft.collection = { state: "collected", path: place.artifacts, report: (yield* isNonemptyFile(report)) ? report : null }
       }, failInSystemWords)
 
-      const mergedPullRequestUrl = (draft: RunRecord, failure: ResultsMerged | PublicationFailed | UnforeseenFailure): string | null =>
+      const mergedPullRequestUrl = (draft: RunRecord, failure: ResultsMerged | PublicationFailed | Thrown): string | null =>
         draft.publication.pr_url ?? (failure._tag === "ResultsMerged" ? failure.pr_url ?? null : null)
 
       const closePublicationAsMerged = Effect.fn("RunReconciler.closePublicationAsMerged")(function*(

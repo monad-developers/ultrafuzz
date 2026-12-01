@@ -4,13 +4,14 @@ import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrder
 import { Git, type GitCall } from "./git"
 import { GitHubCli, type GitHubCliFailure, type PullRequest } from "./github"
 import { PUBLICATION_FAILURE_TAIL, redactedTail, whatTheCommandSaid } from "./host-command"
+import { sentenceOf } from "./thrown"
 import type { RunRecord } from "./types"
 
 export class PublicationRefused extends Schema.TaggedError<PublicationRefused>()("PublicationRefused", { message: Schema.String }) {}
 
 export class OwnershipManifestNotJson extends Schema.TaggedError<OwnershipManifestNotJson>()("OwnershipManifestNotJson", { cause: Schema.Defect() }) {
   override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+    return sentenceOf(this.cause)
   }
 }
 
@@ -21,7 +22,7 @@ export class ResultsMerged extends Schema.TaggedError<ResultsMerged>()("ResultsM
 
 export class PublicationFailed extends Schema.TaggedError<PublicationFailed>()("PublicationFailed", { cause: Schema.Defect() }) {
   override get message() {
-    return this.cause instanceof Error ? this.cause.message : String(this.cause)
+    return sentenceOf(this.cause)
   }
 }
 

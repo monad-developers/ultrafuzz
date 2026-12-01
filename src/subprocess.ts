@@ -1,7 +1,8 @@
 import { type ChildProcess, spawn as spawnChild, type StdioOptions } from "node:child_process"
 import { closeSync, openSync, writeSync } from "node:fs"
 import type { Readable } from "node:stream"
-import { absurd, Cause, Context, Deferred, type Duration, Effect, Layer, Option, Predicate, Queue, Schema, type Scope, Stream } from "effect"
+import { absurd, Cause, Context, Deferred, type Duration, Effect, Layer, Option, Queue, Schema, type Scope, Stream } from "effect"
+import { sentenceOf, systemCode } from "./thrown"
 
 export type Command = readonly [program: string, ...args: ReadonlyArray<string>]
 
@@ -128,16 +129,11 @@ interface Running {
   readonly closed: Deferred.Deferred<Ending>
 }
 
-const systemText = (cause: unknown): string => cause instanceof Error ? cause.message : String(cause)
-
-const systemCode = (cause: unknown): string | undefined =>
-  Predicate.hasProperty(cause, "code") && Predicate.isString(cause.code) ? cause.code : undefined
-
 const spawnError = (command: Command, cause: unknown) =>
-  new SpawnError({ program: command[0], reason: systemText(cause), code: systemCode(cause), cause })
+  new SpawnError({ program: command[0], reason: sentenceOf(cause), code: systemCode(cause), cause })
 
 const redirectError = (file: string, cause: unknown) =>
-  new RedirectError({ file, reason: systemText(cause), code: systemCode(cause), cause })
+  new RedirectError({ file, reason: sentenceOf(cause), code: systemCode(cause), cause })
 
 const ending = (code: number | null, signal: NodeJS.Signals | null | undefined): Effect.Effect<Ending> => {
   if (code !== null) return Effect.succeed({ _tag: "Exited", code })
@@ -174,7 +170,7 @@ const collect = ({ readable, chunks, program, leadRuns }: Pipe): Stream.Stream<U
     Queue.endUnsafe(chunks)
   })
   readable.once("error", (cause) => {
-    Queue.failCauseUnsafe(chunks, Cause.fail(new PipeError({ program, reason: systemText(cause), cause })))
+    Queue.failCauseUnsafe(chunks, Cause.fail(new PipeError({ program, reason: sentenceOf(cause), cause })))
   })
   return Stream.fromQueue(chunks).pipe(
     Stream.tap(() =>
@@ -403,7 +399,7 @@ const fill = Effect.fn("Subprocess.fill")(function*({ running, cutoff, file, lim
         writeWhole(chunk)
         return { _tag: "Writing", written }
       },
-      catch: (cause) => new WriteError({ file, reason: systemText(cause), cause })
+      catch: (cause) => new WriteError({ file, reason: sentenceOf(cause), cause })
     }).pipe(
       Effect.catch((error) =>
         Effect.sync(() => {

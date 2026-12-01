@@ -4,6 +4,7 @@ import { parse } from "smol-toml"
 import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
 import { catalogOfWorkspace, isToolLitter } from "./profiles"
+import { sentenceOf } from "./thrown"
 import { EXECUTORS, type ExecutorName, HARNESSES, VERSION } from "./types"
 
 export class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", { message: Schema.String }) {}
@@ -171,7 +172,7 @@ interface SchemaFault {
   readonly message: string
 }
 
-const sentenceOf = (fault: SchemaFault, all: ReadonlyArray<SchemaFault>): string => {
+const sentenceOfFault = (fault: SchemaFault, all: ReadonlyArray<SchemaFault>): string => {
   if (fault.message !== UNEXPECTED_KEY) return `Config ${fault.path.join(".") || "root"} ${fault.message}`
   const parent = fault.path.slice(0, -1).join(".")
   if (parent === "repositories") return `Invalid repository alias: ${fault.path.at(-1)}`
@@ -259,7 +260,7 @@ const faultsOfSchema = (issue: SchemaIssue.Issue, document: unknown): ReadonlyAr
   const faults = flattened(issue).issues.map((fault) => ({ message: fault.message, path: (fault.path ?? []).map(String) }))
   return faults.map((fault, emitted) => ({
     checked: positionOf(placeOf(fault), { repository: aliases.indexOf(fault.path[1] ?? ""), emitted }),
-    sentence: sentenceOf(fault, faults)
+    sentence: sentenceOfFault(fault, faults)
   }))
 }
 
@@ -300,7 +301,7 @@ const withSelectedExecutor = (file: ConfigFile): Config => ({
   repositories: withoutInheritedKeys(file.repositories)
 })
 
-const inWordsOfParser = (cause: unknown): ConfigError => new ConfigError({ message: cause instanceof Error ? cause.message : String(cause) })
+const inWordsOfParser = (cause: unknown): ConfigError => new ConfigError({ message: sentenceOf(cause) })
 
 const checkedBeforeProfileCatalog = Effect.fn("Workspace.checkedBeforeProfileCatalog")(function*(toml: string) {
   const document = yield* Effect.try({ try: (): unknown => parse(toml), catch: inWordsOfParser })
