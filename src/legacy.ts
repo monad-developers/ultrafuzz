@@ -20,10 +20,11 @@ import {
 } from "./executor"
 import { FileSystemFailure } from "./files"
 import { Git } from "./git"
+import { GitHubCli } from "./github"
 import { WorkspaceHome } from "./home"
 import { LockFailed } from "./lock"
 import { type Profile, ProfileCatalog } from "./profiles"
-import { publishRun, ResultsMerged as ResultsMergedOfPublish } from "./publish"
+import { publisherLayer } from "./publish"
 import { OutputPackage, PackagingFailed, PublicationFailed, Publisher as PublisherService, redactedSentence, ResultsMerged } from "./reconciler"
 import type { StopSignal } from "./runtime"
 import { sourceStagingLayer } from "./source"
@@ -169,19 +170,21 @@ const gitOnHost = Layer.provide(Git.layer, Subprocess.layer)
 
 const sourceStaging: Layer.Layer<SourceStaging> = Layer.provide(sourceStagingLayer, Layer.mergeAll(gitOnHost, BunFileSystem.layer))
 
-export type Publisher = typeof publishRun
+export type Publisher = (record: RunRecord, packageDirectory: string) => Promise<{ pr_url: string }>
 
-export const publisherOf = (publish: Publisher = publishRun): Layer.Layer<PublisherService> =>
-  Layer.succeed(
+const publisherOnHost: Layer.Layer<PublisherService> = Layer.provide(
+  publisherLayer,
+  Layer.mergeAll(gitOnHost, Layer.provide(GitHubCli.layer, Subprocess.layer), BunFileSystem.layer)
+)
+
+export const publisherOf = (publish?: Publisher): Layer.Layer<PublisherService> =>
+  publish === undefined ? publisherOnHost : Layer.succeed(
     PublisherService,
     PublisherService.of({
       publish: ({ record, packageDirectory }) =>
         Effect.tryPromise({
           try: () => publish(record, packageDirectory),
-          catch: (cause) =>
-            cause instanceof ResultsMergedOfPublish
-              ? new ResultsMerged({ message: cause.message, pr_url: cause.pr_url })
-              : new PublicationFailed({ cause })
+          catch: (cause) => cause instanceof ResultsMerged ? cause : new PublicationFailed({ cause })
         })
     })
   )
@@ -310,7 +313,7 @@ export const promiseEngine = (engine: Engine["Service"], run: Run) => ({
 
 export const collaboratorsOfPromiseCode = Layer.mergeAll(outputPackageOfPromiseCode, sourceStaging)
 
-export async function createEngine(home: string, executors: ExecutorSource = loadExecutor, publisher: Publisher = publishRun) {
+export async function createEngine(home: string, executors: ExecutorSource = loadExecutor, publisher?: Publisher) {
   const collaborators = Layer.mergeAll(
     RunRegistry.layer,
     Workspace.layer,

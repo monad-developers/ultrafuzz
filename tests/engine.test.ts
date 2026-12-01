@@ -8,7 +8,7 @@ import { WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW as WATCH_ATTEMPTS } from "../src/eng
 import { LaunchNotStarted, type CancelAnswer, type Observation, type Submission } from "../src/executor";
 import type { WatchOptions } from "../src/legacy";
 import { dockerInstructions } from "../src/modal";
-import { ResultsMerged } from "../src/publish";
+import { mergedResultsDiffer } from "../src/publish";
 import { LOST_AFTER_UNKNOWN_MS as LOST_AFTER, settled } from "../src/reconciler";
 import { RunBusy } from "../src/store";
 import { createEngine, type FakeExecutor } from "./support/engine";
@@ -1313,7 +1313,7 @@ test("a late completion record does not open the publication of a run whose pull
   expect(settled(first)).toBe(true);
   expect(attempts()).toBe(1);
   // The pull request is merged. Then the record and the report show, so the new package differs from the merged files.
-  const merged = new ResultsMerged(first.id);
+  const merged = mergedResultsDiffer({ id: first.id });
   publicationFailure(merged);
   cloud.finish(first.id, "# Report\nWritten before the stop.");
   let found!: RunRecord;
@@ -1340,11 +1340,11 @@ test("a late completion record does not open the publication of a run whose pull
   publicationFailure(true);
   cloud.finish(other.id, "# Report");
   await stderrLines(async () => { expect((await engine.status(other.id)).publication).toMatchObject({ state: "failed", error: "Simulated publication failure", pr_url: `https://github.com/owner/private-results/pull/${other.id}` }); });
-  publicationFailure(new ResultsMerged(other.id));
+  publicationFailure(mergedResultsDiffer({ id: other.id }));
   await stderrLines(async () => { expect(settled(await engine.status(other.id))).toBe(true); });
 
   // A run that has no pull request yet was never published: the same answer is a failed publication.
-  publicationFailure(new ResultsMerged("never"));
+  publicationFailure(mergedResultsDiffer({ id: "never" }));
   const never = await engine.launch({ repository: "example", label: "never", publish: true });
   cloud.finish(never.id, "# Report");
   expect(await stderrLines(async () => { expect((await engine.status(never.id)).publication).toMatchObject({ state: "failed", pr_url: null }); })).toEqual([]);
@@ -1353,13 +1353,13 @@ test("a late completion record does not open the publication of a run whose pull
   // publication that failed after the request was made. The publisher names the request, and the run settles with it.
   const recovered = await engine.launch({ repository: "example", label: "recovered", publish: true });
   const request = "https://github.com/owner/private-results/pull/41";
-  publicationFailure(new ResultsMerged(recovered.id, request));
+  publicationFailure(mergedResultsDiffer({ id: recovered.id, pr_url: request }));
   cloud.finish(recovered.id, "# Report");
   let closed!: RunRecord;
   expect(await stderrLines(async () => { closed = await engine.status(recovered.id); })).toEqual([
     `Run ${recovered.id}: the pull request of this run was merged (${request}), and the new package differs from the merged files. The merged files stay as they are. The new package is on this machine only: ${join(home, "runs", recovered.id, "artifacts")}\n`,
   ]);
-  expect(closed.publication).toMatchObject({ state: "published", pr_url: request, error: new ResultsMerged(recovered.id).message });
+  expect(closed.publication).toMatchObject({ state: "published", pr_url: request, error: mergedResultsDiffer({ id: recovered.id }).message });
   expect(settled(closed)).toBe(true);
 });
 

@@ -7,7 +7,7 @@ const roots: string[] = [];
 const id = "20261103-120000-aabbccdd";
 const branch = `ultrafuzz/${id}`;
 const runPath = `attempts/baseline/runs/${id}`;
-const publisher = new URL("../src/publish.ts", import.meta.url).pathname;
+const publisher = new URL("./fixtures/publish/publish.ts", import.meta.url).pathname;
 const gitBinary = Bun.which("git")!;
 async function git(args: string[], cwd: string): Promise<string> {
   const child = Bun.spawn([gitBinary, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
@@ -34,7 +34,6 @@ async function fixture() {
   await writeFile(state, "[]");
   const record = { id, label: "baseline", publication: { repository: "example/results", branch, path: runPath } };
   await writeFile(join(root, "record.json"), JSON.stringify(record));
-  await writeFile(join(root, "publish.ts"), `import { publishRun } from ${JSON.stringify(publisher)};\ntry { console.log(JSON.stringify(await publishRun(await Bun.file(process.argv[2]).json(), process.argv[3]))); } catch (error) { console.error(error.name + ": " + error.message + (error.pr_url ? "\\npr_url: " + error.pr_url : "")); process.exit(1); }\n`);
   await writeFile(join(bin, "gh"), `#!${process.execPath}
 import { readFile, writeFile } from "node:fs/promises";
 const args = process.argv.slice(2), state = process.env.TEST_PR_STATE;
@@ -54,7 +53,7 @@ else if (args[0] === "pr" && args[1] === "create") {
   await chmod(join(bin, "gh"), 0o755);
   const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_REMOTE: remote, TEST_PR_STATE: state, TEST_GIT: gitBinary, TEST_GH_LOG: join(root, "gh.log") };
   const publish = async (extra: Record<string, string> = {}) => {
-    const child = Bun.spawn([process.execPath, join(root, "publish.ts"), join(root, "record.json"), artifacts], { cwd: root, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe" });
+    const child = Bun.spawn([process.execPath, publisher, join(root, "record.json"), artifacts], { cwd: root, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe" });
     const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
     return { code, stdout, stderr };
   };
