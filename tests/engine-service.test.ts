@@ -1,6 +1,6 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, setSystemTime, test } from "bun:test"
-import { mkdir, writeFile } from "node:fs/promises"
+import { chmod, mkdir, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
 import { afterFailedPoll, afterStatus, Engine, HostEnvironment, LaunchFailed, LaunchRefused, RecoveryRefused, statusFailureSentence, WaitGaveUp, type WatchEvent } from "../src/engine"
@@ -12,6 +12,7 @@ import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import * as it from "./support/effect"
 import { engineWith, executorOf, type FakeExecutor, registryOf } from "./support/engine"
+import { withEnvironment } from "./support/host-tools"
 import { temporaryDirectory, workspaceAt } from "./support/workspace"
 
 const KEY = "ULTRAFUZZ_ENGINE_SERVICE_TEST_KEY"
@@ -46,10 +47,10 @@ const DOCKER = "[docker]\ncpu=1\nmemory_mib=1024\ntimeout_seconds=3600\n"
 
 const MODAL = "[modal]\napp=\"ultrafuzz-test\"\ncpu=2\nmemory_mib=2048\ntimeout_seconds=7200\n"
 
-const workspace = Effect.gen(function*() {
+const workspaceNamed = Effect.fn("workspaceNamed")(function*(nameOfHome: string) {
   const fs = yield* FileSystem.FileSystem
   const root = yield* temporaryDirectory
-  const home = join(root, "home")
+  const home = join(root, nameOfHome)
   const source = join(root, "source")
   yield* fs.makeDirectory(source)
   yield* git(source, "init", "-q")
@@ -60,8 +61,10 @@ const workspace = Effect.gen(function*() {
   yield* git(source, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture")
   yield* (yield* workspaceAt(home)).init
   yield* fs.writeFileString(join(home, "ultrafuzz.toml"), config(source, DOCKER))
-  return { home, source }
+  return { root, home, source }
 })
+
+const workspace = workspaceNamed("home")
 
 const outputsOfAWorker = async (destination: string): Promise<Array<{ path: string; reason: string }>> => {
   await mkdir(join(destination, "raw"), { recursive: true })
@@ -741,6 +744,155 @@ live("an executor that throws when it is asked again does not fail the status of
     expect(value.ended).toMatchObject({ state: "finished", end: "error", exit_code: 1, unrecorded: true, collection: { state: "collected" } })
     expect(value.askedAgain).toEqual(value.ended)
     expect(err).toBe(`Run ${value.run.id}: the docker executor could not be asked again for the completion record (the adapter has a bug). The run stays as it is.\n`)
+  }))
+
+const NAME_OF_A_HOST_CREDENTIAL = "ULTRAFUZZ_ENGINE_SERVICE_TEST_HOST_TOKEN"
+
+const HOST_SECRET = "host-secret-of-the-redaction-test"
+
+const NAME_THAT_NO_RULE_TAKES_FOR_A_CREDENTIAL = "ULTRAFUZZ_ENGINE_SERVICE_TEST_MODEL_ACCESS"
+
+const MODEL_SECRET = "model-secret-of-the-redaction-test"
+
+const hostSecretInTheEnvironment = withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+
+live("the error of a failed launch is stored and reported without a secret of the host and without the API key, also when the name of its variable does not show a credential", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, source } = yield* workspace
+    yield* hostSecretInTheEnvironment
+    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), config(source, DOCKER).replace(KEY, NAME_THAT_NO_RULE_TAKES_FOR_A_CREDENTIAL))
+    const executor = fake({
+      launch: async () => {
+        throw new Error(`refused with ${HOST_SECRET} and ${MODEL_SECRET}`)
+      }
+    })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const failed = yield* Effect.flip(engine.launch({ repository: "example", label: "refused" }))
+      expect(failed).toBeInstanceOf(LaunchFailed)
+      const [stored] = yield* engine.list
+      expect(failed.message).toBe(`Run ${stored?.id}: refused with [REDACTED] and [REDACTED] Use status to reconcile a possibly accepted launch.`)
+      expect(stored?.error).toBe("refused with [REDACTED] and [REDACTED]")
+    }).pipe(
+      Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })),
+      Effect.provideService(HostEnvironment, { [NAME_THAT_NO_RULE_TAKES_FOR_A_CREDENTIAL]: MODEL_SECRET })
+    )
+  }))
+
+live("a secret of the host is redacted in the sentence of a failed status check, in a stored collection error, in a stored publication error and in the line of an executor that could not be asked again", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, source } = yield* workspace
+    yield* hostSecretInTheEnvironment
+    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), `${config(source, DOCKER)}results_repository="owner/private-results"\n`)
+    const platform: { answers: boolean; packs: boolean } = { answers: false, packs: false }
+    const executor = fake({
+      launch: async () => "runtime-1",
+      observe: async (): Promise<Observation> => {
+        if (!platform.answers) throw new Error(`the platform refused ${HOST_SECRET}`)
+        return { _tag: "Exited", code: 0 }
+      },
+      downloadOutputs: async ({ destination }) => {
+        if (!platform.packs) throw new Error(`the download was refused for ${HOST_SECRET}`)
+        return outputsOfAWorker(destination)
+      }
+    })
+    const publisher = Layer.succeed(Publisher, Publisher.of({ publish: () => Effect.fail(new PublicationFailed({ cause: new Error(`the push was refused for ${HOST_SECRET}`) })) }))
+    const worked = Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "redacted", publish: true })
+      const gaveUp = yield* Effect.flip(engine.wait(run.id, { pollIntervalMs: 1, failurePatienceMs: 0 }))
+      platform.answers = true
+      const uncollected = yield* engine.status(run.id)
+      platform.packs = true
+      const unpublished = yield* engine.status(run.id)
+      platform.answers = false
+      yield* engine.status(run.id)
+      return { run, gaveUp, uncollected, unpublished, stored: yield* registry.read(run.id), file: yield* fs.readFileString(join(home, "runs", run.id, "run.json")) }
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor), publisher })), Effect.provideService(HostEnvironment, environment))
+    const { value, err } = yield* processOutput(worked)
+    expect(value.gaveUp).toBeInstanceOf(WaitGaveUp)
+    expect(value.gaveUp.message).toBe(`Run ${value.run.id}: the status check failed (the platform refused [REDACTED]).`)
+    expect(value.uncollected.collection).toEqual({ state: "failed", path: null, report: null, error: "the download was refused for [REDACTED]" })
+    expect(value.unpublished).toMatchObject({ collection: { state: "collected" }, publication: { state: "failed", error: "the push was refused for [REDACTED]" } })
+    expect(value.stored.publication.error).toBe("the push was refused for [REDACTED]")
+    expect(value.file.includes(HOST_SECRET)).toBe(false)
+    expect(err).toBe(
+      `Run ${value.run.id}: the docker executor could not be asked again for the completion record (the platform refused [REDACTED]). The run stays as it is.\n`
+    )
+  }))
+
+live("a watch redacts a secret of the host in the line of a record that cannot be read, in the line of a failed status check and in the error of the run that it gives up", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    yield* hostSecretInTheEnvironment
+    const { root, home } = yield* workspaceNamed(HOST_SECRET)
+    const noDirectory = "20200101-000000-0badbad0"
+    const executor = fake({
+      launch: async () => "runtime-1",
+      observe: async () => {
+        throw new Error(`the platform refused ${HOST_SECRET}`)
+      }
+    })
+    const errors: Array<string> = []
+    const worked = Effect.gen(function*() {
+      const engine = yield* Engine
+      const run = yield* engine.launch({ repository: "example", label: "given-up" })
+      yield* fs.writeFileString(join(home, "runs", noDirectory), "")
+      const rows = yield* engine.watch({
+        intervalMs: 1,
+        statusFailurePatienceMs: 0,
+        onEvent: (event) =>
+          Effect.sync(() => {
+            if (event._tag === "GaveUpAfterFailedStatusChecks") errors.push(event.error)
+          })
+      })
+      return { run, rows }
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+    const { value, err } = yield* processOutput(worked)
+    expect(value.rows).toMatchObject([{ _tag: "Watched", id: value.run.id, gaveUp: true }])
+    expect(errors).toEqual(["the platform refused [REDACTED]"])
+    expect(err.split("\n")).toEqual([
+      `Run ${noDirectory}: the record cannot be read (Run registry path must be a directory, not a symlink: ${root}/[REDACTED]/runs/${noDirectory}). The watch does not work on this run.`,
+      `Run ${value.run.id}: the status check failed (the platform refused [REDACTED]). The watch tries again at each cycle.`,
+      "Runs watched: 1. Not settled: 1. Failing status checks: 1. A cycle starts every 0 seconds.",
+      ""
+    ])
+  }))
+
+const unlessRoot = process.getuid?.() === 0 ? live.skip : live
+
+unlessRoot("a watch redacts a secret of the host in the line of a run list that could not be read", () =>
+  Effect.gen(function*() {
+    yield* hostSecretInTheEnvironment
+    const { root, home } = yield* workspaceNamed(HOST_SECRET)
+    const closed = join(home, "runs", "20200101-000000-0badbad1")
+    yield* Effect.addFinalizer(() => Effect.promise(() => chmod(closed, 0o700).catch(() => {})))
+    const observed = { times: 0 }
+    const executor = fake({
+      launch: async () => "runtime-1",
+      observe: async (): Promise<Observation> => {
+        observed.times++
+        if (observed.times > 1) return { _tag: "Exited", code: 0 }
+        await mkdir(closed, { mode: 0o000 })
+        return { _tag: "Alive", runtimeId: "runtime-1" }
+      },
+      downloadOutputs: async ({ destination }) => outputsOfAWorker(destination)
+    })
+    const worked = Effect.gen(function*() {
+      const engine = yield* Engine
+      yield* engine.launch({ repository: "example", label: "listed" })
+      return yield* engine.watch({ intervalMs: 1 })
+    }).pipe(Effect.provide(engineWith({ home, executors: registryOf(async () => executor) })), Effect.provideService(HostEnvironment, environment))
+    const { value, err } = yield* processOutput(worked)
+    expect(value).toMatchObject([{ _tag: "Watched", gaveUp: false, run: { state: "finished", collection: { state: "collected" } } }])
+    expect(err.split("\n")).toEqual([
+      "Runs watched: 1. Not settled: 1. A cycle starts every 0 seconds.",
+      `The run list could not be read (EACCES: permission denied, lstat '${root}/[REDACTED]/runs/20200101-000000-0badbad1/run.json'). The watch continues with the runs that it has.`,
+      ""
+    ])
   }))
 
 test("the sentence of a failed status check tells a busy lock by its tag, and gives every other failure in its own words", () => {
