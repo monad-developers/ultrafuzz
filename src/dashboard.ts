@@ -9,13 +9,13 @@ import { invalidRunId } from "./store"
 import { defectAsFailure, sentenceOf } from "./thrown"
 import { isRunId, type RunRecord } from "./types"
 
-export const ListPatienceMs = Context.Reference<number>("ultrafuzz/DashboardListPatienceMs", { defaultValue: () => 2000 })
-
-export const StaticRequestIdleTimeoutSeconds = Context.Reference<number>("ultrafuzz/DashboardStaticRequestIdleTimeoutSeconds", {
-  defaultValue: () => 120
+export const DashboardLimits = Context.Reference<{
+  readonly listPatienceMs: number
+  readonly refreshPeriodMs: number
+  readonly staticRequestIdleSeconds: number
+}>("ultrafuzz/DashboardLimits", {
+  defaultValue: () => ({ listPatienceMs: 2000, refreshPeriodMs: 5000, staticRequestIdleSeconds: 120 })
 })
-
-export const RefreshPeriodMs = Context.Reference<number>("ultrafuzz/DashboardRefreshPeriodMs", { defaultValue: () => 5000 })
 
 const RUNS_REFRESHED_AT_ONCE = 4
 const NO_IDLE_TIME_LIMIT = 0
@@ -110,10 +110,8 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
   const engine = yield* Engine
   const workspace = yield* Workspace
   const catalog = yield* ProfileCatalog
-  const listPatienceMs = yield* ListPatienceMs
+  const { listPatienceMs, refreshPeriodMs, staticRequestIdleSeconds } = yield* DashboardLimits
   const firstRetryDelayMs = yield* FirstRetryDelayMs
-  const idleTimeout = yield* StaticRequestIdleTimeoutSeconds
-  const refreshPeriodMs = yield* RefreshPeriodMs
   const workInProgress = yield* FiberSet.make()
   yield* Effect.addFinalizer(() => FiberSet.awaitEmpty(workInProgress))
   const statusCheckFailureByRun = new Map<string, string>()
@@ -230,7 +228,7 @@ export const serve = Effect.fn("Dashboard.serve")(function*(port: number) {
         Bun.serve({
           hostname: LOOPBACK_ADDRESS,
           port,
-          idleTimeout,
+          idleTimeout: staticRequestIdleSeconds,
           fetch: (request, listener) => {
             if (new URL(request.url).pathname.startsWith("/api/")) listener.timeout(request, NO_IDLE_TIME_LIMIT)
             return answer(respond(request))

@@ -30,7 +30,7 @@ export const settled = (record: RunRecord): boolean =>
 export const redactedSentence = (failure: unknown): string =>
   redactText(sentenceOf(failure), environmentSecrets()).text
 
-const endHereWhenAnInterruptionWasRequested = Effect.interruptible(Effect.void)
+const interruptionPoint = Effect.interruptible(Effect.void)
 
 export class ReconcilerFailure extends Schema.TaggedError<ReconcilerFailure>()("ReconcilerFailure", { message: Schema.String }) {}
 
@@ -252,7 +252,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
           draft.publication = { ...publication, state: "published", pr_url: attempt.success.pr_url }
           return
         }
-        yield* endHereWhenAnInterruptionWasRequested
+        yield* interruptionPoint
         const url = mergedPullRequestUrl(draft, attempt.failure)
         const reason = redactedSentence(attempt.failure)
         if (attempt.failure._tag === "ResultsMerged" && url) return yield* closePublicationAsMerged(draft, { url, reason, artifacts })
@@ -279,7 +279,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
             ? yield* Effect.result(defectAsFailure(downloadAndPackage(draft, place)))
             : Result.succeed(undefined)
           if (Result.isFailure(packaged)) {
-            yield* endHereWhenAnInterruptionWasRequested
+            yield* interruptionPoint
             const detail = redactedSentence(packaged.failure)
             if (downloadAgain && intactEarlierPackage) {
               return yield* new ReconcilerFailure({

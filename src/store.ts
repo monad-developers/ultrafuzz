@@ -12,7 +12,7 @@ import {
   textWithByteOrderMarkKept
 } from "./files"
 import { WorkspaceHome } from "./home"
-import { lock, type LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "./lock"
+import { lock, LOCK_HELD, type LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "./lock"
 import { parsedJson } from "./thrown"
 import { checked, Collection, ExecutorName, isRunId, RunId, RunRecord } from "./types"
 
@@ -31,7 +31,7 @@ export class RunBusy extends Schema.TaggedError<RunBusy>()("RunBusy", {
   lock: Schema.Literals(["registry", "operation"])
 }) {
   override get message() {
-    return "Lock file is already being held"
+    return LOCK_HELD
   }
 }
 

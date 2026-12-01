@@ -43,7 +43,7 @@ const PROGRESS_LINE_EVERY_MS = 10 * MILLIS_PER_MINUTE
 const LONG_STATUS_CALL_NOTICE_EVERY_MS = 10 * MILLIS_PER_MINUTE
 const LISTED_EXCLUDED_PATHS = 50
 const NAMED_EXCLUDED_PATHS = 5
-const SECONDS_KEPT_FOR_CONTINUATION_AND_EXPORT = 1800
+const PROMPT_MARGIN_SECONDS = 1800
 
 export const HostEnvironment = Context.Reference<Readonly<Record<string, string | undefined>>>("ultrafuzz/HostEnvironment", {
   defaultValue: () => process.env
@@ -411,7 +411,7 @@ export class Engine extends Context.Service<Engine, {
             output_dir: `${job.output_dir}/raw`,
             reference_dir: job.reference_dir,
             skill_dir: `${job.profile_dir}/skills`,
-            timeout_seconds: grantedTimeoutSeconds - SECONDS_KEPT_FOR_CONTINUATION_AND_EXPORT,
+            timeout_seconds: grantedTimeoutSeconds - PROMPT_MARGIN_SECONDS,
             inputs: draft.inputs
           })
           yield* fs.writeFileString(join(stagingDirectory, "prompt.txt"), prompt)

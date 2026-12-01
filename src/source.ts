@@ -210,10 +210,10 @@ export const stagingOperations = Effect.gen(function*() {
     }
   }, failInSystemWords)
 
-  const cloneDefaultBranchWithSubmodules = (clone: { readonly remote: string; readonly checkout: string; readonly cwd: string }) =>
+  const cloneDefaultBranch = (clone: { readonly remote: string; readonly checkout: string; readonly cwd: string }) =>
     gitForSource({ args: ["clone", "--recursive", "--", clone.remote, clone.checkout], cwd: clone.cwd })
 
-  const clonePinnedRevisionWithItsOwnSubmodules = Effect.fn("SourceStaging.clonePinnedRevisionWithItsOwnSubmodules")(function*(clone: {
+  const cloneRevision = Effect.fn("SourceStaging.cloneRevision")(function*(clone: {
     readonly remote: string
     readonly checkout: string
     readonly cwd: string
@@ -246,8 +246,8 @@ export const stagingOperations = Effect.gen(function*() {
     const temporary = yield* temporaryDirectoryIn(destination, ".ultrafuzz-source-")
     const checkout = join(temporary, "checkout")
     const clean = join(temporary, "clean")
-    if (revision) yield* clonePinnedRevisionWithItsOwnSubmodules({ remote, checkout, cwd: destination, revision })
-    else yield* cloneDefaultBranchWithSubmodules({ remote, checkout, cwd: destination })
+    if (revision) yield* cloneRevision({ remote, checkout, cwd: destination, revision })
+    else yield* cloneDefaultBranch({ remote, checkout, cwd: destination })
     const commit = (yield* gitForSource({ args: ["rev-parse", "HEAD"], cwd: checkout })).trim()
     yield* materializeLfsFiles(checkout)
     const leftOutPaths = yield* copyWithoutLeftOutNames({ source: checkout, destination: clean, root: checkout, tree })

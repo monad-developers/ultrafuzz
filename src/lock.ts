@@ -2,9 +2,11 @@ import { Duration, Effect, Exit, Schedule, Schema } from "effect"
 import lockfile from "proper-lockfile"
 import { sentenceOf, systemCode } from "./thrown"
 
+export const LOCK_HELD = "Lock file is already being held"
+
 export class LockBusy extends Schema.TaggedError<LockBusy>()("LockBusy", { file: Schema.String }) {
   override get message() {
-    return "Lock file is already being held"
+    return LOCK_HELD
   }
 }
 

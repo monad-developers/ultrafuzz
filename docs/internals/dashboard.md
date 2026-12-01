@@ -32,7 +32,7 @@ A request for one run (`GET /api/runs/<id>`) calls `status` at once, also while 
 
 ## Limits
 
-The list patience, the refresh period, the first retry delay and the idle time limit of a static request are references with a default, so a test can shorten them.
+The list patience, the refresh period and the idle time limit of a static request are the `DashboardLimits` reference, and the first retry delay is a reference of the engine. Each has a default, so a test can shorten them.
 
 `Bun.serve` closes a connection that is idle for the idle time limit. A request to the API can wait for an image build or a collection, so the limit is switched off for each such request. Bun checks the limit in steps of four seconds: with a limit of one second, a request without an answer was closed after 4.0 seconds (measured with Bun 1.4.4).
 

@@ -26,19 +26,19 @@ const anvilDefaultAccountKeys = new Set([
   "2a871d0798f97d79848a013d4936a73bf4cc922c825d33c1cf7073dff6d409c6"
 ])
 
-const SHORTEST_ENVIRONMENT_VALUE_THAT_IS_A_SECRET = 8
+const MIN_SECRET_LENGTH = 8
 const NAME_OF_A_CREDENTIAL = /TOKEN|KEY|PASSWORD|SECRET/i
 
 export function environmentSecrets(environment: Record<string, string | undefined> = process.env): string[] {
   return Object.entries(environment).flatMap(([name, value]) =>
-    value !== undefined && value.length >= SHORTEST_ENVIRONMENT_VALUE_THAT_IS_A_SECRET && NAME_OF_A_CREDENTIAL.test(name) ? [value] : []
+    value !== undefined && value.length >= MIN_SECRET_LENGTH && NAME_OF_A_CREDENTIAL.test(name) ? [value] : []
   )
 }
 
 const LABELLED_PRIVATE_KEY = /((?:private[_ -]?key|secret[_ -]?key)["']?\s*[:=]\s*["']?)(?:0x)?([a-f0-9]{64})\b/gi
 const OPENROUTER_KEY = /\bsk-or-v1-[A-Za-z0-9_-]{32,}\b/g
 const GOOGLE_API_KEY = /\bAIza[0-9A-Za-z_-]{35}\b/g
-const MODAL_TOKEN_NOT_INSIDE_A_HYPHENATED_WORD = /(?<![A-Za-z0-9_-])(?:ak|as)-[A-Za-z0-9]{20,}(?![A-Za-z0-9_-])/g
+const MODAL_TOKEN = /(?<![A-Za-z0-9_-])(?:ak|as)-[A-Za-z0-9]{20,}(?![A-Za-z0-9_-])/g
 const JWT_SHAPE = /\b(eyJ[A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\b/g
 const WORD = /\b[a-z]+\b/gi
 const ONLY_WHITE_SPACE = /^\s+$/
@@ -82,7 +82,7 @@ const patternsReplaced = (text: string): Redaction => {
     found.count++
     return `${prefix}[REDACTED PRIVATE KEY]`
   })
-  const withoutServiceKeys = [OPENROUTER_KEY, GOOGLE_API_KEY, MODAL_TOKEN_NOT_INSIDE_A_HYPHENATED_WORD].reduce(
+  const withoutServiceKeys = [OPENROUTER_KEY, GOOGLE_API_KEY, MODAL_TOKEN].reduce(
     (kept, pattern) => kept.replace(pattern, marked("[REDACTED]")),
     withoutPrivateKeys
   )

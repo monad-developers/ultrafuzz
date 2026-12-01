@@ -1,6 +1,6 @@
 import { Effect, Exit, Layer, Scope } from "effect"
 import { Workspace } from "../../src/config"
-import { ListPatienceMs, RefreshPeriodMs, serve, StaticRequestIdleTimeoutSeconds } from "../../src/dashboard"
+import { DashboardLimits, serve } from "../../src/dashboard"
 import { Engine } from "../../src/engine"
 import { WorkspaceHome } from "../../src/home"
 import { ProfileCatalog } from "../../src/profiles"
@@ -32,12 +32,13 @@ export interface DashboardOfTest {
 }
 
 const pausesOf = (options: DashboardOfTest) =>
-  Layer.mergeAll(
-    options.listPatienceMs === undefined ? Layer.empty : Layer.succeed(ListPatienceMs, options.listPatienceMs),
-    options.refreshPeriodMs === undefined ? Layer.empty : Layer.succeed(RefreshPeriodMs, options.refreshPeriodMs),
-    options.staticRequestIdleTimeoutSeconds === undefined
-      ? Layer.empty
-      : Layer.succeed(StaticRequestIdleTimeoutSeconds, options.staticRequestIdleTimeoutSeconds)
+  Layer.effect(
+    DashboardLimits,
+    Effect.map(DashboardLimits, (production) => ({
+      listPatienceMs: options.listPatienceMs ?? production.listPatienceMs,
+      refreshPeriodMs: options.refreshPeriodMs ?? production.refreshPeriodMs,
+      staticRequestIdleSeconds: options.staticRequestIdleTimeoutSeconds ?? production.staticRequestIdleSeconds
+    }))
   )
 
 export const dashboardServing = Effect.fn("dashboardServing")(function*(options: DashboardOfTest) {
