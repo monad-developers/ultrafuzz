@@ -88,7 +88,7 @@ The walk knows whether it copies a fresh clone or a directory of the host.
 
 The record must name a results repository in the form `owner/name`, and its branch and directory must be `ultrafuzz/<run-id>` and `attempts/<label>/runs/<run-id>`. The repository must be private and must have a default branch. The package directory must not be a link. A failure of these checks is given whole.
 
-From the clone on, a failure keeps the last 3000 characters of its sentence, with secrets of the environment replaced. `ResultsMerged` is the exception: it is passed on as it is.
+From the clone on, a failure keeps the last 3000 characters of its sentence, with secrets of the environment replaced. `ResultsMerged` is the exception: it is passed on as it is, because its sentence holds no text of git or gh and names only the run ID.
 
 ### The run directory in the results repository
 

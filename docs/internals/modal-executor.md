@@ -33,7 +33,7 @@ The module holds every time value as a Duration and converts where a foreign int
 
 ## Failures
 
-- A failure of the module is a tagged error with the sentence of the earlier release. At the contract each one becomes the cause of an `ExecutorFailure`, a `LaunchNotStarted` or a `LaunchUnconfirmed`.
+- A failure of the module is a tagged error whose message is the sentence that the user reads. At the contract each one becomes the cause of an `ExecutorFailure`, a `LaunchNotStarted` or a `LaunchUnconfirmed`.
 - What the SDK or the tar library threw is classified once, where it enters. `NotFoundError`, `SandboxFilesystemNotFoundError` and `SandboxFilesystemFileTooLargeError` are told by class. An error of the gRPC library is told by its name `ClientError` and its numeric code, because the class belongs to a package that is not a dependency of this one. Everything else is a plain request failure. The caller gets the thrown value itself as the cause, so its sentence and its identity are kept.
 - "Modal does not know it" is a `NotFoundError` or a gRPC error with code 5. Both forms occur: `volumes.fromName` translates the code (lines 76037 to 76040), `Sandbox.poll` does not (lines 78560 to 78564).
 - "The request can have reached Modal" is a gRPC error with code 1, 2, 4, 13 or 14 (cancelled, unknown, deadline exceeded, internal, unavailable).
@@ -105,11 +105,11 @@ The order is: client and credentials, app, image, staged runtime, check of the s
 
 ## Facts about Modal's servers
 
-The code depends on these facts about the Modal service. The source of the SDK cannot show them, and no test of this repository can. Each one is stated as it was observed.
+The code depends on these facts about the Modal service. The source of the SDK cannot show them, and no test of this repository can. Each one says how it is known.
 
 - `sync` on the mount point of a version 2 Volume commits it, and a sandbox that mounts the Volume later sees the files. Observed in the six runs of 2026-11-26 and 2026-11-27 under `runs/` of the live workspace, each of which started a worker from a store that a helper had filled; not re-verified.
-- Modal commits a Volume again when a sandbox with a writable mount ends, and another mount does not always show that commit at once. Stated by the code before the move to Effect, without a date; not re-verified.
-- A new call to build an image with the same definition joins the build that already runs. Stated by the code before the move to Effect, without a date; not re-verified.
-- A page of `volumeList` holds at most 100 Volumes, newest first. Stated by the code before the move to Effect, without a date; not re-verified.
+- Modal commits a Volume again when a sandbox with a writable mount ends, and another mount does not always show that commit at once. The code assumes it. No observation with a date is on record; not re-verified.
+- A new call to build an image with the same definition joins the build that already runs. The code assumes it. No observation with a date is on record; not re-verified.
+- A page of `volumeList` holds at most 100 Volumes, newest first. The code assumes it. No observation with a date is on record; not re-verified.
 - Modal copies one file of at most 5 GiB out of a sandbox. [Results](../results.md) calls this measured, without a date; not re-verified.
 - Modal ends every sandbox after 24 hours at most. Stated by [Executors](../executors.md), without a date; not re-verified.
