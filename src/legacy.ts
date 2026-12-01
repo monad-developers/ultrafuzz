@@ -3,6 +3,7 @@ import { Clock, Deferred, Duration, Effect, Layer, Logger, ManagedRuntime, Predi
 import { ArtifactPackager } from "./artifacts"
 import { type Config, Workspace } from "./config"
 import { ProcessConsole } from "./console"
+import { DockerCli } from "./docker-cli"
 import { Engine, type SourceStaging, SourceStagingFailed, type WatchEvent as WatchEventCase, type WatchRow as WatchRowCase, type WatchSelection } from "./engine"
 import {
   type Executor as EffectExecutor,
@@ -101,8 +102,34 @@ export interface Executor {
 
 export type ExecutorSource = (name: ExecutorName) => Promise<Executor>
 
+const observationAsBefore = (seen: ObservationCase): Observation => {
+  switch (seen._tag) {
+    case "Completed":
+      return { code: undefined, runtime_id: seen.runtimeId, complete: seen.record }
+    case "Alive":
+      return { code: null, runtime_id: seen.runtimeId, complete: null }
+    case "Exited":
+      return { code: seen.code, runtime_id: seen.runtimeId, complete: null }
+    case "Unknown":
+      return { code: undefined, runtime_id: undefined, complete: null }
+    default:
+      return seen satisfies never
+  }
+}
+
+export const promiseExecutor = (executor: EffectExecutor, run: <A, E>(effect: Effect.Effect<A, E>) => Promise<A> = toPromise): Required<Executor> => ({
+  prepare: (record) => rejectAsBefore(run(executor.prepare(record))),
+  launch: (record, staging, key) => rejectAsBefore(run(executor.launch({ record, stagingDirectory: staging, apiKey: key }))),
+  observe: (record) => rejectAsBefore(run(Effect.map(executor.observe(record), observationAsBefore))),
+  download: (record, destination) => rejectAsBefore(run(executor.downloadOutputs({ record, destination }))),
+  cancel: (record) => rejectAsBefore(run(Effect.map(executor.cancel(record), (answer) => answer === "stop-requested"))),
+  recover: (config, id) => rejectAsBefore(run(executor.recoverRecords({ config, id })))
+})
+
+const dockerOfThisHost = Layer.mergeAll(Layer.provide(DockerCli.layer, Subprocess.layer), BunFileSystem.layer)
+
 export async function loadExecutor(name: ExecutorName): Promise<Executor> {
-  if (name === "docker") return new (await import("./docker")).DockerExecutor()
+  if (name === "docker") return promiseExecutor(await toPromise(Effect.provide((await import("./docker")).dockerExecutor, dockerOfThisHost)))
   if (name === "modal") return new (await import("./modal")).ModalExecutor()
   throw new UnknownExecutor({ name: String(name) })
 }
