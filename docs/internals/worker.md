@@ -31,7 +31,7 @@ The worker is the program that runs inside the sandbox of a run. `scripts/build.
 - Three things set it: the signal SIGTERM or SIGINT, the file `cancelled` in the root when the worker starts, and the same file when the heartbeat or a step of the export looks for it. A host writes the file because a signal can miss a worker that is not process 1.
 - The entry runner of `src/runtime.ts` receives the signals and gives the first one to the worker. A second signal does nothing.
 - A stop request sends SIGTERM to the process group of a harness call that runs. The watch of the call sends SIGTERM once more within 200 milliseconds, so a harness can see the signal two times.
-- The worker ends itself with exit code 1 when the grace period after the first stop request is over. The grace period is five minutes, the same as the time that both executors give. The worker logs that it does so. The limit holds without a client and without a watchdog in the runtime.
+- The worker ends itself with exit code 1 when the grace period after the first stop request is over. The grace period is five minutes, the same as the time that both executors give. The worker logs that it does so. The limit holds without a client and without a watchdog in the runtime, with one exception: the exit follows the log line, so a log line that waits holds the exit too ("The record on disk" says when a log line waits).
 - The run ends as `cancelled` when a stop request arrived at any time before the last writes, also when the harness had already exited with code 0.
 
 ## Time plan
@@ -72,7 +72,8 @@ The worker is the program that runs inside the sandbox of a run. `scripts/build.
 - A sync that fails or reaches its 20 seconds is logged and nothing more. A busy disk must not cost the completion record.
 - The record that `runWorker` returns is the object that `complete.json` was written from.
 - A reader refuses a record above 16 MiB. The worker cuts a long error text to 4000 characters, and then halves the list of omitted paths until the record is below 1 MiB. The last entry counts the paths that are not listed.
-- A log line never stops the worker. `worker.log` is opened for each line, with a link at the path refused, and exists only when something was logged.
+- A log line that fails never stops the worker: a failed open, write or close of `worker.log` is ignored. `worker.log` is opened for each line, with a link at the path refused, and exists only when something was logged.
+- A log line can wait without end. The three logs (`worker.log`, `transcript.jsonl`, `stderr.log`) are opened for appending without `O_NONBLOCK`, and the type of the file is not checked. The harness owns `outputs/raw`, so it can put a named pipe at one of these paths, and the open of a named pipe without a reader does not return. The worker then waits in its next log line, writes no `complete.json`, and does not end itself after the grace period, until the platform ends the sandbox at its time limit. A named pipe at the session database of OpenCode makes the session export wait in the same way. This is a known defect that is kept from the code before the Effect migration.
 
 ## Limits and environment
 
