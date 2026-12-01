@@ -83,7 +83,7 @@ export const Collection = Schema.Struct({
 })
 export type Collection = Types.DeepMutable<typeof Collection.Type>
 
-export const Publication = Schema.Struct({
+const Publication = Schema.Struct({
   state: Schema.Literals(["disabled", "pending", "published", "failed"]),
   repository: Schema.NullOr(Schema.String),
   branch: Schema.String,

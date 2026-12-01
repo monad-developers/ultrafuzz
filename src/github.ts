@@ -3,7 +3,7 @@ import { type CommandFailed, completedOnHost, commandFailed, whatTheCommandSaid 
 import { type Command, Subprocess } from "./subprocess"
 import { parsedJson } from "./thrown"
 
-export class GitHubAnswerUnusable extends Schema.TaggedError<GitHubAnswerUnusable>()("GitHubAnswerUnusable", { message: Schema.String }) {}
+class GitHubAnswerUnusable extends Schema.TaggedError<GitHubAnswerUnusable>()("GitHubAnswerUnusable", { message: Schema.String }) {}
 
 export type GitHubCliFailure = CommandFailed | GitHubAnswerUnusable
 

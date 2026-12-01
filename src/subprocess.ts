@@ -17,7 +17,7 @@ export class SpawnError extends Schema.TaggedError<SpawnError>()("SpawnError", {
   }
 }
 
-export class RedirectError extends Schema.TaggedError<RedirectError>()("RedirectError", {
+class RedirectError extends Schema.TaggedError<RedirectError>()("RedirectError", {
   file: Schema.String,
   reason: Schema.String,
   code: Schema.optional(Schema.String),

@@ -17,7 +17,7 @@ import { Git, type GitCall } from "./git"
 import { sentenceOf } from "./thrown"
 import { GITHUB_OWNER_AND_NAME, type InputRecord, SIMPLE_NAME } from "./types"
 
-export class SourceRefused extends Schema.TaggedError<SourceRefused>()("SourceRefused", { message: Schema.String }) {}
+class SourceRefused extends Schema.TaggedError<SourceRefused>()("SourceRefused", { message: Schema.String }) {}
 
 export interface InputToStage {
   readonly name: string
