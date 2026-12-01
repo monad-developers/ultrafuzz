@@ -57,9 +57,7 @@
     "tests/types.test.ts",
     "tests/workspace.test.ts"
   ],
-  "effectDiagnosticsBaseline": [
-    { "file": "src/publish.ts", "rule": "extendsNativeError" }
-  ],
+  "effectDiagnosticsBaseline": [],
   "dependencies": {
     "@effect/platform-bun": "4.1.7",
     "@scure/bip39": "2.4.0",
