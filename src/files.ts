@@ -1,3 +1,4 @@
+import { cp } from "node:fs/promises"
 import { Effect, FileSystem, PlatformError, Predicate, Schema } from "effect"
 
 export class FileSystemFailure extends Schema.TaggedError<FileSystemFailure>()("FileSystemFailure", {
@@ -37,6 +38,13 @@ function inWordsIfFromSystem(failure: unknown): unknown {
 
 export const failInSystemWords = Effect.fn("Files.failInSystemWords")(<A, E, R>(self: Effect.Effect<A, E, R>) =>
   Effect.mapError(self, (failure) => inWordsIfFromSystem(failure))
+)
+
+export const copyOneFileOrLink = Effect.fn("Files.copyOneFileOrLink")((from: string, to: string) =>
+  Effect.tryPromise({
+    try: () => cp(from, to),
+    catch: (cause) => new FileSystemFailure({ reason: cause instanceof Error ? cause.message : String(cause), code: systemCode(cause), cause })
+  })
 )
 
 export const isFile = Effect.fn("Files.isFile")(function*(path: string) {

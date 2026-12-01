@@ -4,7 +4,7 @@ import { StringDecoder } from "node:string_decoder"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { absurd, Clock, Context, DateTime, Effect, FileSystem, Option, Predicate, Result, Schema, Stream } from "effect"
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
-import { failInSystemWords, FileSystemFailure, textWithByteOrderMarkKept } from "./files"
+import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, textWithByteOrderMarkKept } from "./files"
 import {
   adapterOf,
   codexPricingModelMatches,
@@ -95,11 +95,6 @@ export const readTextAsNodeDoes = Effect.fn("Harnesses.readTextAsNodeDoes")(func
   return textWithByteOrderMarkKept(yield* fs.readFile(path))
 }, failInSystemWords)
 
-export const copyReplacingWhatIsThere = Effect.fn("Harnesses.copyReplacingWhatIsThere")(function*(from: string, to: string) {
-  const fs = yield* FileSystem.FileSystem
-  yield* fs.copy(from, to, { overwrite: true })
-}, failInSystemWords)
-
 export const copyDirectory: (source: string, destination: string) => Effect.Effect<void, FileSystemFailure, FileSystem.FileSystem> = Effect.fn("Harnesses.copyDirectory")(
   function*(source: string, destination: string) {
     const fs = yield* FileSystem.FileSystem
@@ -110,7 +105,7 @@ export const copyDirectory: (source: string, destination: string) => Effect.Effe
       const to = join(destination, name)
       const info = yield* fs.lstat(from)
       if (info.type === "Directory") yield* copyDirectory(from, to)
-      else if (info.type === "File") yield* copyReplacingWhatIsThere(from, to)
+      else if (info.type === "File") yield* copyOneFileOrLink(from, to)
     }
   },
   failInSystemWords

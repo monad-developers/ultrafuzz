@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { Effect, FileSystem } from "effect"
-import { failInSystemWords, FileSystemFailure, isFile, isMissing, isNonemptyFile, textWithByteOrderMarkKept } from "../src/files"
+import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, isFile, isMissing, isNonemptyFile, textWithByteOrderMarkKept } from "../src/files"
 import * as it from "./support/effect"
 import { temporaryDirectory } from "./support/workspace"
 
@@ -48,6 +48,30 @@ live("the text of a file keeps a byte order mark, as a read with the utf8 encodi
     expect(textWithByteOrderMarkKept(yield* fs.readFile(file))).toBe(readFileSync(file, "utf8"))
     expect(yield* fs.readFileString(file)).toBe("{}")
     expect(textWithByteOrderMarkKept(Uint8Array.from([0x61, 0xff, 0x62]))).toBe("a\uFFFDb")
+  }))
+
+live("a copy of one file or link replaces a file that is there, keeps the mode, leaves a link a link, and refuses a directory in the words of the system", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    const place = (name: string): string => join(directory, name)
+    yield* fs.writeFileString(place("script.sh"), "#!/bin/sh\n")
+    yield* fs.chmod(place("script.sh"), 0o755)
+    yield* fs.writeFileString(place("there"), "an older and longer text\n")
+    yield* copyOneFileOrLink(place("script.sh"), place("there"))
+    expect([yield* fs.readFileString(place("there")), ((yield* fs.stat(place("there"))).mode & 0o777).toString(8)]).toEqual(["#!/bin/sh\n", "755"])
+    yield* fs.symlink("script.sh", place("link"))
+    yield* copyOneFileOrLink(place("link"), place("copied-link"))
+    expect((yield* fs.lstat(place("copied-link"))).type).toBe("SymbolicLink")
+    yield* fs.makeDirectory(place("tree/deeper"), { recursive: true })
+    yield* fs.writeFileString(place("tree/deeper/file"), "not copied\n")
+    const refused = yield* Effect.flip(copyOneFileOrLink(place("tree"), place("copied-tree")))
+    expect(refused).toBeInstanceOf(FileSystemFailure)
+    expect([refused.code, refused.message]).toEqual([
+      "ERR_FS_EISDIR",
+      `Path is a directory: cp returned EISDIR (${place("tree")} is a directory (not copied)) ${place("tree")}`
+    ])
+    expect(yield* fs.exists(place("copied-tree"))).toBe(false)
   }))
 
 live("only a regular file is a file, and only one with more than white space is nonempty", () =>

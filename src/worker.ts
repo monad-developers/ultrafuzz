@@ -4,7 +4,7 @@ import { dirname, join, relative, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { Cause, Clock, Console, Context, DateTime, Deferred, Duration, Effect, Exit, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema, type Scope, Semaphore, Stream } from "effect"
 import { stringify as yaml } from "yaml"
-import { failInSystemWords, type FileSystemFailure } from "./files"
+import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure } from "./files"
 import { type HarnessEvent, isAccountingEvent, sessionFromEvent, usageFromEvents } from "./harness-adapters"
 import {
   asThrownByTheSystem,
@@ -15,7 +15,6 @@ import {
   HARNESS_UID,
   pathExists,
   copyDirectory,
-  copyReplacingWhatIsThere,
   exportSessions,
   harnessCommand,
   type HarnessContext,
@@ -526,7 +525,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     }))
     reached.plan = plan
     const beforeFirstCutoff = Effect.map(Clock.currentTimeMillis, (now) => !stopRequested() && now < plan.initial)
-    if (yield* pathExists(job.prompt_path)) yield* copyReplacingWhatIsThere(job.prompt_path, join(job.output_dir, "prompt.txt"))
+    if (yield* pathExists(job.prompt_path)) yield* copyOneFileOrLink(job.prompt_path, join(job.output_dir, "prompt.txt"))
     yield* copyDirectory(job.profile_dir, join(raw, "profile"))
     if (stopRequested()) return yield* new LaunchPrevented({ by: "stop-before-launch" })
     if (!key) return yield* new LaunchPrevented({ by: "missing-key" })
@@ -637,7 +636,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       }
       const destination = join(raw, "workspace", name)
       yield* failInSystemWords(fs.makeDirectory(dirname(destination), { recursive: true }))
-      yield* copyReplacingWhatIsThere(path, destination)
+      yield* copyOneFileOrLink(path, destination)
     })
     const walked = yield* eachWorkspaceFile({
       root: job.workspace,

@@ -46,6 +46,7 @@ The code reads and writes files through the `FileSystem` service of Effect, with
 - A failure of that service is a `PlatformError`. Its message is a sentence of Effect, and the error of the system is its cause.
 - `failInSystemWords` turns a `PlatformError` into a `FileSystemFailure`. Its message is the sentence of the system, for example `EACCES: permission denied, scandir '<path>'`, and its `code` is the code of the system. So a user reads the words of the system, and a caller can read its code.
 - `isMissing` is true for a path that does not exist, and `ifPresent` gives no value for such a path. A module decides with them, before the conversion, what a missing file means for it.
+- `copyOneFileOrLink` is the one file operation that does not go through the service. It calls `cp` of `node:fs/promises` without the recursive option, because the `copy` of the service always copies a whole tree. A file replaces the file at the destination and keeps its mode, and a link stays a link. A directory at the source fails in the words of the system (`Path is a directory: cp returned EISDIR …`), and nothing is copied. The worker copies the prompt and each exported workspace file with it, so a path that turns into a directory after the worker looked at it cannot bring a tree into the outputs.
 
 ## Process output: `src/console.ts`
 
