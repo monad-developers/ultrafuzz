@@ -195,6 +195,24 @@ live("an interruption while the executor is past the point where the platform ha
     )
   }))
 
+live("a launched run starts at the time when the executor accepted it, not at the time when it was handed to the executor", () =>
+  Effect.gen(function*() {
+    const { home } = yield* workspace
+    yield* Effect.acquireRelease(Effect.sync(() => setSystemTime(Date.parse("2026-11-03T12:00:00Z"))), () => Effect.sync(() => setSystemTime()))
+    const executor = executorThatLaunches(() =>
+      Effect.sync(() => {
+        setSystemTime(Date.parse("2026-11-03T12:00:07Z"))
+        return "container-started"
+      }))
+    yield* Effect.gen(function*() {
+      const launched = yield* (yield* Engine).launch({ repository: "example", label: "timed" })
+      expect([launched.created_at, launched.started_at]).toEqual(["2026-11-03T12:00:00.000Z", "2026-11-03T12:00:07.000Z"])
+    }).pipe(
+      Effect.provide(engineWith({ home, executors: ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executor)) })),
+      Effect.provideService(HostEnvironment, environment)
+    )
+  }))
+
 live("an interruption while the executor is in the part that it marks as interruptible ends the launch, and the record stays launching", () =>
   Effect.gen(function*() {
     const { home } = yield* workspace
