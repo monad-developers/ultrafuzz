@@ -99,6 +99,20 @@ live("output that is kept in memory is the end of it: four mebibytes of stdout a
     expect([kept.stderr.length, kept.stderr.slice(-4)]).toEqual([64 * 1024, "eEND"])
   }))
 
+live("the stderr of a client whose stdout goes to a file, with or without a limit, is the last 64 kibibytes of it too", () =>
+  Effect.gen(function*() {
+    const docker = yield* DockerCli
+    const directory = yield* clientFirstOnPath("printf archive; head -c 100000 /dev/zero | tr '\\0' e >&2; printf END >&2")
+    const file = join(directory, "out")
+    const answers = [
+      yield* docker.run({ args: ["cp"], stdout: { _tag: "File", file } }),
+      yield* docker.run({ args: ["cp"], stdout: { _tag: "BoundedFile", file, maxBytes: 1024 } })
+    ]
+    for (const answer of answers) {
+      expect([answer._tag, answer.stderr.length, answer.stderr.slice(-4)]).toEqual(["Exited", 64 * 1024, "eEND"])
+    }
+  }))
+
 live("shown output goes to descriptor 2 of this process, never to descriptor 1", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
