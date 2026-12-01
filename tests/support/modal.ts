@@ -1,6 +1,6 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { onTestFinished } from "bun:test"
-import { Effect, Layer, ManagedRuntime, Result } from "effect"
+import { Effect, FileSystem, Layer, ManagedRuntime, Result } from "effect"
 import type { ModalClient } from "modal"
 import type { Config } from "../../src/config"
 import { ProcessConsole } from "../../src/console"
@@ -8,6 +8,15 @@ import { type Executor, type Observation, PackageRoot } from "../../src/executor
 import { contextFreeDockerInstructions, makeModalExecutor, ModalClientRefused, ModalSdk, ModalSettings } from "../../src/modal"
 import type { RunRecord } from "../../src/types"
 import { asThrownBeforeTheContract } from "./platform-fakes"
+
+export const filesWhoseRemovalNeverEnds = (path: string): Layer.Layer<FileSystem.FileSystem> =>
+  Layer.effect(
+    FileSystem.FileSystem,
+    Effect.map(FileSystem.FileSystem, (fs): FileSystem.FileSystem => ({
+      ...fs,
+      remove: (removed, options) => removed === path ? Effect.never : fs.remove(removed, options)
+    }))
+  ).pipe(Layer.provide(BunFileSystem.layer))
 
 export const dockerInstructions = (text: string) => Result.getOrThrow(contextFreeDockerInstructions(text))
 
@@ -32,6 +41,7 @@ export interface ModalExecutorAsBefore {
 export interface ModalWorld {
   readonly connect: () => ModalClient
   readonly packageRoot: string
+  readonly files?: Layer.Layer<FileSystem.FileSystem> | undefined
   readonly settings?: Partial<ModalSettings> | undefined
   readonly lives?: "until-the-test-ends" | "until-the-process-ends" | undefined
 }
@@ -56,7 +66,7 @@ export const modalExecutorOfTests = (errors: SdkErrorClasses) => (world: ModalWo
     ModalSdk,
     ModalSdk.of({ client: Effect.try({ try: world.connect, catch: (cause) => new ModalClientRefused({ cause }) }), errors })
   )
-  const runtime = ManagedRuntime.make(Layer.mergeAll(BunFileSystem.layer, ProcessConsole, sdk, Layer.succeed(PackageRoot, world.packageRoot)))
+  const runtime = ManagedRuntime.make(Layer.mergeAll(world.files ?? BunFileSystem.layer, ProcessConsole, sdk, Layer.succeed(PackageRoot, world.packageRoot)))
   if (world.lives !== "until-the-process-ends") onTestFinished(() => runtime.dispose())
 
   const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>

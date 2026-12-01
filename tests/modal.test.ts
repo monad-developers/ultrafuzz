@@ -4,7 +4,7 @@ import { chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mk
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { Cause, Duration, Effect, Exit, Fiber, Layer } from "effect";
-import { dockerInstructions, modalExecutorOfTests, type ModalWorld, type ObservationAsBefore } from "./support/modal";
+import { dockerInstructions, filesWhoseRemovalNeverEnds, modalExecutorOfTests, type ModalWorld, type ObservationAsBefore } from "./support/modal";
 import * as TestTime from "./support/time";
 import { ProcessConsole } from "../src/console";
 import { initWorkspace } from "./support/workspace";
@@ -678,6 +678,40 @@ describe("launch", () => {
     failing.modal.buildFailure = undefined;
     await notices(() => failing.executor.prepare(record()));
     expect(failing.modal.builds).toHaveLength(2);
+  });
+
+  test("a helper that wrote the store and whose stop is not answered is given up after 15 minutes, and the launch returns its worker", async () => {
+    const { modal, executor } = world();
+    const create = modal.sandboxes.create;
+    modal.sandboxes.create = async (app, image, params) => {
+      const made = await create(app, image, params);
+      if (!params.name) { const writer = modal.boxes.at(-1)!; writer.terminate = async (options?: { wait?: boolean }) => { writer.terminated.push({ wait: !!options?.wait }); await new Promise<void>(() => {}); return undefined; }; }
+      return made;
+    };
+    const contract = await executor.contract();
+    let sandboxId: unknown;
+    const printed = await notices(async () => {
+      const paced = Effect.flatMap(TestTime.TestTime, time => time.pace(contract.launch({ record: record(), stagingDirectory: staged(), apiKey: key }), 900_000));
+      sandboxId = await Effect.runPromise(Effect.provide(paced, Layer.merge(TestTime.layer, ProcessConsole)));
+    });
+    expect(printed).toBe("Building the worker image on Modal from example/base:1. The first build can take a long time; later runs reuse it.\nCould not stop Modal helper sandbox sb-1; Modal ends it within 30 minutes. The stop request was not answered in 15 minutes.\n");
+    expect(modal.helpers()[0]!.terminated).toEqual([{ wait: true }]);
+    expect(modal.workers()).toHaveLength(1);
+    expect(sandboxId).toBe(modal.workers()[0]!.sandboxId);
+  });
+
+  test("a removal of the local archive that never ends is given up after one minute, and the launch returns its worker", async () => {
+    const modal = new FakeModal(), staging = staged();
+    const executor = modalExecutor({ connect: () => modal.client, packageRoot: packageRoot(), files: filesWhoseRemovalNeverEnds(`${staging}.tar`) });
+    const contract = await executor.contract();
+    let sandboxId: unknown;
+    await notices(async () => {
+      const paced = Effect.flatMap(TestTime.TestTime, time => time.pace(contract.launch({ record: record(), stagingDirectory: staging, apiKey: key }), 60_000));
+      sandboxId = await Effect.runPromise(Effect.provide(paced, Layer.merge(TestTime.layer, ProcessConsole)));
+    });
+    expect(existsSync(`${staging}.tar`)).toBe(true);
+    expect(modal.workers()).toHaveLength(1);
+    expect(sandboxId).toBe(modal.workers()[0]!.sandboxId);
   });
 });
 
@@ -1475,6 +1509,28 @@ describe("interruption", () => {
     expect(modal.workers()).toEqual([]);
     expect(modal.secretEntries).toEqual([]);
     expect(modal.deleted).toEqual([]);
+  });
+
+  test("an interruption during an image build that never ends ends the launch also for a caller that allows no interruption, and no Volume is asked for", async () => {
+    const { modal, executor } = world();
+    const fromRegistry = modal.images.fromRegistry;
+    let started!: () => void;
+    const building = new Promise<void>(done => { started = done; });
+    const held = (image: Record<string, any>): Record<string, unknown> => ({
+      ...image, dockerfileCommands: (more: string[]) => held(image.dockerfileCommands(more)),
+      build: async () => { started(); return new Promise(() => {}); },
+    });
+    modal.images.fromRegistry = tag => held(fromRegistry(tag));
+    let handedBack: Array<string> = [];
+    await notices(async () => {
+      const launch = await launchingForTheEngine(executor, staged());
+      handedBack = launch.handedBack;
+      await building;
+      await Effect.runPromise(Fiber.interrupt(launch.fiber));
+    });
+    expect(handedBack).toEqual([]);
+    expect(modal.volumeRequests).toEqual([]);
+    expect(modal.workers()).toEqual([]);
   });
 
   test("a worker request that Modal refuses after an interruption was requested ends the launch as interrupted: nothing is looked up, and the Volume stays", async () => {
