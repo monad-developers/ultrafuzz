@@ -23,7 +23,7 @@ import type { Publisher as PublisherService } from "../../src/publish"
 import { ReconcilerFailure, RunReconciler, type StatusFailure } from "../../src/reconciler"
 import type { StopSignal } from "../../src/runtime"
 import { RunBusy, RunNotFound, RunRegistry, RunRegistryFailure } from "../../src/store"
-import type { ExecutorName, LaunchRequest, RunRecord } from "../../src/types"
+import type { ExecutorName, LaunchOptions, RunRecord } from "../../src/types"
 import type { Asynchronous } from "./adapters"
 import {
   type ExecutorSource,
@@ -206,7 +206,7 @@ export const promiseEngine = (engine: Engine["Service"], run: Run) => ({
   watch: (options: WatchOptions = {}) => run(watchAsBefore(engine, options)),
   cancel: (id: string) => run(engine.cancel(id)),
   recover: (id?: string, name?: ExecutorName) => run(engine.recover({ id, executor: name })),
-  launch: (options: LaunchRequest) => run(engine.launch(options))
+  launch: (options: LaunchOptions) => run(engine.launch(options))
 })
 
 export const registryOf = (executors: FakeExecutors): Layer.Layer<ExecutorRegistry> =>

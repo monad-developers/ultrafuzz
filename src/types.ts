@@ -138,29 +138,25 @@ export const WorkerJob = Schema.Struct({
 })
 export type WorkerJob = Types.DeepMutable<typeof WorkerJob.Type>
 
-const absentOrNullOr = <S extends Schema.Top>(schema: S) => Schema.optional(Schema.NullOr(schema))
+export interface LaunchInput {
+  readonly name: string
+  readonly path?: string | undefined
+  readonly repository?: string | undefined
+  readonly revision?: string | undefined
+}
 
-const checkedByTheLaunch = Schema.optional(Schema.Unknown)
-
-export const LaunchRequest = Schema.Struct({
-  repository: absentOrNullOr(Schema.String),
-  label: absentOrNullOr(Schema.String),
-  audit_profile: absentOrNullOr(Schema.String),
-  executor: checkedByTheLaunch,
-  revision: absentOrNullOr(Schema.String),
-  publish: checkedByTheLaunch,
-  harness: checkedByTheLaunch,
-  model: absentOrNullOr(Schema.String),
-  effort: absentOrNullOr(Schema.String),
-  properties: absentOrNullOr(Schema.String),
-  key_env: absentOrNullOr(Schema.String),
-  inputs: absentOrNullOr(Schema.Array(Schema.Struct({
-    name: Schema.String,
-    path: absentOrNullOr(Schema.String),
-    repository: absentOrNullOr(Schema.String),
-    revision: absentOrNullOr(Schema.String)
-  }))),
-  timeout_seconds: checkedByTheLaunch
-})
-export type LaunchRequest = typeof LaunchRequest.Type
-export type LaunchInput = NonNullable<LaunchRequest["inputs"]>[number]
+export interface LaunchOptions {
+  readonly repository: string
+  readonly label: string
+  readonly audit_profile?: string | undefined
+  readonly executor?: ExecutorName | undefined
+  readonly revision?: string | undefined
+  readonly publish?: boolean | undefined
+  readonly harness?: Harness | undefined
+  readonly model?: string | undefined
+  readonly effort?: string | undefined
+  readonly properties?: string | undefined
+  readonly key_env?: string | undefined
+  readonly inputs?: ReadonlyArray<LaunchInput> | undefined
+  readonly timeout_seconds?: number | undefined
+}

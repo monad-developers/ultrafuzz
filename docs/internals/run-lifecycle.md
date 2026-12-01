@@ -26,8 +26,8 @@ A run moves from `prepared` to `launching` to `running` to `finished`. This page
 
 ## Launch
 
-- `launch` checks its options in a fixed order and stops at the first fault: repository, label, harness, profile, properties, executor name, executor table, type of `publish`, results repository, timeout, name of the key variable, value of the key variable, model. Such a launch fails with an `EngineFailure` that holds the sentence of the fault, and no record exists.
-- `launch` takes a `LaunchRequest`, in which the harness, the executor, `publish` and the timeout have any type: the checks above type them. The command line builds its request from parsed options.
+- `launch` checks its options in a fixed order and stops at the first fault: repository, label, profile, properties, executor name, executor table, type of `publish`, results repository, timeout, name of the key variable, value of the key variable, model. Such a launch fails with an `EngineFailure` that holds the sentence of the fault, and no record exists.
+- `launch` takes `LaunchOptions`, a type that the compiler checks: the repository and the label are required, and the executor, the harness, `publish` and the timeout have their types. The command line builds the options from its parsed arguments, and it refuses an unknown harness or executor before the engine is asked.
 - The record is written in the state `prepared` before anything is staged. From then on the sentence of a failure starts with `Run <id>:`.
 - The publication block records the results repository also when publication is off, so the record shows what was configured.
 - `prepare` runs before the source is cloned, so a host or image problem shows early.

@@ -32,7 +32,7 @@ import type { StopSignal } from "./runtime"
 import { type InputToStage, stagingOperations } from "./source"
 import { RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure } from "./thrown"
-import { ENVIRONMENT_VARIABLE_NAME, ExecutorName, EXECUTORS, Harness, isRunId, type LaunchRequest, type RunRecord, VERSION, type WorkerJob } from "./types"
+import { ENVIRONMENT_VARIABLE_NAME, ExecutorName, EXECUTORS, isRunId, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
 
 export const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
 
@@ -166,9 +166,7 @@ export const afterStatus = (
 
 const oldestFirst = (a: RunRecord, b: RunRecord): number => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
 
-const isLabel = (label: string | null | undefined): label is string => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label ?? "")
-
-const isHarness = Schema.is(Harness)
+const isLabel = (label: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label)
 
 const isExecutorName = Schema.is(ExecutorName)
 
@@ -213,7 +211,7 @@ export class Engine extends Context.Service<Engine, {
   readonly watch: (options: WatchOptions) => Effect.Effect<Array<WatchRow>, RegistryFailure | EngineFailure>
   readonly cancel: (id: string) => Effect.Effect<RunRecord, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
   readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Array<RunRecord>, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
-  readonly launch: (request: LaunchRequest) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
+  readonly launch: (request: LaunchOptions) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
 }>()("ultrafuzz/Engine") {
   static readonly layerOverReconciler = Layer.effect(
     Engine,
@@ -283,7 +281,7 @@ export class Engine extends Context.Service<Engine, {
         return { name: "properties", path: report, source_run: previous.id }
       })
 
-      const inputsToStage = Effect.fn("Engine.inputsToStage")(function*(options: LaunchRequest, runDirectory: string) {
+      const inputsToStage = Effect.fn("Engine.inputsToStage")(function*(options: LaunchOptions, runDirectory: string) {
         const inputs: Array<InputToStage> = []
         if (options.properties) {
           inputs.push(isRunId(options.properties) ? yield* reportOfPropertiesRun(options.properties) : { name: "properties", path: resolve(options.properties) })
@@ -294,7 +292,7 @@ export class Engine extends Context.Service<Engine, {
           else if (input.repository) {
             const dependency = yield* sources.prepareDependency({
               repository: input.repository,
-              revision: input.revision ?? undefined,
+              revision: input.revision,
               destination: join(runDirectory, `dependency-${inputs.length}`)
             })
             inputs.push({ name: input.name, path: dependency.checkout })
@@ -307,12 +305,11 @@ export class Engine extends Context.Service<Engine, {
         return inputs
       })
 
-      const launch = Effect.fn("Engine.launch")(function*(options: LaunchRequest) {
-        const repository = options.repository == null ? undefined : config.repositories[options.repository]
+      const launch = Effect.fn("Engine.launch")(function*(options: LaunchOptions) {
+        const repository = config.repositories[options.repository]
         if (!repository) return yield* failed(`Unknown repository ${options.repository}; add it to ultrafuzz.toml.`)
         if (!isLabel(options.label)) return yield* failed("--label is required; use letters, digits, dots, underscores or hyphens.")
         const harness = options.harness ?? config.defaults.harness
-        if (!isHarness(harness)) return yield* failed("Unsupported harness")
         const profile = yield* catalog.load(options.audit_profile ?? config.defaults.audit_profile, harness)
         if (profile.requires_properties && !options.properties && !options.inputs?.some((input) => input.name === "properties")) {
           return yield* failed(`${profile.name} requires --properties <file | run-id>.`)
@@ -328,7 +325,7 @@ export class Engine extends Context.Service<Engine, {
           )
         }
         const requestedTimeoutSeconds = options.timeout_seconds ?? executor.settings.timeout_seconds
-        if (typeof requestedTimeoutSeconds !== "number" || !Number.isInteger(requestedTimeoutSeconds) || requestedTimeoutSeconds < 3600 || requestedTimeoutSeconds > 24 * 3600) {
+        if (!Number.isInteger(requestedTimeoutSeconds) || requestedTimeoutSeconds < 3600 || requestedTimeoutSeconds > 24 * 3600) {
           return yield* failed("Timeout must be between 3600 and 86400 seconds, including continuation and export time.")
         }
         const keyName = options.key_env ?? config.openrouter.key_env

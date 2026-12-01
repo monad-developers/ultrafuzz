@@ -2,7 +2,7 @@ import { Effect, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
 import { Engine } from "../engine"
 import { emit } from "../output"
-import { EXECUTORS, HARNESSES, type LaunchRequest } from "../types"
+import { EXECUTORS, HARNESSES, type LaunchOptions } from "../types"
 import { ArgumentRefused, executorName, harnessName, launchInput, launchInputsOfFile, positiveInteger } from "./arguments"
 import { summaryLine } from "./render"
 import { engineOfCommand, switchFlag, textFlag } from "./shared"
@@ -49,7 +49,7 @@ const launchRun = Effect.fn("Commands.launch")(function*(given: LaunchArguments)
   const harness = yield* harnessName(given.harness)
   const inputs = yield* namedInputs(given)
   const revision = Option.getOrUndefined(given.revision)
-  const options: LaunchRequest = {
+  const options: LaunchOptions = {
     repository,
     label,
     executor: yield* executorName(given.executor),

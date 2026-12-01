@@ -8,7 +8,7 @@ import { Engine } from "../../src/engine"
 import { WorkspaceHome } from "../../src/home"
 import { type Profile, ProfileCatalog } from "../../src/profiles"
 import { RunRegistry, type SynchronousRecordUpdate } from "../../src/store"
-import type { LaunchRequest, RunRecord } from "../../src/types"
+import type { LaunchOptions, RunRecord } from "../../src/types"
 import { promised } from "./adapters"
 
 export const bundledProfiles = resolve(import.meta.dir, "../../profiles")
@@ -105,6 +105,6 @@ const engineOfThisMachineAt = (home: string) =>
     Layer.provideMerge(Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer), Layer.merge(applicationLayer, WorkspaceHome.at(home)))
   )
 
-export const launchAt = Effect.fn("launchAt")((home: string, options: LaunchRequest) =>
+export const launchAt = Effect.fn("launchAt")((home: string, options: LaunchOptions) =>
   Effect.provide(Engine.use((engine) => engine.launch(options)), engineOfThisMachineAt(home))
 )
