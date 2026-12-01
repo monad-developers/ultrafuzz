@@ -13,7 +13,7 @@ bun run check
 | Types | `bun run typecheck` | The TypeScript compiler with the strict flags of `tsconfig.json`, over `src`, `scripts` and `tests`. |
 | Lint | `bun run lint` | Five rules that a file cannot switch off, over `plugins`, `scripts`, `src`, `tests` and `web`: no comments, no type assertion except `as const`, no non-null assertion, no `any`, and no global `console` in `src`. |
 | Effect diagnostics | `bun run lint:effect` | The diagnostics of the Effect language service over the whole project. Errors and warnings fail the step. The step also fails when the language service did not check every file. |
-| Unit tests | `bun test` | The tests in `tests/`. Some start real child processes: `sh`, `ps`, `id` and other standard tools, and Bun itself. |
+| Unit tests | `CI=true bun test` | The tests in `tests/`. Some start real child processes: `sh`, `ps`, `id` and other standard tools, and Bun itself. `CI=true` gives the rules of the CI runner on your machine too: Bun then refuses `test.only`. |
 | Pareto tests | `bun run test:pareto` | The Python tests of the Pareto tools. |
 | Build | `bun run build` | The bundles in `dist/`: `cli.js` with the files that it loads when a command needs them, and `worker.js`, which is one file. |
 
