@@ -20,9 +20,9 @@ const ended = Effect.fn("ended")(function*<E>(command: Effect.Effect<unknown, E>
   return { ending: endingOf(exit), ...(yield* it.printed) }
 })
 
-it.effect("a result is its text, or one JSON line that starts with the schema of the command", () =>
+it.effect("a result is its text, or one JSON line that starts with the schema of the command, and a field named schema takes the place of that schema", () =>
   Effect.gen(function*() {
-    const result = { command: "list", fields: { runs: [], schema: "a field cannot replace the schema" }, text: "No runs yet." }
+    const result = { command: "list", fields: { runs: [], schema: "the schema that a field gave" }, text: "No runs yet." }
     yield* Effect.provide(emit(result), inFormat("text"))
     yield* Effect.provide(emit({ command: "watch", fields: { type: "summary", total: 0 }, text: "No runs to watch." }), inFormat("json"))
     yield* Effect.provide(emit(result), inFormat("json"))
@@ -31,7 +31,7 @@ it.effect("a result is its text, or one JSON line that starts with the schema of
       out: [
         "No runs yet.",
         `{"schema":"ultrafuzz.watch.v2","type":"summary","total":0}`,
-        `{"schema":"a field cannot replace the schema","runs":[]}`,
+        `{"schema":"the schema that a field gave","runs":[]}`,
         ""
       ].join("\n")
     })

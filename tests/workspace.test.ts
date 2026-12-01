@@ -135,8 +135,8 @@ const mode = Effect.fn("mode")(function*(path: string) {
   return ((yield* fs.stat(path)).mode & 0o777).toString(8)
 })
 
-const tree = (root: string): Effect.Effect<ReadonlyArray<string>, PlatformError.PlatformError, FileSystem.FileSystem> =>
-  Effect.gen(function*() {
+const tree: (root: string) => Effect.Effect<ReadonlyArray<string>, PlatformError.PlatformError, FileSystem.FileSystem> = Effect.fn("tree")(
+  function*(root: string) {
     const fs = yield* FileSystem.FileSystem
     const found: Array<string> = []
     for (const name of (yield* fs.readDirectory(root)).sort()) {
@@ -146,7 +146,8 @@ const tree = (root: string): Effect.Effect<ReadonlyArray<string>, PlatformError.
       if (info.type === "Directory") found.push(...(yield* tree(path)).map((entry) => `${name}/${entry}`))
     }
     return found
-  })
+  }
+)
 
 live("a configuration file loads to its frozen value, with its keys in the frozen order", () =>
   Effect.gen(function*() {
