@@ -1,17 +1,20 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Database } from "bun:sqlite"
 import { expect } from "bun:test"
-import { join } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option } from "effect"
 import { adapterOf, usageFromEvents } from "../src/harness-adapters"
 import { harnessCommand } from "../src/harnesses"
 import { Stop, type StopSignal } from "../src/runtime"
+import { exitCode, Subprocess } from "../src/subprocess"
 import { HARNESSES } from "../src/types"
 import { JobInvalid, JobNotJson, splitAtSafeCut, WorkerLimits } from "../src/worker"
 import * as it from "./support/effect"
 import { FIXTURE_KEY, preparedHarness, stagedJob, stagedRun, workerOn } from "./support/worker"
 
-const live = it.liveLayer(BunFileSystem.layer)
+const live = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
+
+const WORKER_ENTRY = resolve(import.meta.dir, "../src/worker.ts")
 
 const SESSION = `echo '{"type":"text","sessionID":"ses_test"}'`
 
@@ -188,3 +191,21 @@ live("the worker does not wait for a redaction pass that is stuck in one file: i
     expect(yield* fs.readFileString(join(staged.raw, "worker.log"))).toContain("Output redaction stopped at the time limit.")
     expect(JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))).toEqual(record)
   }), 20_000)
+
+live("the entry prints the run and its status and exits with 0, and a root that it cannot write ends it with the words of the system and 1", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const subprocess = yield* Subprocess
+    const staged = yield* stagedRun({ afterVersion: ({ raw }) => `cat >/dev/null\n${SESSION}\necho '# Report' > '${raw}/report.md'` })
+    const env = { PATH: `${staged.bin}:${dirname(process.execPath)}:/usr/bin:/bin`, OPENROUTER_API_KEY: FIXTURE_KEY }
+    const done = yield* subprocess.run([process.execPath, WORKER_ENTRY, "--unknown", "--root", staged.root], { env, cwd: staged.root })
+    expect({ code: exitCode(done.ending), stdout: done.stdout, stderr: done.stderr }).toEqual({ code: 0, stdout: `{"id":"${staged.job.record.id}","status":"succeeded"}\n`, stderr: "" })
+    expect(JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    const absent = join(staged.root, "no-such-root")
+    const refused = yield* subprocess.run([process.execPath, WORKER_ENTRY, "--root", absent], { env, cwd: staged.root })
+    expect({ code: exitCode(refused.ending), stdout: refused.stdout, stderr: refused.stderr }).toEqual({
+      code: 1,
+      stdout: "",
+      stderr: `ENOENT: no such file or directory, open '${join(absent, "worker.pid")}'\n`
+    })
+  }), 30_000)
