@@ -35,7 +35,16 @@ import {
   workspaceByChild,
   writeByChild
 } from "./export-child"
-import { copyOneFileOrLink, directoryHeldOpen, failInSystemWords, FileSystemFailure, ifPresent, notRegularFile, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
+import {
+  copyOneFileOrLink,
+  directoryHeldOpen,
+  failInSystemWords,
+  FileSystemFailure,
+  ifPresent,
+  notRegularFile,
+  regularFileHeldOpen,
+  TEMPORARY_FILE_REMOVAL_LIMIT
+} from "./files"
 import { type HarnessEvent, isAccountingEvent, jsonObjectOfLine, sessionFromEvent, usageFromEvents } from "./harness-adapters"
 import {
   asThrownByTheSystem,
@@ -176,10 +185,10 @@ const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 const nonemptyReport = Effect.fn("Worker.nonemptyReport")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem
   const written = Effect.gen(function*() {
-    const info = yield* fs.lstat(path)
-    return info.type === "File" && Number(info.size) > 0 && (yield* fs.readFileString(path)).trim().length > 0
+    const held = yield* regularFileHeldOpen(path)
+    return held.size > 0 && (yield* fs.readFileString(held.path)).trim().length > 0
   })
-  return yield* Effect.orElseSucceed(written, () => false)
+  return yield* Effect.orElseSucceed(Effect.scoped(written), () => false)
 })
 
 const autoDiscoveredDirectoryNames = new Set([".claude", ".codex", ".opencode", ".agents"])

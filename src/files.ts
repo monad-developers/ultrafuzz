@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer"
 import { createHash } from "node:crypto"
-import { closeSync, constants, openSync } from "node:fs"
+import { closeSync, constants, fstatSync, openSync } from "node:fs"
 import { cp, type FileHandle, open } from "node:fs/promises"
 import { isAbsolute, relative, sep } from "node:path"
 import { type Duration, Effect, FileSystem, Option, PlatformError, Schema, Stream } from "effect"
@@ -71,16 +71,26 @@ export const copyOneFileOrLink = Effect.fn("Files.copyOneFileOrLink")((from: str
 )
 
 const DIRECTORY_ITSELF = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+const FILE_ITSELF_WITHOUT_A_WAIT = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
 
-export const directoryHeldOpen = Effect.fn("Files.directoryHeldOpen")(function*(path: string) {
-  const descriptor = yield* Effect.acquireRelease(
-    Effect.try({
-      try: () => openSync(path, DIRECTORY_ITSELF),
-      catch: (cause) => new FileSystemFailure({ reason: sentenceOf(cause), code: systemCode(cause), cause })
-    }),
+const inWordsOfTheSystem = (cause: unknown): FileSystemFailure => new FileSystemFailure({ reason: sentenceOf(cause), code: systemCode(cause), cause })
+
+const descriptorHeldOpen = (path: string, flags: number) =>
+  Effect.acquireRelease(
+    Effect.try({ try: () => openSync(path, flags), catch: inWordsOfTheSystem }),
     (held) => Effect.ignore(Effect.try(() => closeSync(held)))
   )
+
+export const directoryHeldOpen = Effect.fn("Files.directoryHeldOpen")(function*(path: string) {
+  const descriptor = yield* descriptorHeldOpen(path, DIRECTORY_ITSELF)
   return `/proc/self/fd/${descriptor}`
+})
+
+export const regularFileHeldOpen = Effect.fn("Files.regularFileHeldOpen")(function*(path: string) {
+  const descriptor = yield* descriptorHeldOpen(path, FILE_ITSELF_WITHOUT_A_WAIT)
+  const opened = yield* Effect.try({ try: () => fstatSync(descriptor), catch: inWordsOfTheSystem })
+  if (!opened.isFile()) return yield* notRegularFile(path)
+  return { path: `/proc/self/fd/${descriptor}`, size: opened.size }
 })
 
 export const isFile = Effect.fn("Files.isFile")(function*(path: string) {

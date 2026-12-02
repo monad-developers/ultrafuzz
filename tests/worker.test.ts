@@ -2349,6 +2349,23 @@ for (const end of PIPE_ENDS) {
     }), 30_000)
 }
 
+for (const end of PIPE_ENDS) {
+  live(`a named pipe that takes the place of raw/report.md after the worker looked at the path (${end}) is not waited for: the run has no report, and the worker completes`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* stagedRun({
+        afterVersion: ({ root, raw }) => `cat >/dev/null\necho '# Report' > '${root}/moved.md'; ${pipeAt(`${raw}/report.md`, root, end)}`
+      })
+      const report = join(staged.raw, "report.md")
+      yield* openersAreReleasedAtTheEnd(report)
+      const entry = [ENTRY_WHERE_ONE_PATH_LOOKS_REGULAR, "--looked-at", report, "--seen-as", join(staged.root, "moved.md")]
+      expect(yield* workerProcessOn(staged, entry)).toEqual(ENDED_BY_ITSELF)
+      expect(yield* completionOf(staged)).toMatchObject({ state: "finished", status: "failed", end: "completed", error: "report.md is missing or empty" })
+      expect((yield* fs.lstat(report)).type).toBe("FIFO")
+      if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+    }), 30_000)
+}
+
 live("a named pipe at the shared memory file beside the session database of OpenCode is never opened: the sessions are exported, and the worker completes", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
