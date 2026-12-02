@@ -20,22 +20,12 @@ export type DockerAnswer =
   | { readonly _tag: "Exited"; readonly code: number; readonly stdout: string; readonly stderr: string }
   | { readonly _tag: "OutputLimitReached"; readonly stderr: string }
 
-export class DockerCommandNotFound extends Schema.TaggedError<DockerCommandNotFound>()("DockerCommandNotFound", {}) {
-  override get message() {
-    return "The docker command was not found. Install Docker Engine and make sure docker is on PATH, or use another executor (--executor modal)."
-  }
-}
+export class DockerCliFailure extends Schema.TaggedError<DockerCliFailure>()("DockerCliFailure", { message: Schema.String }) {}
 
-export class DockerClientFailed extends Schema.TaggedError<DockerClientFailed>()("DockerClientFailed", {
-  sentence: Schema.String,
-  cause: Schema.Defect()
-}) {
-  override get message() {
-    return this.sentence
-  }
-}
+const failed = (message: string): DockerCliFailure => new DockerCliFailure({ message })
 
-export type DockerCliFailure = DockerCommandNotFound | DockerClientFailed
+const COMMAND_NOT_FOUND =
+  "The docker command was not found. Install Docker Engine and make sure docker is on PATH, or use another executor (--executor modal)."
 
 const DOCKER = "docker"
 const STDOUT_CHARACTERS_KEPT = 4 * 1024 * 1024
@@ -61,12 +51,12 @@ const outputOf = (stdout: DockerStdout): RunOutput => {
 const inWordsOfTheClient = (failure: SubprocessError): DockerCliFailure => {
   switch (failure._tag) {
     case "SpawnError":
-      return failure.code === "ENOENT" ? new DockerCommandNotFound() : new DockerClientFailed({ sentence: failure.reason, cause: failure })
+      return failed(failure.code === "ENOENT" ? COMMAND_NOT_FOUND : failure.reason)
     case "RedirectError":
-      return new DockerClientFailed({ sentence: failure.reason, cause: failure })
+      return failed(failure.reason)
     case "WriteError":
     case "PipeError":
-      return new DockerClientFailed({ sentence: failure.message, cause: failure })
+      return failed(failure.message)
     default:
       return absurd(failure)
   }

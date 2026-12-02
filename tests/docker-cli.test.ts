@@ -2,7 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join, resolve } from "node:path"
 import { Effect, Fiber, FileSystem, Layer, Schedule } from "effect"
-import { DockerCli, DockerClientFailed, DockerCommandNotFound } from "../src/docker-cli"
+import { DockerCli } from "../src/docker-cli"
 import { exitCode, KillGrace, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
 import { withEnvironment } from "./support/host-tools"
@@ -149,7 +149,7 @@ live("the client runs in the process group of this process, so the terminal's in
     expect(own.stdout.trim()).not.toBe("")
   }))
 
-live("no docker on the search path is DockerCommandNotFound with the advice, for a command and for a client that is left running", () =>
+live("no docker on the search path fails with the advice to install Docker or use another executor, for a command and for a client that is left running", () =>
   Effect.gen(function*() {
     const docker = yield* DockerCli
     const fs = yield* FileSystem.FileSystem
@@ -157,7 +157,6 @@ live("no docker on the search path is DockerCommandNotFound with the advice, for
     yield* withEnvironment({ PATH: empty })
     const sentence = "The docker command was not found. Install Docker Engine and make sure docker is on PATH, or use another executor (--executor modal)."
     for (const failure of [yield* Effect.flip(docker.run({ args: ["info"] })), yield* Effect.flip(docker.startAndLeaveRunning(["stop", "x"]))]) {
-      expect(failure).toBeInstanceOf(DockerCommandNotFound)
       expect(failure.message).toBe(sentence)
     }
   }))
@@ -174,7 +173,6 @@ live("a file of this machine that cannot be opened is a failure in the words of 
       yield* Effect.flip(docker.run({ args: ["cp"], stdout: { _tag: "BoundedFile", file: absent, maxBytes: 10 } }))
     ]
     for (const failure of failures) {
-      expect(failure).toBeInstanceOf(DockerClientFailed)
       expect(failure.message).toStartWith("ENOENT: no such file or directory, open ")
       expect(failure.message).toContain(absent)
     }
@@ -186,7 +184,6 @@ live("a client that the system refuses to start for another reason than a missin
     const docker = yield* DockerCli
     yield* clientFirstOnPath("exit 0")
     const failure = yield* Effect.flip(docker.run({ args: ["info", "x".repeat(200_000)] }))
-    expect(failure).toBeInstanceOf(DockerClientFailed)
     expect(failure.message).toContain("E2BIG")
   }))
 
@@ -195,7 +192,6 @@ live("a write error of a limited output file has the sentence of the Subprocess 
     const docker = yield* DockerCli
     yield* clientFirstOnPath("head -c 65536 /dev/zero")
     const failure = yield* Effect.flip(docker.run({ args: ["cp"], stdout: { _tag: "BoundedFile", file: "/dev/full", maxBytes: 1024 * 1024 } }))
-    expect(failure).toBeInstanceOf(DockerClientFailed)
     expect(failure.message).toStartWith("Could not write the output of the command to /dev/full: ENOSPC")
     expect(failure).not.toHaveProperty("code")
   }))

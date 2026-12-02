@@ -7,7 +7,7 @@ import { TestConsole } from "effect/testing"
 import { applicationLayer } from "../src/application"
 import type { Config } from "../src/config"
 import { CleanupTimeLimit } from "../src/docker"
-import { type DockerAnswer, DockerCli, DockerClientFailed, type DockerCommand, DockerCommandNotFound } from "../src/docker-cli"
+import { type DockerAnswer, DockerCli, DockerCliFailure, type DockerCommand } from "../src/docker-cli"
 import { Engine, HostEnvironment } from "../src/engine"
 import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, WORKER_COMMAND } from "../src/executor"
 import { settled } from "../src/reconciler"
@@ -251,7 +251,7 @@ live("a configured image is used as it is, and pulled with its output shown only
 
 const withoutDockerCommand = Layer.succeed(
   DockerCli,
-  DockerCli.of({ run: () => Effect.fail(new DockerCommandNotFound()), startAndLeaveRunning: () => Effect.fail(new DockerCommandNotFound()) })
+  DockerCli.of({ run: () => Effect.fail(new DockerCliFailure({ message: NO_DOCKER_COMMAND })), startAndLeaveRunning: () => Effect.fail(new DockerCliFailure({ message: NO_DOCKER_COMMAND })) })
 )
 
 live("on a host without the docker command each operation fails with the advice to install Docker or to use another executor", () =>
@@ -357,7 +357,7 @@ live("when Docker cannot be asked what a failed launch left, the launch error is
   Effect.gen(function*() {
     const { docker, executor } = yield* dockerHost()
     docker.scripts.set("start", NEVER_STARTS)
-    docker.scripts.set("container inspect", () => Effect.fail(new DockerCommandNotFound()))
+    docker.scripts.set("container inspect", () => Effect.fail(new DockerCliFailure({ message: NO_DOCKER_COMMAND })))
     const failure = yield* Effect.flip(launchOf(executor, dockerRun()))
     expect(failure).toBeInstanceOf(LaunchUnconfirmed)
     expect(failure.message).toBe("docker start failed (exit 125): Error response from daemon: failed to create task")
@@ -729,7 +729,7 @@ live("a copy of a record that this machine could not write is an error of the st
     docker.ended(run, { complete: finished })
     docker.scripts.set("cp", (command) =>
       Effect.fail(
-        new DockerClientFailed({ sentence: `Could not write the output of the command to ${fileOfStdout(command)}: ENOSPC: no space left on device, write`, cause: "test" })
+        new DockerCliFailure({ message: `Could not write the output of the command to ${fileOfStdout(command)}: ENOSPC: no space left on device, write` })
       ))
     for (const failure of [yield* Effect.flip(executor.observe(run)), yield* Effect.flip(executor.recoverRecords({ config }))]) {
       expect(failure.message).toContain("ENOSPC: no space left on device")
@@ -794,7 +794,7 @@ live("the reader container is removed after a read that failed, and a removal th
   Effect.gen(function*() {
     const failing = yield* withoutContainer
     failing.docker.scripts.set("cp", exits({ code: 1, stderr: "Error response from daemon: driver failed" }))
-    failing.docker.scripts.set("rm", () => Effect.fail(new DockerClientFailed({ sentence: "the client broke", cause: "test" })))
+    failing.docker.scripts.set("rm", () => Effect.fail(new DockerCliFailure({ message: "the client broke" })))
     const failure = yield* Effect.flip(failing.executor.observe(dockerRun()))
     expect(failure).toBeInstanceOf(ExecutorFailure)
     expect(failure.message).toBe("docker cp failed (exit 1): Error response from daemon: driver failed")
