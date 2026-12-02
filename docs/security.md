@@ -16,7 +16,7 @@ The comparison has these limits:
 
 - It compares GitHub identities, which are the owner and the name of an address of `github.com`. A local path, a `file:` address and an address on another host have no identity and are never equal to a results repository. A local clone of the results repository as `url` is not seen.
 - The audited repository is not looked up on GitHub. The results repository is: a results name that GitHub answers under the name of the source of the run is refused. A `url` that is an old name of the results repository is not seen.
-- At a publication the run record is compared with the source of its own run only. The other audited repositories of the configuration are compared when the configuration is loaded, which every command does first.
+- At a publication the run record is compared with the source of its own run only. The other audited repositories of the configuration are compared when the configuration is loaded, which every command but `init` does first.
 
 ## Related notes
 
