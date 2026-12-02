@@ -148,6 +148,15 @@ test("an Anthropic credential of each kind is redacted without the launch enviro
   expect(redactText("Set sk-ant-api03-... in your environment").count).toBe(0)
 })
 
+test("an Anthropic credential that is shorter than a plain OpenAI key is redacted by its own shape: a body of 20 characters goes and a body of 19 stays", () => {
+  const atTheFloor = `sk-ant-api03-${"aB3_".repeat(5)}`
+  const underTheFloor = `sk-ant-api03-${"aB3_".repeat(4)}aB3`
+  expect(atTheFloor.length - "sk-".length).toBeLessThan(40)
+  expect(redactText(`x-api-key: ${atTheFloor}`)).toEqual({ text: "x-api-key: [REDACTED]", count: 1 })
+  expect(redactText(`CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-${"Zy9-".repeat(5)}`)).toEqual({ text: "CLAUDE_CODE_OAUTH_TOKEN=[REDACTED]", count: 1 })
+  expect(redactText(`x-api-key: ${underTheFloor}`)).toEqual({ text: `x-api-key: ${underTheFloor}`, count: 0 })
+})
+
 test("an OpenAI key of each shape is redacted without the launch environment: project, service account, admin and the plain form of 40 characters or more", () => {
   const body = "Qw7_Er5-Ty4u".repeat(10)
   for (const key of [`sk-proj-${body}`, `sk-svcacct-${body}`, `sk-admin-${body}`, `sk-${"Ty4uQw7e".repeat(6)}`, `sk-${"a".repeat(40)}`, `sk-proj-${"b".repeat(20)}`]) {
