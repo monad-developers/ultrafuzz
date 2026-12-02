@@ -41,8 +41,8 @@ const cleanupLine = (cleanup: RunRecord["cleanup"]): ReadonlyArray<string> => {
   return [cleanup.state === "deleted" ? `Store removed by cleanup: ${cleanup.deleted_at ?? cleanup.attempted_at}` : `Cleanup failed: ${cleanup.error ?? "unknown error"}`]
 }
 
-const routeLine = ({ provider, auth }: RunRecord["harness"]): ReadonlyArray<string> =>
-  provider === undefined || auth === undefined ? [] : [`Model route: ${provider}, ${auth}`]
+const routeLine = (harness: Partial<RunRecord["harness"]> | undefined): ReadonlyArray<string> =>
+  harness?.provider === undefined || harness.auth === undefined ? [] : [`Model route: ${harness.provider}, ${harness.auth}`]
 
 const detailLines = (run: RunRecord, afterSummary: ReadonlyArray<string>): string => {
   const mergedBefore = notPublishedAgainReason(run.publication)

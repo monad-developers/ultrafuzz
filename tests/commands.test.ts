@@ -182,6 +182,9 @@ live("status shows no route line for a run whose record has no provider or no au
     expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n`)
     yield* writeRecord(home, { ...finished(home), harness: { name: "codex", model: "gpt-example", provider: "openai" } })
     expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n`)
+    const { harness: _absent, ...withoutHarness } = finished(home)
+    yield* (yield* FileSystem.FileSystem).writeFileString(join(home, "runs", id, "run.json"), JSON.stringify(withoutHarness))
+    expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n` })
     yield* writeRecord(home, { ...finished(home), harness: { name: "claude-code", model: "sonnet", provider: "anthropic", auth: "subscription" }, error: "the harness said no" })
     expect((yield* cli(home, "status", id)).out).toBe(
       `${id}  baseline  succeeded (completed)\nModel route: anthropic, subscription\nError: the harness said no\nReport: ${reportOf(home)}\n`
