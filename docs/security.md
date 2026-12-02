@@ -4,9 +4,11 @@ This page describes which credentials enter the worker and what the runner limit
 
 ## Credentials and limits
 
-Only the OpenRouter key enters the worker. GitHub and Modal credentials stay on the host. The host clones the source and sends a snapshot to the worker. The snapshot is the tree of the commit without each file and directory that has one of these names, at any depth: `.git`, `.git-credentials`, `.netrc`, `.ssh`, `.aws`, `.env`, `.npmrc`, `.pypirc`, `.cache`, `.npm`, `node_modules`, `__pycache__` and `.pytest_cache`. These are names of credential stores and caches. A path with such a name is left out also when the commit tracks it, so a build that needs it (for example a tracked `.npmrc`) can fail or change in the worker. `launch` writes one line to standard error when it left out a tracked path, and the run record lists the paths in `omitted` with the prefix `source/` (50 at most, then a count). A tracked link to such a name is kept; it has no target until the run makes one. A launch fails, and names the link, when a tracked link is absolute, points out of the tree or points into `.git`. The same names are left out of each `--input`; there a link to such a name is refused. A public target needs no login. A private GitHub target over HTTPS uses the credentials of the GitHub CLI, so run `gh auth login` on the host first.
+Only the credential of the model route of the run enters the worker, under one variable: `OPENROUTER_API_KEY` for a run with OpenCode, `CODEX_API_KEY` (the OpenAI API key) for a run with Codex, and `ANTHROPIC_API_KEY` for a run with Claude Code. The keys of the other providers stay on the host, also when the configuration names them. The harness gets a new environment with this one credential, and it inherits no other credential from the worker. GitHub and Modal credentials stay on the host. The host clones the source and sends a snapshot to the worker. The snapshot is the tree of the commit without each file and directory that has one of these names, at any depth: `.git`, `.git-credentials`, `.netrc`, `.ssh`, `.aws`, `.env`, `.npmrc`, `.pypirc`, `.cache`, `.npm`, `node_modules`, `__pycache__` and `.pytest_cache`. These are names of credential stores and caches. A path with such a name is left out also when the commit tracks it, so a build that needs it (for example a tracked `.npmrc`) can fail or change in the worker. `launch` writes one line to standard error when it left out a tracked path, and the run record lists the paths in `omitted` with the prefix `source/` (50 at most, then a count). A tracked link to such a name is kept; it has no target until the run makes one. A launch fails, and names the link, when a tracked link is absolute, points out of the tree or points into `.git`. The same names are left out of each `--input`; there a link to such a name is refused. A public target needs no login. A private GitHub target over HTTPS uses the credentials of the GitHub CLI, so run `gh auth login` on the host first.
 
-Ultrafuzz enforces timeouts. It does not enforce a spending limit, so use an OpenRouter key that has one. The network of the worker is not restricted.
+Ultrafuzz enforces timeouts. It does not enforce a spending limit and does not watch the cost of a run. So use a key that has a spending limit at the provider. This holds for an OpenRouter key, an OpenAI key and an Anthropic key alike. The network of the worker is not restricted.
+
+The configuration file holds the name of the variable of each key and never a key. `--key-env` names another variable for one run. The key is not in a command argument, in the run record or in `job.json`.
 
 ## Audited repositories get no write
 
@@ -29,6 +31,7 @@ Automatic cleanup is off until you say yes to the question of the first `launch`
 
 ## Related notes
 
+- Model routes: [which harness uses which key](config.md#model-routes).
 - Docker: [the key is readable through Docker](executors.md#docker-default).
 - Modal: [the Volume is sensitive](executors.md#modal).
 - Profiles: [a profile is trusted](profiles.md).

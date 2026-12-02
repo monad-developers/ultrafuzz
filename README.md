@@ -12,11 +12,11 @@ Ultrafuzz starts one security audit from one prompt and brings the agent's `repo
 
 > **Security note**
 >
-> The worker runs the agent with your OpenRouter key. Its network is not restricted. On Docker, anyone who can use Docker on the machine can read the key until you remove the container. Ultrafuzz enforces timeouts. It does not enforce a spending limit, so use a key that has one. A profile is trusted: read it before you install it. See [Security](docs/security.md).
+> The worker runs the agent with one API key: the OpenRouter, OpenAI or Anthropic key of the harness of the run. Its network is not restricted. On Docker, anyone who can use Docker on the machine can read the key until you remove the container. Ultrafuzz enforces timeouts. It does not enforce a spending limit, so use a key that has a spending limit at the provider. A profile is trusted: read it before you install it. See [Security](docs/security.md).
 
 ## Getting started
 
-You need a Linux x86-64 machine with Docker Engine, [Bun](https://bun.sh) 1.3 or later, Git, and an OpenRouter API key.
+You need a Linux x86-64 machine with Docker Engine, [Bun](https://bun.sh) 1.3 or later, Git, and an API key. The harness selects the provider: OpenCode runs OpenRouter models, Codex runs OpenAI models and Claude Code runs Anthropic models. The steps below use OpenCode with an OpenRouter key.
 
 ```sh
 bun install
@@ -24,7 +24,7 @@ bun run build
 bun dist/cli.js init
 ```
 
-`init` writes `~/.ultrafuzz/ultrafuzz.toml`. Set `model` in that file and add one repository with the alias `example`. The file selects the profile `v2/pareto` and asks for 8 CPUs and 65536 MiB of memory: lower the two values for a smaller machine. [Configuration](docs/config.md) shows a complete file.
+`init` writes `~/.ultrafuzz/ultrafuzz.toml`. Set `model` in that file to an OpenRouter model ID and add one repository with the alias `example`. The file selects the profile `v2/pareto` and asks for 8 CPUs and 65536 MiB of memory: lower the two values for a smaller machine. [Configuration](docs/config.md) shows a complete file.
 
 ```sh
 export OPENROUTER_API_KEY=... # your key
@@ -32,7 +32,7 @@ bun dist/cli.js launch example --label first-run
 bun dist/cli.js wait RUN_ID
 ```
 
-`launch` prints the run ID. `wait` returns when the run has ended, and it prints the path of `report.md`. [Quick start with Docker](docs/quick-start.md) describes each step.
+`launch` prints the run ID. `wait` returns when the run has ended, and it prints the path of `report.md`. [Quick start with Docker](docs/quick-start.md) describes each step, and how to run Codex with an OpenAI key and Claude Code with an Anthropic key.
 
 ## Documentation
 
