@@ -3,7 +3,7 @@ import { Argument, Command } from "effect/cli"
 import { Engine } from "../engine"
 import { emit } from "../output"
 import { executorName, runId } from "./arguments"
-import { listLine } from "./render"
+import { recoveredLine } from "./render"
 import { engineOfCommand, textFlag } from "./shared"
 
 interface RecoverArguments {
@@ -16,7 +16,7 @@ const rebuildRecords = Effect.fn("Commands.recover")(function*(given: RecoverArg
   const id = Option.getOrUndefined(given.id)
   if (id) yield* runId(id)
   const runs = yield* engine.recover({ id, executor: yield* executorName(given.executor) })
-  yield* emit({ command: "recover", fields: { runs }, text: runs.length > 0 ? runs.map(listLine).join("\n") : "No recoverable runs found." })
+  yield* emit({ command: "recover", fields: { runs }, text: runs.length > 0 ? runs.map(recoveredLine).join("\n") : "No recoverable runs found." })
 })
 
 export const recover = Command.make(

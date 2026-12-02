@@ -149,7 +149,7 @@ live("status, wait, collect and list show where the local report is", () =>
       })
       expect(json.run.collection.report).toBe(report)
     }
-    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  succeeded (completed)  ${report}\n`)
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  ${report}\n`)
     expect(JSON.parse((yield* cli(home, "list", "--json")).out).runs[0].collection).toEqual(record.collection)
   }))
 
@@ -225,15 +225,45 @@ live("a run ID that the workspace does not have is refused with one sentence, an
     expect(yield* fs.readDirectory(join(home, "runs"))).toEqual([id])
   }))
 
+live("list names the repository of each run, between the label and the state, then the report and the pull request", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { publication: publicationTo("published", { pr_url: pullRequest }) })
+    yield* runningRuns(home)
+    expect(yield* cli(home, "list")).toEqual({
+      code: 0,
+      err: "",
+      out: [
+        `${third}  nightly  ${otherRepository}  running`,
+        `${second}  nightly  ${repository}  running`,
+        `${id}  baseline  ${repository}  succeeded (completed)  ${reportOf(home)}  ${pullRequest}`,
+        ""
+      ].join("\n")
+    })
+  }))
+
+live("recover prints each run that the executor holds without its repository: the ID, the label, the state, then the report", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const known = yield* settledRun(home, { publication: publicationTo("published", { pr_url: pullRequest }) })
+    const onlyOnTheExecutor = { ...known, id: second, label: "nightly" }
+    const found = yield* cli(home, "recover").pipe(Effect.provide(executorThat({ recoverRecords: () => Effect.succeed([known, onlyOnTheExecutor]) })))
+    expect(found).toEqual({
+      code: 0,
+      err: "",
+      out: `${id}  baseline  succeeded (completed)  ${reportOf(home)}  ${pullRequest}\n${second}  nightly  succeeded (completed)  ${pullRequest}\n`
+    })
+  }))
+
 const stoppable = executorThat({ cancel: () => Effect.succeed("stop-requested"), observe: () => Effect.succeed(ALIVE) })
 
 live("cancel of a run that runs records the stop request, and list, status and watch show it until the run ends", () =>
   Effect.gen(function*() {
     const home = yield* workspace
     yield* writeRecord(home, finished(home, { ...NOT_ENDED, state: "running" }))
-    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  running\n`)
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  running\n`)
     expect(yield* cli(home, "cancel", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  running (stop requested)\n` })
-    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  running (stop requested)\n`)
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  running (stop requested)\n`)
     expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  running (stop requested)\n`)
     expect((yield* cli(home, "watch", id, "--once")).out).toContain(`${id}  baseline  ${repository}  running (stop requested)  no report\n`)
     expect(JSON.parse((yield* cli(home, "status", id, "--json")).out)).toMatchObject({ state: "running", status: "pending", end: "cancelled" })
@@ -254,7 +284,7 @@ live("cancel fails when the executor does not know a run that runs, and the reco
     expect(yield* cli(home, "cancel", id)).toEqual(
       refusal(`Run ${id}: the docker executor does not know this run, so nothing was stopped. Check the credentials and the environment of this command.`)
     )
-    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  running\n`)
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  running\n`)
   }).pipe(Effect.provide(executorThat({ cancel: () => Effect.succeed("runtime-unknown") }))))
 
 live("a failed publication fails wait and collect and not status, and each of them tries the publication again", () =>
@@ -802,16 +832,16 @@ live("collect refuses a run that still runs", () =>
     const home = yield* workspace
     yield* writeRecord(home, finished(home, { ...NOT_ENDED, state: "running" }))
     expect(yield* cli(home, "collect", id)).toEqual(refusal("Run is still active; use status or wait."))
-    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  running\n`)
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  running\n`)
   }).pipe(Effect.provide(executorThat({ observe: () => Effect.succeed(ALIVE) }))))
 
 live("list marks a run whose collection failed and a run that was collected without a report", () =>
   Effect.gen(function*() {
     const home = yield* workspace
     yield* writeRecord(home, finished(home, { collection: { state: "failed", path: null, report: null, error: STORE_FAILURE } }))
-    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  succeeded (completed)  collection failed\n`)
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  collection failed\n`)
     yield* writeRecord(home, finished(home, { status: "failed", collection: { state: "collected", path: packageOf(home), report: null } }))
-    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  failed (completed)  no report\n`)
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  failed (completed)  no report\n`)
   }))
 
 live("profiles prints each profile with its harnesses and its description", () =>

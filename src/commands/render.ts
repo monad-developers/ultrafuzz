@@ -17,8 +17,14 @@ const localReportOrWhyThereIsNone = (run: RunRecord): string => {
   return run.collection.state === "collected" ? "no report" : ""
 }
 
+const reportAndPullRequest = (run: RunRecord): ReadonlyArray<string> => [localReportOrWhyThereIsNone(run), run.publication.pr_url ?? ""]
+
+const runIdentity = (run: RunRecord): string => [run.id, run.label, run.source.repository].join(COLUMN_GAP)
+
 export const listLine = (run: RunRecord): string =>
-  [summaryLine(run), localReportOrWhyThereIsNone(run), run.publication.pr_url ?? ""].filter(Boolean).join(COLUMN_GAP)
+  [runIdentity(run), phaseLabel(run), ...reportAndPullRequest(run)].filter(Boolean).join(COLUMN_GAP)
+
+export const recoveredLine = (run: RunRecord): string => [summaryLine(run), ...reportAndPullRequest(run)].filter(Boolean).join(COLUMN_GAP)
 
 const collectedLine = (run: RunRecord): ReadonlyArray<string> => {
   if (run.collection.report) return [`Report: ${run.collection.report}`]
@@ -56,8 +62,6 @@ export const outcomeFields = (run: RunRecord) => ({
 })
 
 export const failsTheCommand = (run: RunRecord): boolean => run.collection.state === "failed" || run.publication.state === "failed"
-
-const watchRunIdentity = (run: RunRecord): string => [run.id, run.label, run.source.repository].join(COLUMN_GAP)
 
 const watchRunFields = (run: RunRecord) => ({ ...outcomeFields(run), label: run.label, repository: run.source.repository })
 
@@ -119,7 +123,7 @@ export const watchEventResult = (event: WatchEvent, at: string) => {
   return {
     command: "watch",
     fields: { type: change.type, at, ...watchRunFields(event.run), ...change.failure },
-    text: `${watchRunIdentity(event.run)}${COLUMN_GAP}${change.text}`
+    text: `${runIdentity(event.run)}${COLUMN_GAP}${change.text}`
   }
 }
 
@@ -134,7 +138,7 @@ const failedStep = (row: Extract<WatchRow, { readonly _tag: "Watched" }>): strin
 const watchSummaryLine = (row: WatchRow): string =>
   row._tag === "Unusable"
     ? `${row.id}${COLUMN_GAP}unknown run`
-    : [watchRunIdentity(row.run), phaseLabel(row.run), failedStep(row), row.run.collection.report ?? "no report", row.run.publication.pr_url ?? ""]
+    : [runIdentity(row.run), phaseLabel(row.run), failedStep(row), row.run.collection.report ?? "no report", row.run.publication.pr_url ?? ""]
       .filter(Boolean)
       .join(COLUMN_GAP)
 
