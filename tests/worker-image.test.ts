@@ -71,8 +71,10 @@ live("the build of the worker image starts recon and recon-generate, so an image
 
 live("the image workflow starts recon and recon-generate, and does not only look for their files", () =>
   Effect.gen(function*() {
-    const lines = (yield* scriptsOfTheWorkflow).flatMap((script) => script.lines)
-    const started = lines.filter((line) => /^recon(-generate)? --help(\s|$)/.test(line)).map((line) => line.split(" ")[0])
+    const scripts = yield* scriptsOfTheWorkflow
+    const lines = scripts.flatMap((script) => script.lines)
+    const toolStep = scripts.find((script) => script.lines.some((line) => line.startsWith("covg-eval --help")))
+    const started = (toolStep?.lines ?? []).filter((line) => /^recon(-generate)? --help(\s|$)/.test(line)).map((line) => line.split(" ")[0])
     expect([...new Set(started)].sort()).toEqual(["recon", "recon-generate"])
     expect(lines.filter((line) => /command -v|test -x/.test(line) && /\brecon/.test(line))).toEqual([])
   }))
