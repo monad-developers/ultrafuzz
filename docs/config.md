@@ -36,7 +36,7 @@ Other pages describe these parts of the file:
 - The `[modal]` table: [Modal](executors.md#modal).
 - The resources that the `v2/pareto` workflow requests: [Pareto v2](profiles.md#pareto-v2-work-in-progress).
 - Three `[repositories.<alias>]` entries with `revision`: [Example launches](examples.md).
-- `results_repository`: [Optional GitHub publication](publication.md).
+- `results_repository`: [Optional GitHub publication](publication.md). It must not be the repository of any `url` in the file; such a file is refused.
 
 ## The workspace
 
