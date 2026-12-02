@@ -3,10 +3,11 @@ import { expect } from "bun:test"
 import { join, resolve } from "node:path"
 import { Clock, Deferred, Effect, FileSystem, Layer } from "effect"
 import { FirstRetryDelayMs, HostEnvironment } from "../src/engine"
-import { ExecutorFailure, type Observation } from "../src/executor"
+import { ExecutorFailure, ExecutorRegistry, type Observation } from "../src/executor"
 import { signalExitCode, type StopSignal } from "../src/runtime"
 import { exitCode, Subprocess } from "../src/subprocess"
-import type { RunRecord } from "../src/types"
+import type { ExecutorName, RunRecord } from "../src/types"
+import { executorWith, MODAL_TABLE } from "./support/cloud"
 import {
   commandLineRun,
   executorThat,
@@ -890,18 +891,55 @@ live("recover without a run, a failure or a conflict prints one line, and its JS
     expect(yield* cli(home, "recover", "--json")).toEqual({ code: 0, err: "", out: '{"schema":"ultrafuzz.recover.v2","runs":[],"failures":[],"conflicts":[]}\n' })
   }).pipe(Effect.provide(executorThat({ recoverRecords: () => Effect.succeed({ records: [], failures: [] }) }))))
 
-live("recover without an executor name reports an executor that fails as a failure with one line and exits with code 0, and with the name it fails", () =>
+live("recover in a workspace with one executor fails with the sentence of that executor when it cannot be read, with and without its name, and writes no record", () =>
   Effect.gen(function*() {
     const home = yield* workspace
-    const line = `The docker executor could not be read: ${STORE_FAILURE}\n`
-    expect(yield* cli(home, "recover")).toEqual({ code: 0, err: line, out: "No recoverable runs found.\n" })
-    expect(yield* cli(home, "recover", "--json")).toEqual({
-      code: 0,
-      err: line,
-      out: `${JSON.stringify({ schema: "ultrafuzz.recover.v2", runs: [], failures: [{ executor: "docker", store: null, reason: STORE_FAILURE }], conflicts: [] })}\n`
-    })
+    expect(yield* cli(home, "recover")).toEqual(refusal(STORE_FAILURE))
+    expect(yield* cli(home, "recover", "--json")).toEqual(refusalAsJson(STORE_FAILURE))
     expect(yield* cli(home, "recover", "--executor", "docker")).toEqual(refusal(STORE_FAILURE))
     expect(yield* cli(home, "recover", id)).toEqual(refusal(STORE_FAILURE))
+    expect((yield* cli(home, "list")).out).toBe("No runs yet.\n")
+  }))
+
+const awaySentence = (name: ExecutorName): string => `The ${name} platform is away`
+
+const awayLine = (name: ExecutorName): string => `The ${name} executor could not be read: ${awaySentence(name)}\n`
+
+const twoExecutorsOfWhich = (home: string, away: ReadonlyArray<ExecutorName>) =>
+  ExecutorRegistry.loadedOnceBy((name) =>
+    Effect.succeed(executorWith({
+      recoverRecords: () =>
+        away.includes(name)
+          ? Effect.fail(new ExecutorFailure({ cause: new Error(awaySentence(name)) }))
+          : Effect.succeed({ records: [{ ...finished(home), ...NOT_ENDED, id: second, state: "running" }], failures: [] })
+    }))
+  )
+
+live("recover in a workspace with two executors reports the one that cannot be read as a failure with one line, writes the runs of the other and exits with code 0", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* changedConfig(home, (config) => config + MODAL_TABLE)
+    const modalAway = twoExecutorsOfWhich(home, ["modal"])
+    expect(yield* Effect.provide(cli(home, "recover"), modalAway)).toEqual({ code: 0, err: awayLine("modal"), out: `${second}  baseline  running\n` })
+    const recovered = yield* Effect.provide(cli(home, "recover", "--json"), modalAway)
+    expect([recovered.code, recovered.err]).toEqual([0, awayLine("modal")])
+    expect(JSON.parse(recovered.out)).toEqual({
+      schema: "ultrafuzz.recover.v2",
+      runs: [{ ...finished(home), ...NOT_ENDED, id: second, state: "running" }],
+      failures: [{ executor: "modal", store: null, reason: awaySentence("modal") }],
+      conflicts: []
+    })
+  }))
+
+live("recover in a workspace with two executors writes one line for each when neither can be read, fails with the sentence of the first and writes no record", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* changedConfig(home, (config) => config + MODAL_TABLE)
+    const bothAway = twoExecutorsOfWhich(home, ["docker", "modal"])
+    const lines = awayLine("docker") + awayLine("modal")
+    expect(yield* Effect.provide(cli(home, "recover"), bothAway)).toEqual({ code: 1, err: `${lines}Error: ${awaySentence("docker")}\n`, out: "" })
+    expect(yield* Effect.provide(cli(home, "recover", "--json"), bothAway)).toEqual({ ...refusalAsJson(awaySentence("docker")), err: lines })
+    expect((yield* cli(home, "list")).out).toBe("No runs yet.\n")
   }))
 
 live("wait on a run whose launch ended long ago, before the run reached the executor, returns with code 0 and says why the run did not start", () =>

@@ -295,12 +295,15 @@ export class Engine extends Context.Service<Engine, {
         return recovery
       })
 
+      const configuredExecutors = EXECUTORS.filter((name) => configuredExecutor(config, name) !== undefined)
+
       const recoverFromEveryExecutor = Effect.gen(function*() {
         const recovery: Recovery = { runs: [], failures: [], conflicts: [] }
-        for (const executor of EXECUTORS) {
-          if (configuredExecutor(config, executor) === undefined) continue
+        const unread = []
+        for (const executor of configuredExecutors) {
           const found = yield* Effect.result(storedRecords(executor))
           if (Result.isFailure(found)) {
+            unread.push(found.failure)
             const reason = redactedSentence(found.failure)
             recovery.failures.push({ executor, store: null, reason })
             yield* Console.error(`The ${executor} executor could not be read: ${reason}`)
@@ -311,13 +314,15 @@ export class Engine extends Context.Service<Engine, {
           recovery.failures.push(...written.failures)
           recovery.conflicts.push(...written.conflicts)
         }
+        const [first] = unread
+        if (first !== undefined && unread.length === configuredExecutors.length) return yield* first
         return recovery
       })
 
       const recover = Effect.fn("Engine.recover")(function*(request: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined } = {}) {
         const id = request.id ? request.id : undefined
         if (id !== undefined && !isRunId(id)) return yield* failed(RUN_ID_REFUSED)
-        if (id === undefined && request.executor === undefined) return yield* recoverFromEveryExecutor
+        if (id === undefined && request.executor === undefined && configuredExecutors.length > 1) return yield* recoverFromEveryExecutor
         const usable = usableExecutor(request.executor ?? config.defaults.executor)
         if (Result.isFailure(usable)) return yield* failed(usable.failure)
         const executor = usable.success.name

@@ -709,6 +709,18 @@ timed("an executor that fails as a whole is one recovery failure with one line, 
     expect((yield* Effect.flip(registry.read(onModal.id)))._tag).toBe("RunNotFound")
   }))
 
+timed("when each of two executors fails as a whole, recover writes one line for each and fails with the failure of the first", () =>
+  Effect.gen(function*() {
+    const { cloud, modal, engine, registry, onDocker, onModal } = yield* twoExecutors
+    cloud.listingFailure = "Docker is away"
+    modal.listingFailure = "Modal is away"
+    const recovered = yield* printedBy(Effect.flip(engine.recover()))
+    expect(recovered.value.message).toBe("Docker is away")
+    expect(recovered.lines).toEqual(["The docker executor could not be read: Docker is away", "The modal executor could not be read: Modal is away"])
+    expect((yield* Effect.flip(registry.read(onDocker.id)))._tag).toBe("RunNotFound")
+    expect((yield* Effect.flip(registry.read(onModal.id)))._tag).toBe("RunNotFound")
+  }))
+
 timed("an executor that cannot be loaded is one recovery failure with one line and the other executor is still read, and it fails a recover that names it or a run", () =>
   Effect.gen(function*() {
     const { home, modal, onDocker, onModal } = yield* twoExecutors
