@@ -285,7 +285,7 @@ live("the collaborative profile is for each harness and stages one set of files 
   Effect.gen(function*() {
     const catalog = yield* catalogAt(bundledProfiles)
     const root = yield* temporaryDirectory
-    expect([...(yield* catalog.load(COLLABORATIVE)).harnesses].sort()).toEqual([...HARNESSES].sort())
+    expect([...(yield* catalog.load(COLLABORATIVE)).harnesses].sort()).toEqual(["claude-code", "codex", "opencode"])
     const digests = new Set<string>()
     for (const harness of HARNESSES) {
       const staged = join(root, harness)
