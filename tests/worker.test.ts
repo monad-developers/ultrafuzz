@@ -1849,6 +1849,58 @@ for (const linked of LINKED_EXPORTS) {
     }), 20_000)
 }
 
+const NAMES_IN_NO_ORDER = ["m3", "a1", "z9", "k5", "A0", "c2", "q7", "B4", "_8"]
+const FIRST_OF_THE_NAMES = "A0"
+
+live("the generated directories of a workspace are listed in the order of their names, not in the order in which the file system lists them", () =>
+  Effect.gen(function*() {
+    const made = ["venv", "out", "corpus", "pkg/cache", ".tox", "site-packages", "__pycache__", "a/out", "cache", "artifacts"]
+    const staged = yield* openCodeRun(({ raw }) => `for d in ${made.join(" ")}; do mkdir -p $d; echo x > $d/new.txt; done; ${reportIn(raw)}`)
+    const record = yield* workerOn(staged)
+    expect(record.status).toBe("succeeded")
+    expect(record.omitted.map((item) => item.path).filter((path) => path.startsWith("raw/workspace/"))).toEqual([
+      "raw/workspace/.tox",
+      "raw/workspace/__pycache__",
+      "raw/workspace/a/out",
+      "raw/workspace/artifacts",
+      "raw/workspace/cache",
+      "raw/workspace/corpus",
+      "raw/workspace/out",
+      "raw/workspace/pkg/cache",
+      "raw/workspace/site-packages",
+      "raw/workspace/venv"
+    ])
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+unlessRoot("the first error of a workspace export is the error of the entry whose name is first, not of the entry that the file system lists first", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const locked = NAMES_IN_NO_ORDER.map((name) => `${name}.txt`)
+    const staged = yield* openCodeRun(({ raw }) => `for f in ${locked.join(" ")}; do echo x > $f; chmod 000 $f; done; ${reportIn(raw)}`)
+    yield* Effect.addFinalizer(() => Effect.forEach(locked, (name) => Effect.ignore(fs.chmod(join(staged.job.workspace, name), 0o600)), { concurrency: 1 }))
+    const record = yield* workerOn(staged)
+    expect(record.status).toBe("succeeded")
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Workspace export incomplete; source remains in the run store: 9 entries could not be copied. First error: Error: EACCES: permission denied, open '${join(staged.job.workspace, FIRST_OF_THE_NAMES)}.txt'\n`
+    )
+  }), 20_000)
+
+live("the refusal of an agents export names the link whose name is first, not the link that the file system lists first", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ root, raw }) =>
+      [
+        ...NAMES_IN_NO_ORDER.map((name) => `${plantedLink(`${raw}/agents/${name}`, { root })}; mkdir -p agents/${name}; echo plan > agents/${name}/plan.md`),
+        reportIn(raw)
+      ].join("; ")
+    )
+    const record = yield* workerOn(staged)
+    expect(record.status).toBe("succeeded")
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Export of the agents directory incomplete; it remains in the run store: ${refusedLink(join(staged.raw, "agents", FIRST_OF_THE_NAMES))}\n`
+    )
+  }), 20_000)
+
 const SESSIONS_NOT_EXPORTED = [
   { path: "raw/sessions", reason: "Native export failed; state retained in the run store" },
   { path: "raw/sessions", reason: "Native session files unavailable; transcript retained" }

@@ -65,7 +65,7 @@ export const eachWorkspaceFile = <E, R>(walk: {
     const fs = yield* FileSystem.FileSystem
     const listed = yield* Effect.result(failInSystemWords(fs.readDirectory(directory)))
     if (Result.isFailure(listed)) yield* walk.onUnreadable(listed.failure)
-    for (const name of Result.isSuccess(listed) ? listed.success : []) {
+    for (const name of Result.isSuccess(listed) ? [...listed.success].sort() : []) {
       if (directoriesThatAreNotSource.has(name)) continue
       const path = join(directory, name)
       const info = yield* Effect.result(failInSystemWords(fs.lstat(path)))
@@ -124,7 +124,7 @@ const copyTreeWithoutLinks: (
     const fs = yield* FileSystem.FileSystem
     if (!(yield* pathExists(copy.from))) return
     yield* directoryWithoutLinks(below, copy.to)
-    for (const name of yield* fs.readDirectory(copy.from)) {
+    for (const name of [...(yield* fs.readDirectory(copy.from))].sort()) {
       const entry = { from: join(copy.from, name), to: join(copy.to, name) }
       const info = yield* fs.lstat(entry.from)
       if (info.type === "Directory") yield* copyTreeWithoutLinks(below, entry)
