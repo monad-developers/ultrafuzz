@@ -1,5 +1,6 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
+import { createCipheriv } from "node:crypto"
 import { basename, join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { Clock, Effect, FileSystem, PlatformError } from "effect"
@@ -106,18 +107,29 @@ live("gzip files stay gzip files with their text redacted, and one that does not
     expect((yield* fs.stat(join(destination, "run.yml"))).mode & 0o777).toBe(0o600)
   }))
 
-live("a large text that is compressed onto the name of another artifact refuses the package", () =>
+live("a text above 10 MiB keeps its name and its bytes, beside a gzip file that has the same name with the suffix", () =>
   Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
     const { source, destination } = yield* collectedOutputs
     yield* put(join(source, "raw/notes/big.txt"), "x".repeat(10 * MiB + 1))
     yield* put(join(source, "raw/notes/big.txt.gz"), gzipSync("small"))
-    expect((yield* Effect.flip(packaged({ source, destination }))).message).toBe(refusal("raw/notes/big.txt.gz", "compressed path collides with raw/notes/big.txt.gz"))
-    const exact = yield* collectedOutputs
-    yield* put(join(exact.source, "raw/notes/big.txt"), "x".repeat(10 * MiB))
-    yield* put(join(exact.source, "raw/notes/big.txt.gz"), gzipSync("small"))
-    yield* packaged(exact)
-    expect(yield* filesBelow(join(exact.destination, "raw/notes"))).toEqual(["big.txt", "big.txt.gz"])
+    expect((yield* packaged({ source, destination })).omitted).toEqual([])
+    expect(yield* filesBelow(join(destination, "raw/notes"))).toEqual(["big.txt", "big.txt.gz"])
+    expect(Number((yield* fs.stat(join(destination, "raw/notes/big.txt"))).size)).toBe(10 * MiB + 1)
+    expect(gunzipSync(yield* fs.readFile(join(destination, "raw/notes/big.txt.gz"))).toString()).toBe("small")
   }), 30_000)
+
+live("two files whose names are the same after redaction refuse the package, so that neither replaces the other", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "raw/notes/first-secret.txt"), "one\n")
+    yield* put(join(source, "raw/notes/other-secret.txt"), "two\n")
+    const failure = yield* Effect.flip(packaged({ source, destination, secrets: ["first-secret", "other-secret"] }))
+    expect(failure.message).toStartWith("Cannot package mandatory artifact ")
+    expect(failure.message).toEndWith(": packaged path collides with raw/notes/[REDACTED].txt. Original outputs remain in the run store.")
+    expect(yield* fs.exists(destination)).toBe(false)
+  }))
 
 live("the source and the place of the package must be two directories, and the source no link", () =>
   Effect.gen(function*() {
@@ -136,22 +148,23 @@ live("the source and the place of the package must be two directories, and the s
     expect(yield* fs.exists(join(root, "destination"))).toBe(false)
   }))
 
-live("the package drops workspace files first when it is over the run limit", () =>
+const textThatGzipCannotShrinkMuch = (bytes: number): string =>
+  createCipheriv("aes-256-ctr", Buffer.alloc(32), Buffer.alloc(16)).update(Buffer.alloc(bytes)).toString("base64")
+
+live("a session file of 72 MiB that gzip brings to no less than 50 MiB is packaged whole, and nothing is left out for its size", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const { source, destination } = yield* collectedOutputs
-    const tenMebibytes = "x".repeat(10 * MiB)
-    for (let index = 1; index <= 19; index++) yield* put(join(source, `raw/evidence/e${String(index).padStart(2, "0")}.txt`), tenMebibytes)
-    yield* put(join(source, "raw/workspace/small.sol"), "s".repeat(4 * MiB))
-    yield* put(join(source, "raw/workspace/large.sol"), "l".repeat(8 * MiB))
+    const session = textThatGzipCannotShrinkMuch(54 * MiB)
+    expect(session.length).toBe(72 * MiB)
+    expect(gzipSync(session).length).toBeGreaterThan(50 * MiB)
+    yield* put(join(source, "raw/sessions/large.jsonl"), session)
+    yield* put(join(source, "raw/workspace/notes.sol"), "s".repeat(MiB))
     const result = yield* packaged({ source, destination })
-    expect(result.omitted).toEqual([{ path: "raw/workspace/large.sol", reason: "trimmed to fit the 200 MiB run limit" }])
-    const kept = yield* filesBelow(destination)
-    expect(kept).toContain("raw/workspace/small.sol")
-    expect(kept).not.toContain("raw/workspace/large.sol")
-    expect(kept.filter((name) => name.startsWith("raw/evidence/")).length).toBe(19)
-    expect(parse(yield* fs.readFileString(join(destination, "run.yml"))).omitted).toEqual(result.omitted)
-  }), 120_000)
+    expect(result).toEqual({ omitted: [], redactions: 0 })
+    expect(yield* filesBelow(destination)).toEqual(["prompt.txt", "raw/report.md", "raw/sessions/large.jsonl", "raw/transcript.jsonl", "raw/workspace/notes.sol", "run.yml", "usage.yml"])
+    expect((yield* fs.readFileString(join(destination, "raw/sessions/large.jsonl"))) === session).toBe(true)
+  }), 60_000)
 
 const isStagingDirectory = (path: string): boolean => basename(path).startsWith(".ultrafuzz-artifacts-")
 
@@ -226,14 +239,15 @@ const largeOutputs = Effect.gen(function*() {
 
 const LEFT_OUT_OF_LARGE_OUTPUTS = ["raw/workspace/binary.bin", "raw/workspace/corpus/input.json", "raw/workspace/link"]
 
-live("the package keeps the bytes of the prompt, compresses a text over 10 MiB, redacts its own copy only, and lists each file that it left out in its result and in run.yml", () =>
+live("the package keeps the bytes of the prompt and of a transcript over 10 MiB, redacts its own copy only, and lists each file that it left out in its result and in run.yml", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const { source, destination, result } = yield* largeOutputs
     expect(result.omitted.map((item) => item.path).sort()).toEqual(LEFT_OUT_OF_LARGE_OUTPUTS)
     expect(result.redactions).toBe(1)
     expect(yield* fs.readFileString(join(destination, "prompt.txt"))).toBe("Review the supplied source.\n")
-    expect(gunzipSync(yield* fs.readFile(join(destination, "raw/transcript.jsonl.gz"))).length).toBe(10 * MiB + 1)
+    expect((yield* fs.readFileString(join(destination, "raw/transcript.jsonl"))) === "x".repeat(10 * MiB + 1)).toBe(true)
+    expect(yield* fs.exists(join(destination, "raw/transcript.jsonl.gz"))).toBe(false)
     expect(yield* fs.readFileString(join(source, "raw/private-note.txt"))).toBe("known-secret")
     const run = parse(yield* fs.readFileString(join(destination, "run.yml")))
     expect(run.omitted).toEqual(result.omitted)
