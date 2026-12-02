@@ -2066,8 +2066,7 @@ test("without a whole pair of credentials, prepare, observe and recover fail wit
       expect(modal.builds).toEqual([])
       expect((yield* Effect.flip(executor.observe(record()))).message).toBe(NO_CREDENTIALS)
       expect((yield* Effect.flip(executor.recoverRecords({ config: SETTINGS }))).message).toBe(NO_CREDENTIALS)
-      expect(modal.lookups).toEqual([])
-      expect(modal.listRequests).toEqual([])
+      expectNoRequest(modal)
     }
   }))
 
