@@ -1,193 +1,279 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import type { ModalClient as ModalSdkClient } from "modal";
-import { modalExecutorOfTests } from "./support/modal";
-import { initWorkspace } from "./support/workspace";
-import { engineOverPromiseExecutors as createEngine } from "./support/engine";
-import type { RunRecord } from "../src/types";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { afterAll, expect } from "bun:test"
+import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join, resolve } from "node:path"
+import { Clock, Console, Effect, Layer, Logger, Option } from "effect"
+import type { ModalClient, Sandbox } from "modal"
+import { ProcessConsole } from "../src/console"
+import { Engine, HostEnvironment } from "../src/engine"
+import { type Executor, ExecutorRegistry, PackageRoot } from "../src/executor"
+import { makeModalExecutor, ModalFailure, ModalSdk } from "../src/modal"
+import { sentenceOf } from "../src/thrown"
+import type { RunRecord } from "../src/types"
+import * as it from "./support/effect"
+import { engineWith } from "./support/engine"
+import { workspaceAt } from "./support/workspace"
 
-const { ModalClient, NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError } = await import("modal");
+const sdk = await import("modal")
 
-const enabled = process.env.ULTRAFUZZ_MODAL_TEST === "1";
-const repository = resolve(import.meta.dir, "..");
-const app = process.env.ULTRAFUZZ_MODAL_TEST_APP || "ultrafuzz-test";
-const target = { url: "https://github.com/rheo-xyz/very-liquid-vaults", revision: "e50384709a696c86ab0440bbbc3dd14a5f4ff6ec" };
-const key = "fake-openrouter-key-for-the-modal-integration-test";
-const minutes = 60_000;
+const enabled = process.env.ULTRAFUZZ_MODAL_TEST === "1"
+const REPOSITORY = resolve(import.meta.dir, "..")
+const APP = process.env.ULTRAFUZZ_MODAL_TEST_APP || "ultrafuzz-test"
+const TARGET = { url: "https://github.com/rheo-xyz/very-liquid-vaults", revision: "e50384709a696c86ab0440bbbc3dd14a5f4ff6ec" }
+const KEY = "fake-openrouter-key-for-the-modal-integration-test"
+const KEY_VARIABLE = "ULTRAFUZZ_MODAL_TEST_KEY"
+const MINUTE = 60_000
+const RUN_ID = /^\d{8}-\d{6}-[a-f0-9]{8}$/
+const GIT_ENVIRONMENT = { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+const HOST_ENVIRONMENT = { ...process.env, [KEY_VARIABLE]: KEY }
 
-const root = enabled ? mkdtempSync(join(tmpdir(), "ultrafuzz-modal-integration-")) : "";
-const home = join(root, "home"), listingHome = join(root, "listing-home");
-const launched: string[] = [];
-let passed = 0, first: RunRecord | undefined;
-let connection: ModalSdkClient | undefined;
-const client = () => connection ??= new ModalClient();
+const root = enabled ? mkdtempSync(join(tmpdir(), "ultrafuzz-modal-integration-")) : ""
+const home = join(root, "home")
+const listingHome = join(root, "listing-home")
+const launched: Array<string> = []
+const progress: { passed: number; first?: RunRecord } = { passed: 0 }
+const connection: { client?: ModalClient } = {}
 
-async function command(program: string, args: string[], cwd: string): Promise<string> {
-  const child = Bun.spawn([program, ...args], { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
-  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  if (code !== 0) throw new Error(`${program} ${args.join(" ")} failed (exit ${code}): ${stderr.slice(-2000)}`);
-  return stdout.trim();
-}
-function files(directory: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(join(directory, entry.name)) : [join(directory, entry.name)]);
-}
-function expectNoKey(directory: string): void {
-  for (const path of files(directory)) if (lstatSync(path).isFile()) expect(readFileSync(path, "latin1").includes(key) ? path : "").toBe("");
-}
-const exitCode = async (run: RunRecord) => (await client().sandboxes.fromId(run.executor.runtime_id!)).poll();
+const client = (): ModalClient => connection.client ??= new sdk.ModalClient()
 
-function packageRoot(): string {
-  const directory = join(root, "package");
-  if (!existsSync(join(repository, "dist/worker.js"))) throw new Error("dist/worker.js is missing. Run bun run build before the Modal integration test.");
-  mkdirSync(join(directory, "dist"), { recursive: true });
-  const script = readFileSync(join(repository, "tests/fixtures/modal/opencode")).toString("base64");
-  writeFileSync(join(directory, "Dockerfile"), readFileSync(join(repository, "tests/fixtures/modal/Dockerfile"), "utf8").replace("@OPENCODE_BASE64@", script));
-  cpSync(join(repository, "dist/worker.js"), join(directory, "dist/worker.js"));
-  cpSync(join(repository, "plugins"), join(directory, "plugins"), { recursive: true });
-  return directory;
-}
-async function pinnedTarget(): Promise<string> {
-  const directory = join(root, "target");
-  await command("git", ["clone", "--quiet", target.url, directory], root);
-  await command("git", ["fetch", "--quiet", "origin", target.revision], directory);
-  await command("git", ["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", "FETCH_HEAD"], directory);
-  expect(await command("git", ["rev-parse", "HEAD"], directory)).toBe(target.revision);
-  return directory;
-}
-async function smallTarget(): Promise<string> {
-  const directory = join(root, "small");
-  mkdirSync(directory);
-  writeFileSync(join(directory, "Counter.sol"), "contract Counter { uint256 public count; }\n");
-  for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) await command("git", args, directory);
-  return directory;
+const asked = <A>(request: () => Promise<A>): Effect.Effect<A, string> => Effect.tryPromise({ try: request, catch: String })
+
+const git = Effect.fn("git")(function*(cwd: string, args: ReadonlyArray<string>) {
+  const child = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", env: GIT_ENVIRONMENT })
+  const [code, stdout, stderr] = yield* Effect.promise(() => Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]))
+  if (code !== 0) return yield* Effect.die(new Error(`git ${args.join(" ")} failed (exit ${code}): ${stderr.slice(-2000)}`))
+  return stdout.trim()
+})
+
+const files = (directory: string): Array<string> =>
+  readdirSync(directory, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? files(join(directory, entry.name)) : [join(directory, entry.name)])
+
+const expectNoKey = (directory: string): void => {
+  for (const path of files(directory)) {
+    if (lstatSync(path).isFile()) expect(readFileSync(path, "latin1").includes(KEY) ? path : "").toBe("")
+  }
 }
 
-let shared: Promise<Awaited<ReturnType<typeof createEngine>>> | undefined;
-let listing: ReturnType<typeof createEngine> | undefined;
-function engine() {
-  shared ??= (async () => {
-    const executor = modalExecutorOfTests({ NotFoundError, SandboxFilesystemFileTooLargeError, SandboxFilesystemNotFoundError })({ connect: client, packageRoot: packageRoot(), lives: "until-the-process-ends" });
-    const [pinned, small] = [await pinnedTarget(), await smallTarget()];
-    await initWorkspace(home);
-    writeFileSync(join(home, "ultrafuzz.toml"), [
-      "[defaults]", 'executor = "modal"', 'harness = "opencode"', 'model = "fake/fast"', 'audit_profile = "v2/property-specification-collaborative"',
-      "[modal]", `app = ${JSON.stringify(app)}`, "cpu = 1", "memory_mib = 1024", "timeout_seconds = 3600",
-      "[openrouter]", 'key_env = "ULTRAFUZZ_MODAL_TEST_KEY"',
-      "[repositories.target]", `url = ${JSON.stringify(pinned)}`,
-      "[repositories.small]", `url = ${JSON.stringify(small)}`, "",
-    ].join("\n"));
-    process.env.ULTRAFUZZ_MODAL_TEST_KEY = key;
-    await initWorkspace(listingHome);
-    cpSync(join(home, "ultrafuzz.toml"), join(listingHome, "ultrafuzz.toml"));
-    listing = createEngine(listingHome, async () => executor);
-    return createEngine(home, async () => executor);
-  })();
-  return shared;
-}
+const runsInTheRegistry = (): Array<string> => existsSync(join(home, "runs")) ? readdirSync(join(home, "runs")).filter((name) => RUN_ID.test(name)) : []
+
+const sandboxOf = (run: RunRecord) => Effect.promise(() => client().sandboxes.fromId(run.executor.runtime_id ?? ""))
+
+const exitCodeOf = (run: RunRecord) => Effect.flatMap(sandboxOf(run), (sandbox) => Effect.promise(() => sandbox.poll()))
+
+const nameOfVolume = (id: string, params?: { readonly version: 2 }) => Effect.map(Effect.promise(() => client().volumes.fromName(id, params)), (volume) => volume.name)
+
+const packageRoot = Effect.gen(function*() {
+  const directory = join(root, "package")
+  if (!existsSync(join(REPOSITORY, "dist/worker.js"))) {
+    return yield* Effect.die(new Error("dist/worker.js is missing. Run bun run build before the Modal integration test."))
+  }
+  mkdirSync(join(directory, "dist"), { recursive: true })
+  const script = readFileSync(join(REPOSITORY, "tests/fixtures/modal/opencode")).toString("base64")
+  writeFileSync(join(directory, "Dockerfile"), readFileSync(join(REPOSITORY, "tests/fixtures/modal/Dockerfile"), "utf8").replace("@OPENCODE_BASE64@", script))
+  cpSync(join(REPOSITORY, "dist/worker.js"), join(directory, "dist/worker.js"))
+  cpSync(join(REPOSITORY, "plugins"), join(directory, "plugins"), { recursive: true })
+  return directory
+})
+
+const pinnedTarget = Effect.gen(function*() {
+  const directory = join(root, "target")
+  yield* git(root, ["clone", "--quiet", TARGET.url, directory])
+  yield* git(directory, ["fetch", "--quiet", "origin", TARGET.revision])
+  yield* git(directory, ["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", "FETCH_HEAD"])
+  expect(yield* git(directory, ["rev-parse", "HEAD"])).toBe(TARGET.revision)
+  return directory
+})
+
+const smallTarget = Effect.gen(function*() {
+  const directory = join(root, "small")
+  mkdirSync(directory)
+  writeFileSync(join(directory, "Counter.sol"), "contract Counter { uint256 public count; }\n")
+  yield* git(directory, ["init", "-q"])
+  yield* git(directory, ["add", "."])
+  yield* git(directory, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"])
+  return directory
+})
+
+const sdkOfThisAccount = Layer.succeed(
+  ModalSdk,
+  ModalSdk.of({ client: Effect.try({ try: client, catch: (cause) => new ModalFailure({ message: sentenceOf(cause) }) }), errors: sdk })
+)
+
+const engineAt = (workspace: string, executor: Executor) =>
+  Effect.provide(Effect.map(Engine, (engine) => engine), engineWith({ home: workspace, executors: ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executor)) }))
+
+const configOf = (targets: { readonly pinned: string; readonly small: string }): string =>
+  [
+    "[defaults]",
+    'executor = "modal"',
+    'harness = "opencode"',
+    'model = "fake/fast"',
+    'audit_profile = "v2/property-specification-collaborative"',
+    "[modal]",
+    `app = ${JSON.stringify(APP)}`,
+    "cpu = 1",
+    "memory_mib = 1024",
+    "timeout_seconds = 3600",
+    "[openrouter]",
+    `key_env = "${KEY_VARIABLE}"`,
+    "[repositories.target]",
+    `url = ${JSON.stringify(targets.pinned)}`,
+    "[repositories.small]",
+    `url = ${JSON.stringify(targets.small)}`,
+    ""
+  ].join("\n")
+
+const twoWorkspacesOnOneExecutor = Effect.gen(function*() {
+  const executor = yield* Effect.provideService(makeModalExecutor, PackageRoot, yield* packageRoot)
+  const pinned = yield* pinnedTarget
+  const small = yield* smallTarget
+  yield* (yield* workspaceAt(home)).init
+  writeFileSync(join(home, "ultrafuzz.toml"), configOf({ pinned, small }))
+  yield* (yield* workspaceAt(listingHome)).init
+  cpSync(join(home, "ultrafuzz.toml"), join(listingHome, "ultrafuzz.toml"))
+  return { ultrafuzz: yield* engineAt(home, executor), listing: yield* engineAt(listingHome, executor) }
+}).pipe(Effect.provide(Layer.merge(BunFileSystem.layer, sdkOfThisAccount)))
+
+const engines = Effect.runSync(Effect.cached(twoWorkspacesOnOneExecutor))
+
+const lastOutputOf = Effect.fn("lastOutputOf")(function*(sandbox: Sandbox) {
+  const printed: Array<string> = []
+  const tail = asked(async () => {
+    for await (const entry of sandbox.logs.tail({ entries: 80 })) printed.push(entry.message)
+  })
+  yield* Effect.catch(tail, (error) => Effect.sync(() => printed.push(`(no logs: ${error})\n`)))
+  return printed.join("")
+})
+
+const reportOfUnfinishedRun = Effect.fn("reportOfUnfinishedRun")(function*(id: string, sandbox: Option.Option<Sandbox>) {
+  const state = Option.isNone(sandbox) ? "no sandbox" : yield* Effect.match(asked(() => sandbox.value.poll()), {
+    onFailure: (error) => `unknown: ${error}`,
+    onSuccess: (code) => code === null ? "running" : `ended with code ${code}`
+  })
+  const printed = Option.isNone(sandbox) ? "" : yield* lastOutputOf(sandbox.value)
+  const local = [join(home, "runs", id, "run.json"), join(home, "runs", id, "collected/raw/worker.log")]
+    .filter((path) => existsSync(path))
+    .map((path) => `${path}:\n${readFileSync(path, "utf8").slice(-4000)}`)
+  yield* Console.error(`--- run ${id}, sandbox ${Option.isNone(sandbox) ? "none" : sandbox.value.sandboxId}: ${state}\n${printed}\n${local.join("\n")}`)
+})
+
+const stopped = Effect.fn("stopped")(function*(sandbox: Sandbox) {
+  if ((yield* asked(() => sandbox.poll())) === null) yield* asked(() => sandbox.terminate())
+})
+
+const sandboxAndVolumeRemoved = Effect.fn("sandboxAndVolumeRemoved")(function*(id: string) {
+  const sandbox = yield* Effect.option(asked(() => client().sandboxes.fromName(APP, id, { includeTerminated: true })))
+  if (progress.passed < 3) yield* reportOfUnfinishedRun(id, sandbox)
+  if (Option.isSome(sandbox)) yield* Effect.catch(stopped(sandbox.value), (error) => Console.error(`Could not stop the sandbox of run ${id}: ${error}`))
+  yield* Effect.catch(asked(() => client().volumes.delete(id, { allowMissing: true })), (error) => Console.error(`Could not delete Modal Volume ${id}: ${error}`))
+})
+
+const runsOfTheFirstWorkspaceRemoved = Effect.gen(function*() {
+  yield* Effect.forEach(new Set([...launched, ...runsInTheRegistry()]), sandboxAndVolumeRemoved, { concurrency: 1 })
+  rmSync(root, { recursive: true, force: true })
+})
 
 afterAll(async () => {
-  if (!enabled) return;
-  const registered = existsSync(join(home, "runs")) ? readdirSync(join(home, "runs")).filter(name => /^\d{8}-\d{6}-[a-f0-9]{8}$/.test(name)) : [];
-  for (const id of new Set([...launched, ...registered])) {
-    let sandbox;
-    try { sandbox = await client().sandboxes.fromName(app, id, { includeTerminated: true }); } catch {}
-    if (passed < 3) {
-      const state = sandbox ? await sandbox.poll().then(code => code === null ? "running" : `ended with code ${code}`, error => `unknown: ${error}`) : "no sandbox";
-      const printed: string[] = [];
-      try { if (sandbox) for await (const entry of sandbox.logs.tail({ entries: 80 })) printed.push(entry.message); } catch (error) { printed.push(`(no logs: ${error})\n`); }
-      const local = [join(home, "runs", id, "run.json"), join(home, "runs", id, "collected/raw/worker.log")].filter(path => existsSync(path)).map(path => `${path}:\n${readFileSync(path, "utf8").slice(-4000)}`);
-      console.error(`--- run ${id}, sandbox ${sandbox?.sandboxId ?? "none"}: ${state}\n${printed.join("")}\n${local.join("\n")}`);
-    }
-    try { if (sandbox && await sandbox.poll() === null) await sandbox.terminate(); } catch (error) { console.error(`Could not stop the sandbox of run ${id}: ${error}`); }
-    await client().volumes.delete(id, { allowMissing: true }).catch(error => console.error(`Could not delete Modal Volume ${id}: ${error}`));
+  if (enabled) await Effect.runPromise(runsOfTheFirstWorkspaceRemoved)
+}, 10 * MINUTE)
+
+const appears = Effect.fn("appears")(function*(sandbox: Sandbox, path: string) {
+  for (let attempt = 0; attempt < 90; attempt++) {
+    if (yield* Effect.promise(() => sandbox.filesystem.stat(path).then(() => true, () => false))) return true
+    yield* Effect.sleep("2 seconds")
   }
-  delete process.env.ULTRAFUZZ_MODAL_TEST_KEY;
-  rmSync(root, { recursive: true, force: true });
-}, 10 * minutes);
+  return false
+})
 
-describe.skipIf(!enabled)("Modal executor on a real Modal account", () => {
-  test("a run on a real public target ends with a local report and no publication", async () => {
-    const ultrafuzz = await engine();
-    const run = await ultrafuzz.launch({ repository: "target", label: "smoke" });
-    launched.push(run.id);
-    expect(run.source.commit).toBe(target.revision);
-    expect(run).toMatchObject({ state: "running", executor: { name: "modal", app, volume_name: run.id }, publication: { state: "disabled" } });
-    expect(run.executor.runtime_id).toMatch(/^sb-/);
-    expect((await client().sandboxes.fromName(app, run.id, { includeTerminated: true })).sandboxId).toBe(run.executor.runtime_id!);
-    expect((await client().volumes.fromName(run.id, { version: 2 })).name).toBe(run.id);
+const live = it.liveLayer(Layer.mergeAll(ProcessConsole, Layer.succeed(Logger.LogToStderr, true), Layer.succeed(HostEnvironment, HOST_ENVIRONMENT)))
 
-    const done = await ultrafuzz.wait(run.id);
-    first = done;
-    expect(done).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, session_id: "ses_modaltest", publication: { state: "disabled", pr_url: null } });
-    expect(done.harness.version).toBe("0.0.0-test");
-    expect(done.collection).toMatchObject({ state: "collected", path: join(home, "runs", run.id, "artifacts") });
-    const report = readFileSync(done.collection.report!, "utf8");
-    expect(report).toContain("# Test report");
-    expect(report).toContain("foundry.toml");
-    expect(Number(report.match(/Solidity files: (\d+)/)?.[1])).toBeGreaterThan(0);
-    expect(report).toContain("User: 10001");
-    expect(report).toContain("Link: made");
-    expect(done.omitted.map(item => item.path)).toContain("raw/outside-link");
-    expect(readdirSync(join(home, "runs", run.id, "collected/raw"))).not.toContain("outside-link");
-    expect(readdirSync(join(home, "runs", run.id, "collected/raw"))).toContain("report.md");
-    expect(report).toContain("Exec in workspace: ok");
-    expect(report).toContain("Exec in home: ok");
-    expect(report).toContain("Lock: ok");
-    expect(report).toContain("Database: wal");
-    expect(done.usage).toEqual({ input_tokens: 10, output_tokens: 5, cost_usd: 0.25, cost_provenance: expect.stringContaining("OpenCode native") });
-    expect(readFileSync(join(home, "runs", run.id, "collected/raw/sessions/ses_modaltest.json"), "utf8")).toContain('"type":"step-finish"');
-    expect(done.omitted.map(item => item.path).filter(path => path.startsWith("raw/sessions"))).toEqual([]);
-    expectNoKey(join(home, "runs", run.id));
-    expect(await exitCode(done)).toBe(0);
-    expect((await client().volumes.fromName(run.id)).name).toBe(run.id);
-    passed++;
-  }, 30 * minutes);
+const onModal = enabled ? live : live.skip
 
-  test("recover rebuilds a lost registry entry from the Volume", async () => {
-    expect(first).toBeDefined();
-    const ultrafuzz = await engine(), id = first!.id;
-    rmSync(join(home, "runs", id), { recursive: true });
-    expect((await ultrafuzz.list()).map(run => run.id)).not.toContain(id);
-    const [recovered] = await ultrafuzz.recover(id);
-    expect(recovered).toMatchObject({ id, state: "finished", status: "succeeded", end: "completed", collection: { state: "pending", path: null, report: null } });
-    const collected = await ultrafuzz.status(id);
-    expect(collected.collection.state).toBe("collected");
-    expect(readFileSync(collected.collection.report!, "utf8")).toContain("foundry.toml");
-    expect(collected.omitted.map(item => item.path)).toContain("raw/outside-link");
+onModal("a run on a real public target ends with a local report and no publication", () =>
+  Effect.gen(function*() {
+    const { ultrafuzz } = yield* engines
+    const run = yield* ultrafuzz.launch({ repository: "target", label: "smoke" })
+    launched.push(run.id)
+    expect(run.source.commit).toBe(TARGET.revision)
+    expect(run).toMatchObject({ state: "running", executor: { name: "modal", app: APP, volume_name: run.id }, publication: { state: "disabled" } })
+    expect(run.executor.runtime_id).toMatch(/^sb-/)
+    const named = yield* Effect.promise(() => client().sandboxes.fromName(APP, run.id, { includeTerminated: true }))
+    expect<string | null>(named.sandboxId).toBe(run.executor.runtime_id)
+    expect(yield* nameOfVolume(run.id, { version: 2 })).toBe(run.id)
 
-    const other = await listing!;
-    expect((await other.recover()).map(run => run.id)).toContain(id);
-    expect((await other.list()).map(run => run.id)).toContain(id);
-    expect(readdirSync(join(home, "runs")).filter(name => /^\d{8}-\d{6}-[a-f0-9]{8}$/.test(name)).sort()).toEqual([...launched].sort());
-    expect((await client().volumes.fromName(id)).name).toBe(id);
-    passed++;
-  }, 20 * minutes);
+    const done = yield* ultrafuzz.wait(run.id)
+    progress.first = done
+    expect(done).toMatchObject({
+      state: "finished",
+      status: "succeeded",
+      end: "completed",
+      exit_code: 0,
+      session_id: "ses_modaltest",
+      publication: { state: "disabled", pr_url: null }
+    })
+    expect(done.harness.version).toBe("0.0.0-test")
+    expect(done.collection).toMatchObject({ state: "collected", path: join(home, "runs", run.id, "artifacts") })
+    const report = readFileSync(done.collection.report ?? "", "utf8")
+    expect(report).toContain("# Test report")
+    expect(report).toContain("foundry.toml")
+    expect(Number(report.match(/Solidity files: (\d+)/)?.[1])).toBeGreaterThan(0)
+    expect(report).toContain("User: 10001")
+    expect(report).toContain("Link: made")
+    expect(done.omitted.map((item) => item.path)).toContain("raw/outside-link")
+    expect(readdirSync(join(home, "runs", run.id, "collected/raw"))).not.toContain("outside-link")
+    expect(readdirSync(join(home, "runs", run.id, "collected/raw"))).toContain("report.md")
+    expect(report).toContain("Exec in workspace: ok")
+    expect(report).toContain("Exec in home: ok")
+    expect(report).toContain("Lock: ok")
+    expect(report).toContain("Database: wal")
+    expect(done.usage).toEqual({ input_tokens: 10, output_tokens: 5, cost_usd: 0.25, cost_provenance: expect.stringContaining("OpenCode native") })
+    expect(readFileSync(join(home, "runs", run.id, "collected/raw/sessions/ses_modaltest.json"), "utf8")).toContain('"type":"step-finish"')
+    expect(done.omitted.map((item) => item.path).filter((path) => path.startsWith("raw/sessions"))).toEqual([])
+    expectNoKey(join(home, "runs", run.id))
+    expect(yield* exitCodeOf(done)).toBe(0)
+    expect(yield* nameOfVolume(run.id)).toBe(run.id)
+    progress.passed++
+  }), 30 * MINUTE)
 
-  test("a run that is cancelled in flight ends as cancelled and still collects its evidence", async () => {
-    const ultrafuzz = await engine();
-    const run = await ultrafuzz.launch({ repository: "small", label: "cancel", model: "fake/slow" });
-    launched.push(run.id);
-    const sandbox = await client().sandboxes.fromId(run.executor.runtime_id!);
-    let started = false;
-    for (let attempt = 0; attempt < 90 && !started; attempt++) {
-      started = await sandbox.filesystem.stat("/run-data/outputs/raw/notes.md").then(() => true, () => false);
-      if (!started) await Bun.sleep(2000);
-    }
-    expect(started).toBe(true);
-    expect((await ultrafuzz.status(run.id)).state).toBe("running");
+onModal("recover rebuilds a lost registry entry from the Volume, and the listing form of recover finds the run from a second workspace", () =>
+  Effect.gen(function*() {
+    expect(progress.first).toBeDefined()
+    const { listing, ultrafuzz } = yield* engines
+    const id = progress.first?.id ?? ""
+    rmSync(join(home, "runs", id), { recursive: true })
+    expect((yield* ultrafuzz.list).map((run) => run.id)).not.toContain(id)
+    const [recovered] = yield* ultrafuzz.recover({ id })
+    expect(recovered).toMatchObject({ id, state: "finished", status: "succeeded", end: "completed", collection: { state: "pending", path: null, report: null } })
+    const collected = yield* ultrafuzz.status(id)
+    expect(collected.collection.state).toBe("collected")
+    expect(readFileSync(collected.collection.report ?? "", "utf8")).toContain("foundry.toml")
+    expect(collected.omitted.map((item) => item.path)).toContain("raw/outside-link")
 
-    const requested = Date.now();
-    expect((await ultrafuzz.cancel(run.id)).end).toBe("cancelled");
-    const done = await ultrafuzz.wait(run.id);
-    expect(Date.now() - requested).toBeLessThan(4 * minutes);
-    expect(done).toMatchObject({ state: "finished", status: "failed", end: "cancelled", continuation: null, collection: { state: "collected", report: null } });
-    expect(readFileSync(join(home, "runs", run.id, "collected/raw/notes.md"), "utf8")).toBe("started\n");
-    expect(readFileSync(join(home, "runs", run.id, "collected/raw/transcript.jsonl"), "utf8")).toContain("ses_modaltest");
-    expectNoKey(join(home, "runs", run.id));
-    expect(await exitCode(done)).toBe(0);
-    expect((await client().volumes.fromName(run.id)).name).toBe(run.id);
-    passed++;
-  }, 20 * minutes);
-});
+    expect((yield* listing.recover()).map((run) => run.id)).toContain(id)
+    expect((yield* listing.list).map((run) => run.id)).toContain(id)
+    expect(runsInTheRegistry().sort()).toEqual([...launched].sort())
+    expect(yield* nameOfVolume(id)).toBe(id)
+    progress.passed++
+  }), 20 * MINUTE)
+
+onModal("a run that is cancelled in flight ends as cancelled and still collects its evidence", () =>
+  Effect.gen(function*() {
+    const { ultrafuzz } = yield* engines
+    const run = yield* ultrafuzz.launch({ repository: "small", label: "cancel", model: "fake/slow" })
+    launched.push(run.id)
+    expect(yield* appears(yield* sandboxOf(run), "/run-data/outputs/raw/notes.md")).toBe(true)
+    expect((yield* ultrafuzz.status(run.id)).state).toBe("running")
+
+    const requested = yield* Clock.currentTimeMillis
+    expect((yield* ultrafuzz.cancel(run.id)).end).toBe("cancelled")
+    const done = yield* ultrafuzz.wait(run.id)
+    expect((yield* Clock.currentTimeMillis) - requested).toBeLessThan(4 * MINUTE)
+    expect(done).toMatchObject({ state: "finished", status: "failed", end: "cancelled", continuation: null, collection: { state: "collected", report: null } })
+    expect(readFileSync(join(home, "runs", run.id, "collected/raw/notes.md"), "utf8")).toBe("started\n")
+    expect(readFileSync(join(home, "runs", run.id, "collected/raw/transcript.jsonl"), "utf8")).toContain("ses_modaltest")
+    expectNoKey(join(home, "runs", run.id))
+    expect(yield* exitCodeOf(done)).toBe(0)
+    expect(yield* nameOfVolume(run.id)).toBe(run.id)
+    progress.passed++
+  }), 20 * MINUTE)
