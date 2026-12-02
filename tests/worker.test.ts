@@ -2387,6 +2387,63 @@ live("the sessions of OpenCode are read from a copy that only the worker can rea
     expect(snapshot.query("SELECT id FROM session").all()).toEqual([{ id: "ses_in_the_log" }])
   }), 20_000)
 
+const notExportedBecause = (sentence: string): string => `Session export incomplete; native state retained in the run store: Error: ${sentence}\n`
+
+live("a session database of OpenCode above 1024 MiB is not copied: the sessions are not exported, no copy is left in the run store, and the worker completes", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRunThatExports(({ root, raw }) => `truncate -s 1073741825 '${root}/${SESSION_DATABASE}'; ${reportIn(raw)}`)
+    yield* fs.makeDirectory(dirname(join(staged.root, SESSION_DATABASE)), { recursive: true })
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      notExportedBecause(`Refused to copy a file of the session database above 1024 MiB: ${join(staged.root, SESSION_DATABASE)}`)
+    )
+    expect(yield* fs.readDirectory(join(staged.root, "state"))).toEqual(["home"])
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+const whereTimePassesAtEachReadOf = (path: string, passes: Effect.Effect<void>): Layer.Layer<FileSystem.FileSystem> =>
+  Layer.provide(
+    Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (files) => ({
+        ...files,
+        open: (opened: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) =>
+          opened !== path ? files.open(opened, options) : Effect.map(files.open(opened, options), (file): FileSystem.File => ({
+            [FileSystem.FileTypeId]: FileSystem.FileTypeId,
+            stat: file.stat,
+            sync: file.sync,
+            seek: (offset, from) => file.seek(offset, from),
+            read: (buffer, read) => file.read(buffer, read),
+            readAlloc: (size, read) => Effect.andThen(passes, file.readAlloc(size, read)),
+            truncate: (length) => file.truncate(length),
+            write: (buffer) => file.write(buffer),
+            writeAll: (buffer) => file.writeAll(buffer)
+          }))
+      }))
+    ),
+    BunFileSystem.layer
+  )
+
+timed("the copy of the session database of OpenCode has 10 seconds: a copy that does not end by then is stopped, the sessions are not exported, no copy is left in the run store, and the worker completes", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRunThatExports(({ raw }) => reportIn(raw))
+    yield* openCodeSessions(staged.root, ["ses_test"])
+    const database = join(staged.root, SESSION_DATABASE)
+    const record = yield* workerOn(staged, { files: whereTimePassesAtEachReadOf(database, time.advance("10 seconds")) })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      notExportedBecause(`The copy of the session database did not end in 10 seconds and was stopped: ${database}`)
+    )
+    expect(yield* fs.readDirectory(join(staged.root, "state"))).toEqual(["home"])
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
 const whereOnePathLooksLikeAFile = (path: string, regular: string): Layer.Layer<FileSystem.FileSystem> =>
   Layer.provide(
     Layer.effect(FileSystem.FileSystem, Effect.map(FileSystem.FileSystem, (files) => ({ ...files, lstat: (looked: string) => files.lstat(reaches(looked, path) ? regular : looked) }))),

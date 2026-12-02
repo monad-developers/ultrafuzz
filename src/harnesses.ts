@@ -7,6 +7,7 @@ import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
 import { LOGIN_FILE, LOGIN_FILE_LIMIT_BYTES, tokenValuesOf } from "./codex-login"
 import type { ExportChildFailure, FileStep } from "./export-child"
 import {
+  BYTES_PER_MEBIBYTE,
   copyOneFileOrLink,
   failInSystemWords,
   FileSystemFailure,
@@ -301,19 +302,34 @@ interface SessionExportRun {
 }
 
 const COPY_CHUNK_BYTES = 1024 * 1024
+const SESSION_STORE_FILE_LIMIT_MIB = 1024
+const SESSION_STORE_COPY_LIMIT_MS = 10_000
+
+const notCopied = (reason: string): FileSystemFailure => new FileSystemFailure({ reason, cause: new Error(reason) })
+
+const tooLargeToCopy = (path: string): FileSystemFailure => notCopied(`Refused to copy a file of the session database above ${SESSION_STORE_FILE_LIMIT_MIB} MiB: ${path}`)
 
 const copiedFromRegularFile = Effect.fn("Harnesses.copiedFromRegularFile")(
-  function*(from: string, to: string) {
+  function*(file: { readonly from: string; readonly to: string }, until: number) {
     const fs = yield* FileSystem.FileSystem
+    const { from, to } = file
+    const limit = SESSION_STORE_FILE_LIMIT_MIB * BYTES_PER_MEBIBYTE
     const seen = yield* ifPresent(fs.lstat(from))
     if (Option.isNone(seen)) return false
     if (seen.value.type !== "File") return yield* notRegularFile(from)
     const source = yield* fs.open(from, { flag: "r+", noFollow: true })
-    if ((yield* source.stat).type !== "File") return yield* notRegularFile(from)
+    const opened = yield* source.stat
+    if (opened.type !== "File") return yield* notRegularFile(from)
+    if (Number(opened.size) > limit) return yield* tooLargeToCopy(from)
     const copy = yield* fs.open(to, { flag: "wx", mode: OWNER_ONLY_FILE })
-    for (;;) {
+    for (let copied = 0;;) {
+      if ((yield* Clock.currentTimeMillis) >= until) {
+        return yield* notCopied(`The copy of the session database did not end in ${SESSION_STORE_COPY_LIMIT_MS / 1000} seconds and was stopped: ${from}`)
+      }
       const chunk = yield* source.readAlloc(COPY_CHUNK_BYTES)
       if (Option.isNone(chunk)) return true
+      copied += chunk.value.length
+      if (copied > limit) return yield* tooLargeToCopy(from)
       yield* copy.writeAll(chunk.value)
     }
   },
@@ -326,13 +342,14 @@ const FILES_THAT_HOLD_THE_SESSIONS = ["", "-journal", "-wal"]
 
 const privateCopyOfSessionStore = Effect.fn("Harnesses.privateCopyOfSessionStore")(function*(databasePath: string, besideSnapshot: string) {
   const fs = yield* FileSystem.FileSystem
+  const until = (yield* Clock.currentTimeMillis) + SESSION_STORE_COPY_LIMIT_MS
   const directory = yield* Effect.acquireRelease(
     failInSystemWords(fs.makeTempDirectory({ directory: besideSnapshot, prefix: "opencode-store-" })),
     (made) => fs.remove(made, { recursive: true, force: true }).pipe(Effect.timeoutOption(TEMPORARY_FILE_REMOVAL_LIMIT), Effect.ignore)
   )
   const copy = join(directory, DATABASE_FILE)
   for (const suffix of FILES_THAT_HOLD_THE_SESSIONS) {
-    const copied = yield* copiedFromRegularFile(`${databasePath}${suffix}`, `${copy}${suffix}`)
+    const copied = yield* copiedFromRegularFile({ from: `${databasePath}${suffix}`, to: `${copy}${suffix}` }, until)
     if (!copied && suffix === "") return Option.none<string>()
   }
   return Option.some(copy)
