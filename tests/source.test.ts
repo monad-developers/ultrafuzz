@@ -367,7 +367,7 @@ live("the paths of the commit that a snapshot leaves out are named at every dept
     expect(snapshot.excluded).toEqual([".npmrc", "packages/a/.cache", "packages/a/.env", "packages/b/node_modules"])
     expect(entriesOf(snapshot.archive).filter((name) => !name.endsWith("/"))).toEqual(["./packages/a/index.js"])
     const dependency = yield* staging.prepareDependency({ repository, revision: undefined, destination: join(root, "dependency") })
-    expect(yield* fs.readDirectory(join(dependency.checkout, "packages/a"))).toEqual(["index.js"])
+    expect(sorted(yield* fs.readDirectory(dependency.checkout, { recursive: true }))).toEqual(["packages", "packages/a", "packages/a/index.js", "packages/b"])
   }))
 
 live("a snapshot and a dependency hold the submodules of their commit, without the git directory, and each resolves its own revision", () =>
@@ -403,10 +403,16 @@ live("the hash of a staged input is of the bytes of a file, or of the names and 
     const staging = yield* stagingOperations
     const root = yield* temporaryDirectory
     const tree = join(root, "input-tree")
+    const bare = join(root, "bare-tree")
     yield* written(root, { files: { "report.md": "Prior properties\n" } })
     yield* written(tree, { files: { ".git/config": "credential=fixture\n", ".env": "SECRET=fixture\n" }, links: { "data-link": "data.bin" } })
-    yield* fs.writeFile(join(tree, "data.bin"), Uint8Array.from([0, 255, 2]))
-    const inputs = [{ name: "properties", path: join(root, "report.md"), source_run: "prior-run" }, { name: "library", path: tree }]
+    yield* written(bare, { links: { "data-link": "data.bin" } })
+    for (const directory of [tree, bare]) yield* fs.writeFile(join(directory, "data.bin"), Uint8Array.from([0, 255, 2]))
+    const inputs = [
+      { name: "properties", path: join(root, "report.md"), source_run: "prior-run" },
+      { name: "library", path: tree },
+      { name: "bare", path: bare }
+    ]
     const first = yield* staging.stageInputs({ inputs, destination: join(root, "reference-one") })
     expect(yield* staging.stageInputs({ inputs, destination: join(root, "reference-two") })).toEqual(first)
     expect(first[0]).toEqual({
@@ -416,6 +422,7 @@ live("the hash of a staged input is of the bytes of a file, or of the names and 
       sha256: createHash("sha256").update("Prior properties\n").digest("hex")
     })
     expect(sorted(yield* fs.readDirectory(join(root, "reference-one/library")))).toEqual(["data-link", "data.bin"])
+    expect(first[2]?.sha256).toBe(first[1]?.sha256)
     yield* fs.writeFileString(join(tree, "extra"), "new data")
     expect((yield* staging.stageInputs({ inputs, destination: join(root, "reference-three") }))[1]?.sha256).not.toBe(first[1]?.sha256)
     expect(first[1]?.sha256).toMatch(/^[a-f0-9]{64}$/)
@@ -464,9 +471,11 @@ live("a tracked link into the git directory is refused by name, and a source URL
     const { root, repository } = yield* repositoryOf({ links: { metadata: ".git/config" } })
     expect(yield* refusalOf(staging.prepareSource({ repository, revision: undefined, destination: join(root, "snapshot") }))).toBe(`Input symlink metadata ${ESCAPES}`)
     const withCredentials = "https://user:fixture-token@example.invalid/source.git"
+    const git = yield* fakeTool({ name: "git" })
     expect(yield* refusalOf(staging.prepareSource({ repository: withCredentials, revision: undefined, destination: join(root, "url") }))).toBe(
       "Source URL must not contain credentials; use the host Git credential helper"
     )
+    expect(yield* git.calls).toEqual([])
   }))
 
 live("a tracked link into a directory that the snapshot leaves out is kept in a snapshot and refused in a dependency; a link that leaves the tree is refused in a snapshot, by name", () =>
