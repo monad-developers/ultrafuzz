@@ -782,6 +782,28 @@ timed("on the Docker and the Modal executor, a store that was made again under t
     expect((yield* registry.read(MODAL_RUN)).cleanup).toMatchObject({ state: "failed", deleted_at: null, resources: [{ outcome: "retained" }] })
   }))
 
+const LATER_MODAL_RUN = "20261130-120000-0badc0de"
+
+const LEFT_WITHOUT_CREDENTIALS = "The credentials of the modal executor were not found. Cleanup leaves the runs of that executor as they are."
+
+timed("without Modal credentials, a dry run and a pass leave every old Modal run with one line on stderr, write nothing to their records, send Modal no request, and the pass still removes the Docker store", () =>
+  Effect.gen(function*() {
+    const { docker, home, modal, ofModal, registry, retention } = yield* onRealExecutors
+    yield* writeRecord(home, { ...ofModal, id: LATER_MODAL_RUN, executor: { ...ofModal.executor, volume_name: LATER_MODAL_RUN } })
+    modal.profile = {}
+    const before = [yield* textOfRecord(home, MODAL_RUN), yield* textOfRecord(home, LATER_MODAL_RUN)]
+    const left = [[MODAL_RUN, "kept", "the credentials of the executor were not found", undefined], [LATER_MODAL_RUN, "kept", "the credentials of the executor were not found", undefined]]
+    const dry = yield* printedBy(retention.cleanup({ dryRun: true }))
+    expect(dry.value.selected.map((run) => [run.id, run.outcome, run.reason, run.error])).toEqual([[DOCKER_RUN, "would-delete", undefined, undefined], ...left])
+    expect(dry.lines).toEqual([LEFT_WITHOUT_CREDENTIALS])
+    const pass = yield* printedBy(retention.cleanup({ dryRun: false }))
+    expect(pass.value.selected.map((run) => [run.id, run.outcome, run.reason, run.error])).toEqual([[DOCKER_RUN, "deleted", undefined, undefined], ...left])
+    expect(pass.lines).toEqual([LEFT_WITHOUT_CREDENTIALS])
+    expect([docker.volumes.has(DOCKER_NAME), modal.stores.has(MODAL_RUN), modal.deletesById, modal.volumeRequests, modal.lookups]).toEqual([false, true, [], [], []])
+    expect([yield* textOfRecord(home, MODAL_RUN), yield* textOfRecord(home, LATER_MODAL_RUN)]).toEqual(before)
+    expect((yield* registry.read(DOCKER_RUN)).cleanup?.state).toBe("deleted")
+  }))
+
 timed("a Modal run from before the Volume ID was recorded is kept with the reason, by the dry run and by the pass, and Modal is not asked", () =>
   Effect.gen(function*() {
     yield* timeIs(NOW)

@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { join, resolve } from "node:path"
 import { Clock, Deferred, Effect, FileSystem, Layer, Option } from "effect"
 import { FirstRetryDelayMs, HostEnvironment } from "../src/engine"
-import { type Executor, ExecutorFailure, ExecutorRegistry, type Observation, type StoreIdentity } from "../src/executor"
+import { CredentialsNotFound, type Executor, ExecutorFailure, ExecutorRegistry, type Observation, type StoreIdentity } from "../src/executor"
 import { signalExitCode, type StopSignal } from "../src/runtime"
 import { exitCode, Subprocess } from "../src/subprocess"
 import type { ExecutorName, RunRecord } from "../src/types"
@@ -1325,6 +1325,35 @@ live("cleanup ends with code 1 only when the removal of a selected run failed: a
     const unreachable = yield* cli(home, "cleanup", "--dry-run")
     expect([unreachable.code, unreachable.out.split("\n")[0]]).toEqual([1, `${id}  baseline  failed: ${STORE_FAILURE}`])
     expect((yield* Effect.provide(cli(home, "cleanup"), storesThat({ inspectStore: lastIsGone }).layer)).code).toBe(0)
+  }))
+
+live("cleanup without Modal credentials leaves the Modal runs with one line on stderr, removes the Docker store and ends with code 0", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const onModal = (run: string): RunRecord => ({
+      ...oldRun(home, { id: run }),
+      executor: { name: "modal", app: "ultrafuzz", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, volume_name: run, runtime_id: "sb-1", volume_id: "vo-1" }
+    })
+    yield* writeRecord(home, onModal(id))
+    yield* writeRecord(home, oldRun(home, { id: second }))
+    yield* writeRecord(home, onModal(third))
+    const withoutCredentials = Effect.fail(new ExecutorFailure({ cause: new CredentialsNotFound({ message: "Modal credentials were not found." }) }))
+    const stores = storesThat({ inspectStore: (record) => record.executor.name === "modal" ? withoutCredentials : Effect.succeed(Option.some(volumeOf(record.id))) })
+    const pass = yield* Effect.provide(cli(home, "cleanup"), stores.layer)
+    expect(pass).toEqual({
+      code: 0,
+      err: "The credentials of the modal executor were not found. Cleanup leaves the runs of that executor as they are.\n",
+      out: [
+        `${id}  baseline  kept: the credentials of the executor were not found`,
+        `${second}  baseline  deleted docker-volume ultrafuzz-${second}`,
+        `${third}  baseline  kept: the credentials of the executor were not found`,
+        "Cleanup. Retention period in days: 7. Selected: 3. Deleted: 1. Absent: 0. Kept: 2. Failed: 0. Not old enough: 0.",
+        ""
+      ].join("\n")
+    })
+    expect(stores.asked).toEqual([`inspect ${id}`, `inspect ${second}`, `remove ${second}`])
+    const registry = yield* registryAt(home)
+    expect([(yield* registry.read(id)).cleanup, (yield* registry.read(second)).cleanup?.state, (yield* registry.read(third)).cleanup]).toEqual([undefined, "deleted", undefined])
   }))
 
 const ENVELOPE_OF_A_RUN = ["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"]
