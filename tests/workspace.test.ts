@@ -693,6 +693,33 @@ live("the profiles of a new workspace are the three bundled profiles, each in th
     )
   }))
 
+const OLDER_PARETO = {
+  "profile.json": JSON.stringify({ name: "v2/pareto", description: "An older copy", harnesses: ["opencode"], available: true }),
+  "prompt.mdx": "The older prompt.\n",
+  "config/opencode.env.json": "{}\n",
+  "skills/pareto-security-review/SKILL.md": "The older skill.\n"
+}
+
+const NEW_IN_THE_PACKAGE = ["config/claude-code.env.json", "config/claude-code.json", "config/codex.toml", "skills/pareto-security-review/references/delegation.md"]
+
+live("init on a workspace with an older copy of Pareto v2 changes no file of the copy and adds the files that the copy does not have, so the copy still refuses Codex", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = join(yield* temporaryDirectory, "home")
+    const copy = join(home, "prompts", "v2", "pareto")
+    for (const [path, text] of Object.entries(OLDER_PARETO)) {
+      yield* fs.makeDirectory(join(copy, path, ".."), { recursive: true })
+      yield* fs.writeFileString(join(copy, path), text)
+    }
+    yield* (yield* workspaceAt(home)).init
+    for (const [path, text] of Object.entries(OLDER_PARETO)) expect([path, yield* fs.readFileString(join(copy, path))]).toEqual([path, text])
+    for (const path of NEW_IN_THE_PACKAGE) {
+      expect([path, yield* fs.readFileString(join(copy, path))]).toEqual([path, yield* fs.readFileString(join(bundledProfiles, "v2", "pareto", path))])
+    }
+    const load = Effect.provide(ProfileCatalog.use((catalog) => catalog.load("v2/pareto", "codex")), Layer.provide(ProfileCatalog.layer, WorkspaceHome.at(home)))
+    expect((yield* Effect.flip(load)).message).toBe("Profile v2/pareto does not support codex. Supported: opencode")
+  }))
+
 live("a workspace without a configuration file says to run init", () =>
   Effect.gen(function*() {
     const home = yield* temporaryDirectory

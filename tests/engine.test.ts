@@ -228,9 +228,12 @@ timed("a run ID as properties stages the collected report of that run as an inpu
 
 timed("a launch of a profile that requires properties without them, or for a harness that the profile does not support, is refused before the executor is asked", () =>
   Effect.gen(function*() {
-    const { cloud, launch, requested } = yield* local
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, launch, requested } = yield* local
     const withoutProperties = yield* Effect.flip(launch({ repository: "example", label: "no-input", audit_profile: "v2/stateful-fuzzing" }))
     expect(withoutProperties.message).toBe("v2/stateful-fuzzing requires --properties <file | run-id>.")
+    const forOneHarness = { name: "v2/pareto", description: "A copy that lists one harness", harnesses: ["opencode"], available: true }
+    yield* fs.writeFileString(join(home, "prompts/v2/pareto/profile.json"), JSON.stringify(forOneHarness))
     const otherHarness = yield* Effect.flip(launch({ repository: "example", label: "pareto", audit_profile: "v2/pareto", harness: "codex" }))
     expect(otherHarness.message).toBe("Profile v2/pareto does not support codex. Supported: opencode")
     expect([cloud.launches, requested]).toEqual([0, []])

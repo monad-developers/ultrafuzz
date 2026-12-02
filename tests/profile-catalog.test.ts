@@ -3,6 +3,7 @@ import { expect } from "bun:test"
 import { createHash } from "node:crypto"
 import { join } from "node:path"
 import { Effect, FileSystem, Layer } from "effect"
+import { parse as parseToml } from "smol-toml"
 import { WorkspaceHome } from "../src/home"
 import { ProfileCatalog, ProfileError } from "../src/profiles"
 import { HARNESSES } from "../src/types"
@@ -43,13 +44,13 @@ const catalogWith = Effect.fn("catalogWith")(function*(files: Readonly<Record<st
 })
 
 const goldenDigests = [
-  ["v2/pareto", "335e3e9054081e17ceeb6a13a2c2d59d2342bdb7eca77debdc81ee4da30be42c"],
+  ["v2/pareto", "a3fb1a7aee9e0cf4a024355ac7ac723f85de7cb1af54a607132f5aa209e1459b"],
   ["v2/property-specification-collaborative", "6c622cdd570447f323930a7d4338fc6d9b7c8853efcab879d468b17d0f3f6773"],
   ["v2/stateful-fuzzing", "ec46e3bb36f5af729f1db70280c1bd476097bd59166db66d9b3c3452c2fbbff8"]
 ] as const
 
 const goldenPrompts = [
-  ["v2/pareto", "e5a4fbb61f32aa622ed7eaf945fba808fd4f7998bad36df572530e3fbd4bb05d", "441363862ba38e3fcfe999da0a97d93a3a01090eeeb1b9bb1493442d46a0c9ec"],
+  ["v2/pareto", "f7dfe5136f66358a344f452febb3f69264a5073d63a907ae4f60d16d848890a7", "8d72cce2e46285cbcae48c6620c03ab5dba4d8db999994b798f37ff05a655d0b"],
   ["v2/property-specification-collaborative", "ec46d860e34ce317044a232bbaea1ec1ea812cb66915843e4a83e5b0d3312841", "2d4ad32acf67d91b0127e38deaf2aa42b661bd7e2a244be2e5841f93d8b54e4c"],
   ["v2/stateful-fuzzing", "db7ca99ac253f527341f7d88a3975c124d6800339832d8d28be01c07f76d57c9", "dbdbea8eb441ec42a8c767e3df425d455e7e8248a5f177c53b007cbf74a65e49"]
 ] as const
@@ -263,11 +264,11 @@ live("the bundled catalog has the three profiles, and a name that it does not ha
     expect(unknown.message).toBe("Unknown profile v2/property-specification. Run ultrafuzz profiles to list the installed profiles.")
   }))
 
-live("of the bundled profiles, Pareto is for OpenCode only, and only stateful fuzzing requires properties", () =>
+live("of the bundled profiles, each is for the three harnesses, and only stateful fuzzing requires properties", () =>
   Effect.gen(function*() {
     const catalog = yield* catalogAt(bundledProfiles)
-    expect((yield* catalog.load("v2/pareto", "opencode")).harnesses).toEqual(["opencode"])
-    expect((yield* Effect.flip(catalog.load("v2/pareto", "codex"))).message).toBe("Profile v2/pareto does not support codex. Supported: opencode")
+    for (const profile of yield* catalog.list) expect([profile.name, [...profile.harnesses].sort()]).toEqual([profile.name, ["claude-code", "codex", "opencode"]])
+    expect((yield* catalog.load("v2/pareto", "codex")).requires_properties).toBe(false)
     expect((yield* catalog.load("v2/property-specification-collaborative", "codex")).requires_properties).toBe(false)
     expect((yield* catalog.load("v2/stateful-fuzzing", "claude-code")).requires_properties).toBe(true)
   }))
@@ -342,6 +343,55 @@ live("the prompt of the collaborative profile names the skill, the shared log an
       expect(rendered).toContain("collaborative/shared-log.md")
       expect(rendered).toContain("Do not write `report.md` before the fan-in")
       expect(rendered).not.toMatch(UNFILLED_PLACEHOLDER)
+    }
+  }))
+
+const PARETO = "v2/pareto"
+
+const PARETO_SKILL = "skills/pareto-security-review"
+
+const DELEGATION = "references/delegation.md"
+
+live("the Pareto profile is for each harness and stages one set of files for all of them: one configuration for each harness, no file for a harness home, and one delegation reference that the skill and the prompt name", () =>
+  Effect.gen(function*() {
+    const catalog = yield* catalogAt(bundledProfiles)
+    const root = yield* temporaryDirectory
+    expect((yield* catalog.load(PARETO)).harnesses).toEqual(["opencode", "codex", "claude-code"])
+    const digests = new Set<string>()
+    for (const harness of HARNESSES) {
+      const staged = join(root, harness)
+      digests.add(yield* catalog.stage(yield* catalog.load(PARETO, harness), staged))
+      const text = yield* textFilesBelow(staged)
+      const read = (path: string): string => text.get(path) ?? ""
+      expect([...text.keys()].filter((path) => /^(config|files)\//.test(path))).toEqual(["config/claude-code.env.json", "config/claude-code.json", "config/codex.toml", "config/opencode.env.json"])
+      const flagsOfOpenCode: unknown = JSON.parse(read("config/opencode.env.json"))
+      expect(flagsOfOpenCode).toEqual({ OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX: "131072" })
+      const flagsOfClaudeCode: unknown = JSON.parse(read("config/claude-code.env.json"))
+      expect(flagsOfClaudeCode).toEqual({
+        CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
+        CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: "1",
+        CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS: "20",
+        CLAUDE_CODE_FORK_SUBAGENT: "0"
+      })
+      const settingsOfClaudeCode: unknown = JSON.parse(read("config/claude-code.json"))
+      expect(settingsOfClaudeCode).toEqual({ env: { BASH_DEFAULT_TIMEOUT_MS: "1800000", BASH_MAX_TIMEOUT_MS: "7200000" } })
+      expect({ ...parseToml(read("config/codex.toml")) }).toEqual({ features: { multi_agent: true }, agents: { max_threads: 20, max_depth: 1 } })
+      const delegation = read(`${PARETO_SKILL}/${DELEGATION}`)
+      expect(delegation.match(/^## .+$/gm)).toEqual(["## OpenCode", "## Claude Code", "## Codex"])
+      for (const tool of ["`task`", "`Agent`", "`spawn_agent`", "`wait_agent`", "`close_agent`"]) expect(delegation).toContain(tool)
+      expect(read(`${PARETO_SKILL}/SKILL.md`)).toContain(`(${DELEGATION})`)
+      expect(read("prompt.mdx")).toContain(`\`${DELEGATION}\``)
+    }
+    expect(digests.size).toBe(1)
+  }))
+
+live("the prompt of the Pareto profile gives each harness its own name, model and effort, and tells the coordinator to write them into the runtime settings of the review", () =>
+  Effect.gen(function*() {
+    const catalog = yield* catalogAt(bundledProfiles)
+    for (const name of HARNESSES) {
+      const rendered = yield* catalog.renderPrompt(yield* catalog.load(PARETO, name), { ...context, inputs: [], harness: { name, model: "vendor/model", effort: "max" } })
+      expect(rendered).toContain(`"harness": "${name}",\n  "model": "vendor/model",\n  "effort": "max"\n}`)
+      expect(rendered).toContain("set `harness`, `model` and `reasoning_effort` to the context's `harness`, `model` and `effort`")
     }
   }))
 
