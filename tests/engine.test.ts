@@ -191,6 +191,20 @@ timed("the prompt of a run names the harness, the model and the effort that the 
     expect(yield* promptedSettings(home, configured.id)).toEqual({ harness: "codex", model: "provider/example" })
   }))
 
+const asInitWroteIt = engineOnCloud({ config: "of-init" })
+
+timed("the configuration that init wrote, with a model and a repository added, launches Pareto v2 with OpenCode and the resources of the template on each executor", () =>
+  Effect.gen(function*() {
+    const { launch } = yield* asInitWroteIt
+    const docker = yield* launch({ repository: "example", label: "docker", key_env: KEY_VARIABLE })
+    expect(docker.profile.name).toBe("v2/pareto")
+    expect(docker.harness).toEqual({ name: "opencode", model: "provider/example", effort: undefined })
+    expect(docker.executor).toMatchObject({ name: "docker", cpu: 8, memory_mib: 65_536, timeout_seconds: 21_600 })
+    const modal = yield* launch({ repository: "example", label: "modal", key_env: KEY_VARIABLE, executor: "modal" })
+    expect(modal.profile.name).toBe("v2/pareto")
+    expect(modal.executor).toMatchObject({ name: "modal", app: "ultrafuzz", cpu: 8, memory_mib: 65_536, timeout_seconds: 86_100 })
+  }))
+
 const modalOnly = engineOnCloud({ defaults: 'executor="modal"\n', tables: MODAL_TABLE })
 
 timed("an executor without a table in the configuration is refused by launch and by recover, before an executor is asked", () =>
