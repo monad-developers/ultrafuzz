@@ -70,6 +70,7 @@ interface WorkerLimitValues {
   readonly stopGrace: Duration.Duration
   readonly syncTimeout: Duration.Duration
   readonly exportYieldInterval: Duration.Duration
+  readonly exportWrite: Duration.Duration
   readonly heartbeatInterval: Duration.Duration
   readonly exitAfterGrace: (code: number) => void
 }
@@ -79,6 +80,7 @@ export const WorkerLimits = Context.Reference<WorkerLimitValues>("ultrafuzz/Work
     stopGrace: Duration.minutes(5),
     syncTimeout: Duration.seconds(20),
     exportYieldInterval: Duration.millis(200),
+    exportWrite: Duration.seconds(20),
     heartbeatInterval: Duration.seconds(10),
     exitAfterGrace: (code) => {
       process.exit(code)
@@ -397,7 +399,11 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const groupKills: Array<Fiber.Fiber<void>> = []
   const outputs: { owner: "worker" | "harness" } = { owner: "worker" }
   const exportChild = (): ExportChild => ({ program: THIS_PROGRAM, below: job.output_dir, user: outputs.owner === "harness" ? harnessUser() : {} })
-  const writeAsOwner = (steps: ReadonlyArray<FileStep>) => Effect.suspend(() => Effect.provideService(writeByChild(exportChild(), steps), Subprocess, subprocess))
+  const writeAsOwner = (steps: ReadonlyArray<FileStep>, until = 0) =>
+    Effect.gen(function*() {
+      const limit = Duration.max(limits.exportWrite, Duration.millis(until - (yield* Clock.currentTimeMillis)))
+      return yield* writeByChild(exportChild(), { steps, limit })
+    }).pipe(Effect.provideService(Subprocess, subprocess))
   const events: Array<HarnessEvent> = []
   const baseline = new Map<string, string>()
   const stopRequested = (): boolean => stop.requestedAt !== undefined
@@ -659,7 +665,9 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       noticeStopMarker,
       Effect.sync(() => Math.min(currentExportDeadline(), exportStart + (stopRequested() ? SESSION_EXPORT_SHARE_AFTER_STOP_MS : SESSION_EXPORT_SHARE_MS)))
     )
-    const exported = yield* Effect.result(defectAsFailure(exportSessions({ context, currentDeadline, omit: (path, reason) => record.omitted.push({ path, reason }), write: writeAsOwner })))
+    const copiesATree = (steps: ReadonlyArray<FileStep>): boolean => steps.some((step) => step._tag === "CopyTree")
+    const writeInTime = (steps: ReadonlyArray<FileStep>) => copiesATree(steps) ? Effect.flatMap(currentDeadline, (deadline) => writeAsOwner(steps, deadline)) : writeAsOwner(steps)
+    const exported = yield* Effect.result(defectAsFailure(exportSessions({ context, currentDeadline, omit: (path, reason) => record.omitted.push({ path, reason }), write: writeInTime })))
     if (Result.isSuccess(exported)) record.usage = Option.getOrElse(exported.success, () => record.usage)
     else {
       yield* logBestEffort(`Session export incomplete; native state retained in the run store: ${asTheSystemPrintsIt(exported.failure)}`)
@@ -677,7 +685,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       raw,
       baseline,
       stopAt: currentExportDeadline(),
-      stop: { isDue, lookEvery: limits.exportYieldInterval }
+      stop: { isDue, lookEvery: limits.exportYieldInterval, killAfter: Duration.millis(KILL_AFTER_UNHEEDED_TERMINATE_MS) }
     }))
     if (Result.isFailure(asked)) {
       yield* logBestEffort(`Workspace export incomplete; source remains in the run store: ${asTheSystemPrintsIt(asked.failure)}`)

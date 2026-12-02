@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto"
 import { dirname, join, relative } from "node:path"
-import { Cause, Clock, Console, Deferred, type Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
+import { Cause, Clock, Console, Deferred, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
 import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, notRegularFile } from "./files"
 import { asThrownByTheSystem, pathExists } from "./harnesses"
 import type { WalkStep } from "./redaction"
@@ -255,6 +255,7 @@ export interface ExportChild {
 interface StopWatch {
   readonly isDue: Effect.Effect<boolean>
   readonly lookEvery: Duration.Duration
+  readonly killAfter: Duration.Duration
 }
 
 type Asked =
@@ -264,19 +265,35 @@ type Asked =
 const asWholeText = (stream: Stream.Stream<Uint8Array, { readonly reason: string }>) =>
   Effect.mapError(Stream.mkString(Stream.decodeText(stream)), (failure) => new ExportChildFailure({ message: failure.reason }))
 
-const askChild = Effect.fn("ExportChild.askChild")(function*(child: ExportChild, question: { readonly request: ExportRequest; readonly stop?: StopWatch }) {
+interface Question {
+  readonly request: ExportRequest
+  readonly limit?: Duration.Duration
+  readonly stop?: StopWatch
+}
+
+const askChild = Effect.fn("ExportChild.askChild")(function*(child: ExportChild, question: Question) {
   const subprocess = yield* Subprocess
   const handle = yield* Effect.mapError(
     subprocess.spawn([...child.program, EXPORT_CHILD_FLAG], { cwd: dirname(child.program[1]), env: {}, input: encodeRequest(question.request), ...child.user }),
     (failure) => new ExportChildFailure({ message: failure.reason })
   )
-  const stop = { asked: false }
-  const { stop: watch } = question
+  const stop: { asked: boolean; since: number | undefined } = { asked: false, since: undefined }
+  const ended = { atLimit: false }
+  const { limit, stop: watch } = question
+  if (limit !== undefined) {
+    const endAtLimit = Effect.suspend(() => {
+      ended.atLimit = true
+      return handle.signal("SIGKILL")
+    })
+    yield* Effect.forkScoped(Effect.andThen(Effect.sleep(limit), endAtLimit))
+  }
   if (watch !== undefined) {
     const look = Effect.gen(function*() {
       if (!(yield* watch.isDue)) return
+      const now = yield* Clock.currentTimeMillis
       stop.asked = true
-      yield* handle.signal("SIGTERM")
+      stop.since ??= now
+      yield* handle.signal(now - stop.since >= Duration.toMillis(watch.killAfter) ? "SIGKILL" : "SIGTERM")
     })
     yield* Effect.forkScoped(Effect.forever(Effect.andThen(Effect.sleep(watch.lookEvery), look)))
   }
@@ -285,14 +302,20 @@ const askChild = Effect.fn("ExportChild.askChild")(function*(child: ExportChild,
   const answer = yield* Effect.option(decodeAnswer(stdout))
   if (Option.isSome(answer)) return { _tag: "Answered", answer: answer.value } satisfies Asked
   if (stop.asked) return { _tag: "StoppedBeforeAnAnswer" } satisfies Asked
+  if (limit !== undefined && ended.atLimit) {
+    return yield* new ExportChildFailure({ message: `The export process gave no answer in ${Duration.toSeconds(limit)} seconds and was ended.` })
+  }
   const how = ending._tag === "Exited" ? `exit code ${ending.code}` : ending.signal
   return yield* new ExportChildFailure({ message: `The export process gave no answer (${how}): ${stderr.trim() || "no error output"}` })
 }, Effect.scoped)
 
 const misanswered = (request: string): ExportChildFailure => new ExportChildFailure({ message: `The export process gave no answer to ${request}.` })
 
-export const writeByChild = Effect.fn("ExportChild.writeByChild")(function*(child: ExportChild, steps: ReadonlyArray<FileStep>) {
-  const asked = yield* askChild(child, { request: { _tag: "Files", below: child.below, steps } })
+export const writeByChild = Effect.fn("ExportChild.writeByChild")(function*(
+  child: ExportChild,
+  write: { readonly steps: ReadonlyArray<FileStep>; readonly limit: Duration.Duration }
+) {
+  const asked = yield* askChild(child, { request: { _tag: "Files", below: child.below, steps: write.steps }, limit: write.limit })
   if (asked._tag === "Answered" && asked.answer._tag === "Written") return
   if (asked._tag === "Answered" && asked.answer._tag === "Refused") {
     return yield* new FileSystemFailure({ reason: asked.answer.message, code: asked.answer.code, cause: asked.answer.printed })

@@ -2124,6 +2124,60 @@ live("a named pipe that the harness left at the file of an exported session is n
     )
   }), 30_000)
 
+const EXPORT_CHILDREN_OF_A_RUN = ["the sessions", "the workspace", "usage.yml and run.yml"] as const
+
+const stoppedAtItsStart = (which: typeof EXPORT_CHILDREN_OF_A_RUN[number]) =>
+  Effect.gen(function*() {
+    const children = { started: 0 }
+    const stopped: Array<number> = []
+    yield* Effect.addFinalizer(() => Effect.sync(() => stopped.filter(isRunning).forEach((pid) => process.kill(pid, "SIGKILL"))))
+    const spawned = (spawn: { readonly command: ReadonlyArray<string>; readonly pid: number }): void => {
+      if (!spawn.command.includes("--export-as-harness-user") || EXPORT_CHILDREN_OF_A_RUN[children.started++] !== which) return
+      process.kill(spawn.pid, "SIGSTOP")
+      stopped.push(spawn.pid)
+    }
+    return { spawned, stopped }
+  })
+
+const NO_ANSWER_IN_HALF_A_SECOND = "The export process gave no answer in 0.5 seconds and was ended."
+
+live("an export child that a process of the harness user stopped during the write of the sessions is ended at its time limit: the sessions are not exported, and the worker completes", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    const child = yield* stoppedAtItsStart("the sessions")
+    const record = yield* workerOn(staged, { limits: { write: 500 }, spawned: child.spawned })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Session export incomplete; native state retained in the run store: ExportChildFailure: ${NO_ANSWER_IN_HALF_A_SECOND}\n`
+    )
+    expect(child.stopped.map(isRunning)).toEqual([false])
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("an export child that a process of the harness user stopped during the copy of the workspace is ended five seconds after the export limit: the export counts as stopped, and the worker completes", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => `echo changed > new.sol; ${reportIn(raw)}`)
+    const child = yield* stoppedAtItsStart("the workspace")
+    const record = yield* twoHoursLaterWhen(() => child.stopped.length > 0, workerOn(staged, { spawned: child.spawned }))
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toContainEqual(EXPORT_STOPPED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain("Workspace export stopped at the time limit.")
+    expect(yield* isThere(join(staged.raw, "workspace"))).toBe(false)
+    expect(child.stopped.map(isRunning)).toEqual([false])
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 30_000)
+
+live("an export child that a process of the harness user stopped during the last writes is ended at its time limit: the worker ends with the sentence, without a completion record", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    const child = yield* stoppedAtItsStart("usage.yml and run.yml")
+    const failure = yield* Effect.flip(workerOn(staged, { limits: { write: 500, exit: () => {} }, spawned: child.spawned }))
+    expect(failure.message).toBe(NO_ANSWER_IN_HALF_A_SECOND)
+    expect(child.stopped.map(isRunning)).toEqual([false])
+    expect(yield* isThere(join(staged.root, "complete.json"))).toBe(false)
+  }), 20_000)
+
 live("a named pipe at raw/transcript.jsonl is refused before any open: a process that waits at the pipe for a writer stays waiting", () =>
   Effect.gen(function*() {
     const staged = yield* openCodeRun(({ root, raw }) => {

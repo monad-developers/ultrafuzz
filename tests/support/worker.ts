@@ -6,7 +6,7 @@ import { c as createTar } from "tar"
 import { prepareHarness as prepareHarnessInEffect, WorkerEnvironment } from "../../src/harnesses"
 import { type AuthMode, type Route, routeOf } from "../../src/routes"
 import type { Stop } from "../../src/runtime"
-import { Subprocess } from "../../src/subprocess"
+import { type Command, Subprocess } from "../../src/subprocess"
 import type { Harness, RunRecord, WorkerJob } from "../../src/types"
 import * as Worker from "../../src/worker"
 import { neverStopped } from "./stop"
@@ -114,6 +114,7 @@ interface TestLimits {
   readonly exit?: (code: number) => void
   readonly breath?: number
   readonly heartbeat?: number
+  readonly write?: number
 }
 
 const limitsOf = (limits: TestLimits): Layer.Layer<never> =>
@@ -124,13 +125,22 @@ const limitsOf = (limits: TestLimits): Layer.Layer<never> =>
       syncTimeout: limits.sync === undefined ? defaults.syncTimeout : Duration.millis(limits.sync),
       exportYieldInterval: limits.breath === undefined ? defaults.exportYieldInterval : Duration.millis(limits.breath),
       heartbeatInterval: limits.heartbeat === undefined ? defaults.heartbeatInterval : Duration.millis(limits.heartbeat),
+      exportWrite: limits.write === undefined ? defaults.exportWrite : Duration.millis(limits.write),
       exitAfterGrace: limits.exit ?? defaults.exitAfterGrace
     }))
   )
 
 const SYNC_OF_THE_SYSTEM = "/usr/bin/sync"
 
-const syncRecordedIn = (bin: string): Layer.Layer<Subprocess> =>
+interface Spawn {
+  readonly command: Command
+  readonly env: Readonly<Record<string, string | undefined>> | undefined
+  readonly pid: number
+}
+
+type Spawned = (spawn: Spawn) => void
+
+const subprocessOf = (bin: string, setting: Pick<WorkerSetting, "sync" | "spawned">): Layer.Layer<Subprocess> =>
   Layer.provide(
     Layer.effect(
       Subprocess,
@@ -139,7 +149,8 @@ const syncRecordedIn = (bin: string): Layer.Layer<Subprocess> =>
           ...real,
           spawn: (command, options) => {
             const [program, ...args] = command
-            return real.spawn(program === SYNC_OF_THE_SYSTEM ? [join(bin, "sync"), ...args] : command, options)
+            const routed: Command = setting.sync !== "of-the-system" && program === SYNC_OF_THE_SYSTEM ? [join(bin, "sync"), ...args] : command
+            return Effect.tap(real.spawn(routed, options), (handle) => Effect.sync(() => setting.spawned?.({ command, env: options?.env, pid: handle.pid })))
           }
         }))
     ),
@@ -152,6 +163,7 @@ interface WorkerSetting {
   readonly stop?: Layer.Layer<Stop>
   readonly files?: Layer.Layer<FileSystem.FileSystem>
   readonly sync?: "recorded-by-the-fixture" | "of-the-system"
+  readonly spawned?: Spawned
 }
 
 type RunToWorkOn = Pick<StagedRun, "root" | "bin"> & Partial<Pick<StagedRun, "credentialVariable">>
@@ -166,7 +178,7 @@ export const workerOn = Effect.fn("workerOn")((staged: RunToWorkOn, setting: Wor
         ...(setting.credentials ?? { [staged.credentialVariable ?? routeFor("opencode").variable]: FIXTURE_KEY })
       }),
       setting.files ?? BunFileSystem.layer,
-      setting.sync === "of-the-system" ? Subprocess.layer : syncRecordedIn(staged.bin),
+      subprocessOf(staged.bin, setting),
       setting.stop ?? neverStopped
     )
   )
