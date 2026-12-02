@@ -384,11 +384,13 @@ live("a snapshot and a dependency hold the submodules of their commit, without t
     const latest = yield* committed(repository, { files: { "version.txt": "new\n" } })
     yield* withEnvironment({ GIT_ALLOW_PROTOCOL: "file" })
     expect((yield* staging.prepareSource({ repository, revision: undefined, destination: join(root, "source") })).commit).toBe(latest)
+    expect(yield* fs.readDirectory(join(root, "source/workspace/lib/child"))).toEqual(["library.txt"])
     expect(yield* fs.readFileString(join(root, "source/workspace/lib/child/library.txt"))).toBe("library\n")
     const dependency = yield* staging.prepareDependency({ repository, revision: old, destination: join(root, "dependency") })
     expect(dependency.commit).toBe(old)
     expect(yield* fs.readFileString(join(dependency.checkout, "version.txt"))).toBe("old\n")
     expect(yield* fs.readDirectory(join(dependency.checkout, "lib/child"))).not.toContain(".git")
+    expect(yield* fs.readFileString(join(dependency.checkout, "lib/child/library.txt"))).toBe("library\n")
     expect((yield* staging.prepareSource({ repository, revision: old, destination: join(root, "pinned") })).commit).toBe(old)
     expect(yield* fs.readFileString(join(root, "pinned/workspace/version.txt"))).toBe("old\n")
     expect(yield* fs.readFileString(join(root, "pinned/workspace/lib/child/library.txt"))).toBe("library\n")
@@ -467,7 +469,7 @@ live("a tracked link into the git directory is refused by name, and a source URL
     )
   }))
 
-live("a tracked link into a directory that the snapshot leaves out is kept in a snapshot and refused in a dependency; a link that leaves the tree is refused in both", () =>
+live("a tracked link into a directory that the snapshot leaves out is kept in a snapshot and refused in a dependency; a link that leaves the tree is refused in a snapshot, by name", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const staging = yield* stagingOperations
