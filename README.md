@@ -24,7 +24,7 @@ bun run build
 bun dist/cli.js init
 ```
 
-`init` writes `~/.ultrafuzz/ultrafuzz.toml`. Set `model` in that file and add one repository with the alias `example`. [Configuration](docs/config.md) shows a complete file.
+`init` writes `~/.ultrafuzz/ultrafuzz.toml`. Set `model` in that file and add one repository with the alias `example`. The file selects the profile `v2/pareto` and asks for 8 CPUs and 65536 MiB of memory: lower the two values for a smaller machine. [Configuration](docs/config.md) shows a complete file.
 
 ```sh
 export OPENROUTER_API_KEY=... # your key
