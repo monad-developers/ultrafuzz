@@ -9,6 +9,7 @@ import { OutputFormatInUse } from "../../src/output"
 import { PublicationFailed, Publisher } from "../../src/publish"
 import { ProcessExit } from "../../src/runtime"
 import { type RunRecord, VERSION } from "../../src/types"
+import { printed } from "./effect"
 import { gitOfThisMachine } from "./platform-fakes"
 import { neverStopped } from "./stop"
 import { registryAt, temporaryDirectory, workspaceAt } from "./workspace"
@@ -19,20 +20,19 @@ export interface Outcome {
   readonly code: number
 }
 
-const text = (lines: ReadonlyArray<unknown>): string => lines.map((line) => `${String(line)}\n`).join("")
-
 const exitCodeOf = (exit: Exit.Exit<void, unknown>): Effect.Effect<number> => {
   if (Exit.isSuccess(exit)) return Effect.succeed(0)
   const failure = Cause.squash(exit.cause)
   return failure instanceof ProcessExit ? Effect.succeed(failure.code) : Effect.die(failure)
 }
 
+const withConsoleOfItsOwn = <A, E, R>(run: Effect.Effect<A, E, R>) => Effect.flatMap(TestConsole.make, (console) => Effect.provideService(run, Console.Console, console))
+
 export const commandLineRun = Effect.fn("commandLineRun")(function*(args: ReadonlyArray<string>) {
-  const console = yield* TestConsole.make
-  const exit = yield* Effect.exit(Effect.provideService(commandLine(args), Console.Console, console))
-  const outcome: Outcome = { out: text(yield* console.logLines), err: text(yield* console.errorLines), code: yield* exitCodeOf(exit) }
+  const exit = yield* Effect.exit(commandLine(args))
+  const outcome: Outcome = { ...(yield* printed), code: yield* exitCodeOf(exit) }
   return outcome
-})
+}, withConsoleOfItsOwn)
 
 export const refusal = (sentence: string): Outcome => ({ code: 1, out: "", err: `Error: ${sentence}\n` })
 
