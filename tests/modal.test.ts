@@ -1519,7 +1519,7 @@ test("a sandbox that ends before the stop script runs is a cancellation that wor
     expect(box.detached).toBe(1)
   }))
 
-test("a stop script that cannot be started in a sandbox that still runs is an error, and so is a poll that fails", () =>
+test("a stop script that cannot be started in a sandbox that still runs is an error", () =>
   Effect.gen(function*() {
     const { executor, modal } = yield* modalWorld
     modal.store(ID)
@@ -1528,6 +1528,13 @@ test("a stop script that cannot be started in a sandbox that still runs is an er
       throw new Error("exec failed")
     }
     expect((yield* Effect.flip(executor.cancel(run))).message).toBe("exec failed")
+  }))
+
+test("a cancellation of a worker whose poll fails is an error", () =>
+  Effect.gen(function*() {
+    const { executor, modal } = yield* modalWorld
+    modal.store(ID)
+    const { run } = modal.worker()
     modal.pollFailure = grpcFailure(14, "UNAVAILABLE: connection refused")
     expect((yield* Effect.flip(executor.cancel(run))).message).toContain("UNAVAILABLE")
   }))
