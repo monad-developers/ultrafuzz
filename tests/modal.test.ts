@@ -2099,6 +2099,65 @@ live("the engine writes the Volume ID of a launch on Modal as the last handle of
     }))
   }), 30_000)
 
+test("a launch on Modal that fails with the Volume left names the ID of that Volume in its failure, whether the answer of the worker request was lost or the lookup of the sandbox failed", () =>
+  Effect.gen(function*() {
+    const { executor, modal, submission } = yield* modalWorld
+    modal.createFailure = refusingNamedSandboxes(grpcFailure(14, "the answer was lost"))
+    const lost = yield* Effect.flip(executor.launch(submission()))
+    modal.createFailure = refusingNamedSandboxes(new Error("connection reset"))
+    modal.lookupFailure = grpcFailure(14, "UNAVAILABLE: connection refused")
+    const unseen = yield* Effect.flip(executor.launch(submission()))
+    for (const failure of [lost, unseen]) {
+      expect(failure._tag).toBe("LaunchUnconfirmed")
+      expect(failure._tag === "LaunchUnconfirmed" ? failure.storeId : undefined).toBe(`vo-${ID}`)
+    }
+    expect(modal.lookups).toHaveLength(1)
+    expect(modal.stores.has(ID)).toBe(true)
+  }))
+
+live("a run on Modal whose launch answer was lost has the Volume ID as the last handle of its local record from the failed launch on, keeps it through the status checks that find the sandbox and the completion record, and its store can then be removed", () =>
+  Effect.gen(function*() {
+    const { executor, modal } = yield* modalWorld
+    const home = yield* workspaceWith(configOfLocalSource)
+    modal.createFailure = (params) => {
+      if (!params.name) return undefined
+      modal.worker({ run: params.name })
+      return new Error("connection reset")
+    }
+    yield* engineOver(home, executor)(Effect.gen(function*() {
+      const engine = yield* Engine
+      const failure = yield* Effect.flip(engine.launch({ repository: "example", label: "lost-answer" }))
+      const [unconfirmed] = yield* engine.list
+      const id = unconfirmed?.id ?? ""
+      expect(failure.message).toBe(`Run ${id}: connection reset Use status to reconcile a possibly accepted launch.`)
+      const handles = { volume_name: id, runtime_id: null, volume_id: `vo-${id}` }
+      expect(unconfirmed).toMatchObject({ state: "launching", error: "connection reset", executor: handles })
+      expect(Object.keys(unconfirmed?.executor ?? {}).slice(-3)).toEqual(Object.keys(handles))
+      expect(jobIn(modal.directoryOf(id)).record.executor).toMatchObject(handles)
+
+      const running = yield* engine.status(id)
+      expect(running).toMatchObject({ state: "running", executor: { ...handles, runtime_id: `sb-worker-${id}` } })
+
+      const store = modal.directoryOf(id)
+      for (const [path, text] of Object.entries(OUTPUTS_OF_A_WORKER)) {
+        mkdirSync(dirname(join(store, path)), { recursive: true })
+        writeFileSync(join(store, path), text)
+      }
+      const ended = { ...jobIn(store).record, state: "finished", status: "succeeded", end: "completed", exit_code: 0, finished_at: isoAt(yield* Clock.currentTimeMillis) }
+      writeFileSync(join(store, "complete.json"), JSON.stringify(ended))
+      modal.commit(id)
+      modal.workerAt(modal.workers().length - 1).exit = 0
+      const done = yield* engine.status(id)
+      expect(done).toMatchObject({ state: "finished", status: "succeeded", collection: { state: "collected" }, executor: { ...handles, runtime_id: `sb-worker-${id}` } })
+      expect(Object.keys(done.executor).slice(-3)).toEqual(Object.keys(handles))
+      expect(at(JSON.parse(readFileSync(join(home, "runs", id, "run.json"), "utf8")), "executor")).toEqual(done.executor)
+
+      const expected = Option.getOrThrow(yield* executor.inspectStore(done))
+      expect(yield* executor.removeStore({ record: done, expected })).toEqual([{ kind: "modal-volume", name: id, id: `vo-${id}`, outcome: "deleted" }])
+      expect(modal.deletesById).toEqual([{ volumeId: `vo-${id}` }])
+    }))
+  }), 30_000)
+
 const at = (value: unknown, ...path: ReadonlyArray<string>): unknown =>
   path.reduce<unknown>((inner, key) => Predicate.hasProperty(inner, key) ? inner[key] : undefined, value)
 

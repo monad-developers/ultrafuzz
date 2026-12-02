@@ -10,11 +10,13 @@ import {
   type ExecutorRefused,
   ExecutorRegistry,
   LaunchNotStarted,
+  LaunchUnconfirmed,
   notConfigured,
   type RecoveredRecords,
   RUN_ID_REFUSED,
   RUN_STORE_MOUNT,
-  withHandlesOf
+  withHandlesOf,
+  withStoreId
 } from "./executor"
 import { failInSystemWords, type FileSystemFailure, ifPresent, isNonemptyFile } from "./files"
 import { WorkspaceHome } from "./home"
@@ -519,10 +521,11 @@ export class Engine extends Context.Service<Engine, {
           const detail = redactText(redactedSentence(failure), [apiKey]).text
           const platformMayHaveAcceptedRun = handOver.reachedExecutor && !(failure instanceof LaunchNotStarted)
           const at = yield* nowIso
+          const storeLeft = failure instanceof LaunchUnconfirmed ? failure.storeId : undefined
           yield* registry.update(id, (current) => {
             if (!handOver.reachedExecutor && current.state === "finished" && current.end !== "cancelled") return current
             return {
-              ...(platformMayHaveAcceptedRun ? current : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
+              ...(platformMayHaveAcceptedRun ? { ...current, executor: withStoreId(current.executor, storeLeft) } : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
               error: detail
             }
           })

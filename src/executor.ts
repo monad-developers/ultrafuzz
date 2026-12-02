@@ -37,7 +37,10 @@ export class LaunchNotStarted extends Schema.TaggedError<LaunchNotStarted>()("La
   }
 }
 
-export class LaunchUnconfirmed extends Schema.TaggedError<LaunchUnconfirmed>()("LaunchUnconfirmed", { cause: Schema.Defect() }) {
+export class LaunchUnconfirmed extends Schema.TaggedError<LaunchUnconfirmed>()("LaunchUnconfirmed", {
+  cause: Schema.Defect(),
+  storeId: Schema.optional(Schema.String)
+}) {
   override get message() {
     return sentenceOf(this.cause)
   }
@@ -172,10 +175,11 @@ export const executorRecord = (plan: {
   }
 }
 
+export const withStoreId = (executor: ExecutorRecord, storeId: string | undefined): ExecutorRecord =>
+  executor.name === "modal" && storeId !== undefined ? { ...executor, volume_id: storeId } : executor
+
 export const withHandlesOf = (executor: ExecutorRecord, launched: Launched): ExecutorRecord =>
-  executor.name === "modal" && launched.storeId !== undefined
-    ? { ...executor, runtime_id: launched.runtimeId, volume_id: launched.storeId }
-    : { ...executor, runtime_id: launched.runtimeId }
+  withStoreId({ ...executor, runtime_id: launched.runtimeId }, launched.storeId)
 
 export const stageRuntime = Effect.fn("Executor.stageRuntime")(function*(place: {
   readonly stagingDirectory: string

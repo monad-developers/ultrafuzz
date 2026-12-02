@@ -91,7 +91,7 @@ modal app stop ultrafuzz     # Ends the app and every sandbox in it, also runs t
 
 Use `cancel` to stop one run. The local files of a run are in `~/.ultrafuzz/runs/<run-id>/`.
 
-**A run from before the Volume ID was recorded.** The record of a Modal run holds the ID of its Volume in `executor.volume_id`. A run that was launched before this field existed has none, and Ultrafuzz then never deletes its Volume, because only the name would say which Volume it is. Remove such a Volume by hand when you have collected the run. `ENVIRONMENT` is `environment` under `executor` in `~/.ultrafuzz/runs/RUN_ID/run.json`; leave `--env` out when the record names none.
+**A run from before the Volume ID was recorded.** The record of a Modal run holds the ID of its Volume in `executor.volume_id`. A run that was launched before this field existed has none, and neither has a run whose launch failed before Modal answered with a Volume. Ultrafuzz then never deletes its Volume, because only the name would say which Volume it is. Remove such a Volume by hand when you have collected the run. `ENVIRONMENT` is `environment` under `executor` in `~/.ultrafuzz/runs/RUN_ID/run.json`; leave `--env` out when the record names none.
 
 ```sh
 modal volume delete RUN_ID --env ENVIRONMENT

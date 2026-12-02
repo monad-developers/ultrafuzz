@@ -312,14 +312,14 @@ const storeAfter = (stopped: FailedSubmission<unknown>): StoreAfterFailedSubmiss
   }
 }
 
-const failedLaunchOf = (left: "kept" | StoreRemoval, cause: unknown): LaunchNotStarted | LaunchUnconfirmed => {
+const failedLaunchOf = (left: "kept" | StoreRemoval, failed: { readonly cause: unknown; readonly storeId: string | undefined }): LaunchNotStarted | LaunchUnconfirmed => {
   switch (left) {
     case "nothing-left":
-      return new LaunchNotStarted({ cause })
+      return new LaunchNotStarted({ cause: failed.cause })
     case "may-remain":
-      return new LaunchUnconfirmed({ cause })
+      return new LaunchUnconfirmed(failed)
     case "kept":
-      return new LaunchUnconfirmed({ cause })
+      return new LaunchUnconfirmed(failed)
     default:
       return left satisfies never
   }
@@ -722,8 +722,11 @@ export const makeModalExecutor = Effect.gen(function*() {
     })
     const { app, client, image } = yield* Effect.mapError(Effect.interruptible(beforeAnythingIsCreated), (cause) => new LaunchNotStarted({ cause }))
 
+    const made: { storeId: string | undefined } = { storeId: undefined }
+
     const fillStore = Effect.gen(function*() {
       const store = yield* asked(() => client.volumes.fromName(config.volume_name, { ...environmentOf(config), createIfMissing: true, version: 2 }))
+      made.storeId = store.volumeId
       const helper = yield* helperSandbox({ client, app, store, mount: "read-write", lifetime: HELPER_SANDBOX_LIFETIME })
       yield* uploadAsOneArchive(helper, staging)
       const job = yield* withFiles(jobWithDeadlineFromNow({ stagingDirectory: staging, timeoutSeconds: runSeconds }))
@@ -760,15 +763,15 @@ export const makeModalExecutor = Effect.gen(function*() {
     })
 
     return yield* Effect.catch(submitted, (stopped) => {
-      const cause = stopped.failure
+      const failed = { cause: stopped.failure, storeId: made.storeId }
       const store = storeAfter(stopped)
       switch (store) {
         case "keep":
-          return Effect.fail(failedLaunchOf("kept", cause))
+          return Effect.fail(failedLaunchOf("kept", failed))
         case "remove-unless-sandbox-may-exist":
           return Effect.flatMap(
             Effect.interruptible(removeStoreUnlessSandboxMayExist({ client, config, id: record.id })),
-            (left) => Effect.fail(failedLaunchOf(left, cause))
+            (left) => Effect.fail(failedLaunchOf(left, failed))
           )
         default:
           return store satisfies never
