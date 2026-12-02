@@ -553,7 +553,7 @@ timed("a wait for a run ID that the workspace does not have fails at once, befor
     expect(cloud.observations + modal.observations).toBe(0)
   }))
 
-timed("a launch whose properties name a run that the workspace does not have fails with the sentence of that run, asks the executor for nothing and leaves its own failed record only", () =>
+timed("a launch whose properties name a run that the workspace does not have fails with the sentence of that run, does not ask the executor to launch, and leaves its own failed record only", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const { home, cloud, engine, launch } = yield* local
