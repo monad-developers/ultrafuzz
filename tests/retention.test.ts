@@ -183,9 +183,10 @@ timed("a run that ended exactly as long ago as the retention period is old enoug
 timed("the retention period is the number of days in the configuration, and a part of a day is a period", () =>
   Effect.gen(function*() {
     const records = [ended(first, { finished_at: ago(13 * HOUR) }), ended(second, { finished_at: ago(11 * HOUR) })]
-    const { retention } = yield* workspaceWith(records, "[retention]\ndays = 0.5\n")
+    const { registry, retention } = yield* workspaceWith(records, "[retention]\ndays = 0.5\n")
     const result = yield* retention.cleanup({ dryRun: false })
     expect([result.retention_days, result.cutoff, outcomes(result.selected), result.not_old_enough]).toEqual([0.5, "2026-11-20T00:00:00.000Z", [[first, "deleted"]], 1])
+    expect((yield* registry.read(first)).cleanup?.retention_days).toBe(0.5)
     const long = yield* workspaceWith([ended(first, { finished_at: ago(29 * DAY) })], "[retention]\ndays = 30\n")
     expect((yield* long.retention.cleanup({ dryRun: false })).selected).toEqual([])
     expect(long.docker.asked).toEqual([])
@@ -363,6 +364,35 @@ timed("a dry run shows a store that is already gone as absent, and the pass writ
     }
     expect(yield* textOfRecord(home, first)).toBe(before)
     expect(docker.asked.filter((request) => request.endsWith(first))).toEqual([`inspect ${first}`, `inspect ${first}`, `inspect ${first}`])
+  }))
+
+timed("a store that is gone when the removal is asked, after the look found it, is absent: nothing is written, and the next pass takes the run again", () =>
+  Effect.gen(function*() {
+    const { docker, home, modal, retention } = yield* workspaceWith([ended(first), onModal(second)])
+    const goneSince = (record: RunRecord): Removal => {
+      const { id, kind, name } = storeOf(record)
+      return Effect.succeed(
+        record.executor.name === "docker"
+          ? [{ kind: "docker-container", name, id: null, outcome: "absent" }, { kind, name, id, outcome: "absent" }]
+          : [{ kind, name, id, outcome: "absent" }]
+      )
+    }
+    docker.removal = goneSince
+    modal.removal = goneSince
+    const before = [yield* textOfRecord(home, first), yield* textOfRecord(home, second)]
+    for (const _pass of [1, 2]) {
+      const result = yield* retention.cleanup({ dryRun: false })
+      expect(result.selected.map((run) => [run.id, run.outcome, run.store?.id, run.resources.map((resource) => resource.outcome), run.error])).toEqual([
+        [first, "absent", `ultrafuzz-${first}@${VOLUME_CREATED_AT}`, ["absent", "absent"], undefined],
+        [second, "absent", `vo-${second}`, ["absent"], undefined]
+      ])
+    }
+    expect([yield* textOfRecord(home, first), yield* textOfRecord(home, second)]).toEqual(before)
+    const asked = `remove ${first} ultrafuzz-${first}@${VOLUME_CREATED_AT}`
+    expect(docker.asked).toEqual([`inspect ${first}`, asked, `inspect ${first}`, asked])
+    docker.removal = undefined
+    modal.removal = undefined
+    expect(outcomes((yield* retention.cleanup({ dryRun: false })).selected)).toEqual([[first, "deleted"], [second, "deleted"]])
   }))
 
 timed("without --executor the pass handles the runs of both executors, each with the executor of its own record, and with it only the runs of that executor", () =>
