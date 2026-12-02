@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
-import { Context, Effect, FileSystem, Layer, Option, Schema, type Scope } from "effect"
+import { Console, Context, Effect, FileSystem, Layer, Option, Schema, type Scope } from "effect"
 import {
   byName,
   failInSystemWords,
@@ -14,6 +14,7 @@ import {
 } from "./files"
 import { WorkspaceHome } from "./home"
 import { lock, LOCK_HELD, type LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "./lock"
+import { environmentSecrets, redactText } from "./redaction"
 import { parsedJson } from "./thrown"
 import { checked, Collection, ExecutorName, isRunId, RunId, RunRecord } from "./types"
 
@@ -62,6 +63,12 @@ const recordOf = (stored: unknown, id: string): Effect.Effect<RunRecord, RunRegi
   isTrustedAsRunRecord(stored) && stored.id === id ? Effect.succeed(stored) : Effect.fail(failed(`Invalid run record: ${id}`))
 
 const notARealDirectory = (path: string): RunRegistryFailure => failed(`Run registry path must be a directory, not a symlink: ${path}`)
+
+const leftOutOfTheList = (id: string, failure: RunRegistryFailure): Effect.Effect<Option.Option<RunRecord>> =>
+  Effect.as(
+    Console.error(`Run ${id}: the record cannot be read (${redactText(failure.message, environmentSecrets()).text}). The list does not show this run.`),
+    Option.none()
+  )
 
 const newestFirst = (a: RunRecord, b: RunRecord): number => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)
 
@@ -142,7 +149,10 @@ export class RunRegistry extends Context.Service<RunRegistry, {
           if (entry.type !== "Directory") return yield* failed(`Invalid run registry directory: ${entry.name}`)
           const directory = join(registry, entry.name)
           const found = Effect.asSome(Effect.flatMap(realDirectory(directory, entry.name), () => readIn(directory, entry.name)))
-          const record = yield* Effect.catchTag(found, "RunNotFound", () => Effect.succeedNone)
+          const record = yield* found.pipe(
+            Effect.catchTag("RunNotFound", () => Effect.succeedNone),
+            Effect.catchTag("RunRegistryFailure", (failure) => leftOutOfTheList(entry.name, failure))
+          )
           if (Option.isSome(record)) records.push(record.value)
         }
         return records.sort(newestFirst)

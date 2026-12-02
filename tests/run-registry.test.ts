@@ -3,6 +3,7 @@ import { expect } from "bun:test"
 import { readdirSync } from "node:fs"
 import { basename, join } from "node:path"
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from "effect"
+import { TestConsole } from "effect/testing"
 import lockfile from "proper-lockfile"
 import { WorkspaceHome } from "../src/home"
 import { RunBusy, RunRegistry } from "../src/store"
@@ -368,25 +369,51 @@ live("of two entries of the registry that are wrong, the list fails with the one
     const home = yield* temporaryDirectory
     const first = "20261103-130000-00000000"
     const second = "20261103-140000-00000000"
-    yield* (yield* registryAt(home)).write(record(second))
-    yield* fs.writeFileString(join(runDirectory(home, second), "run.json"), JSON.stringify({ ...record(second), state: "paused" }))
+    yield* fs.makeDirectory(join(home, "runs"))
+    yield* fs.writeFileString(join(home, "runs", second), "")
     yield* fs.writeFileString(join(home, "runs", first), "")
     const listed = Effect.provide(RunRegistry.use((runs) => runs.list), Layer.provide(RunRegistry.layer, Layer.mergeAll(listedLastNameFirst, WorkspaceHome.at(home))))
     expect((yield* Effect.flip(listed)).message).toBe(`Invalid run registry directory: ${first}`)
   }))
 
-live("one record that is damaged fails the list of the whole workspace", () =>
+const listedWithErrorLines = (runs: RunRegistry["Service"]) =>
+  Effect.gen(function*() {
+    const ids = (yield* runs.list).map((run) => run.id)
+    return { ids, lines: (yield* TestConsole.errorLines).map(String) }
+  }).pipe(Effect.provide(TestConsole.layer))
+
+const leftOut = (id: string, detail: string): string => `Run ${id}: the record cannot be read (${detail}). The list does not show this run.`
+
+live("a record that is damaged is left out of the list with one line on standard error, and the other records are listed", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const home = yield* temporaryDirectory
     const runs = yield* registryAt(home)
     yield* runs.write(record())
     const other = "20261103-130000-00000000"
+    const third = "20261103-140000-00000000"
     yield* runs.write(record(other))
+    yield* runs.write(record(third, "2026-11-03T14:00:00Z"))
+    expect(yield* listedWithErrorLines(runs)).toEqual({ ids: [third, other, ID], lines: [] })
     yield* fs.writeFileString(join(runDirectory(home, other), "run.json"), JSON.stringify({ ...record(other), state: "paused" }))
-    expect((yield* Effect.flip(runs.list)).message).toBe(`Invalid run record: ${other}`)
-    yield* fs.writeFileString(join(runDirectory(home, other), "run.json"), '{"schema":')
-    expect(Exit.isFailure(yield* Effect.exit(runs.list))).toBe(true)
+    expect(yield* listedWithErrorLines(runs)).toEqual({ ids: [third, ID], lines: [leftOut(other, `Invalid run record: ${other}`)] })
+    yield* fs.writeFileString(join(runDirectory(home, third), "run.json"), '{"schema":')
+    expect(yield* listedWithErrorLines(runs)).toEqual({
+      ids: [ID],
+      lines: [leftOut(other, `Invalid run record: ${other}`), leftOut(third, "JSON Parse error: Unexpected EOF")]
+    })
+  }))
+
+live("a record that is a symbolic link is left out of the list with one line on standard error", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const elsewhere = join(yield* temporaryDirectory, "run.json")
+    yield* fs.rename(join(runDirectory(home), "run.json"), elsewhere)
+    yield* fs.symlink(elsewhere, join(runDirectory(home), "run.json"))
+    expect(yield* listedWithErrorLines(runs)).toEqual({ ids: [], lines: [leftOut(ID, `Run record must not be a symlink: ${ID}`)] })
   }))
 
 live("a record that is not JSON is refused in the words of the JSON parser", () =>
@@ -410,7 +437,7 @@ live("a record that starts with a byte order mark is refused in the words of the
     yield* fs.writeFileString(path, marked)
     const refusal = "JSON Parse error: Unrecognized token '\uFEFF'"
     expect((yield* Effect.flip(runs.read(ID))).message).toBe(refusal)
-    expect((yield* Effect.flip(runs.list)).message).toBe(refusal)
+    expect(yield* listedWithErrorLines(runs)).toEqual({ ids: [], lines: [leftOut(ID, refusal)] })
     expect((yield* Effect.flip(runs.update(ID, (current) => ({ ...current, state: "running" })))).message).toBe(refusal)
     expect(new TextDecoder("utf-8", { ignoreBOM: true }).decode(yield* fs.readFile(path))).toBe(marked)
   }))

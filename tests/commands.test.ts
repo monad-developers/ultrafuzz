@@ -387,6 +387,26 @@ live("recover prints each run that the executor holds without its repository: th
     })
   }))
 
+live("list shows the runs that it can read and names each record that it cannot read in one line on standard error, with exit code 0", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    const record = yield* settledRun(home)
+    yield* runningRuns(home)
+    yield* fs.writeFileString(join(home, "runs", second, "run.json"), '{"schema":')
+    yield* fs.writeFileString(join(home, "runs", third, "run.json"), JSON.stringify({ ...record, id: third, state: "paused" }))
+    const err = [
+      `Run ${second}: the record cannot be read (JSON Parse error: Unexpected EOF). The list does not show this run.\n`,
+      `Run ${third}: the record cannot be read (Invalid run record: ${third}). The list does not show this run.\n`
+    ].join("")
+    expect(yield* cli(home, "list")).toEqual({ code: 0, err, out: `${id}  baseline  ${repository}  succeeded (completed)  ${reportOf(home)}\n` })
+    expect(yield* cli(home, "list", "--json")).toEqual({ code: 0, err, out: `${JSON.stringify({ schema: "ultrafuzz.list.v2", runs: [record] })}\n` })
+    yield* fs.writeFileString(join(home, "runs", id, "run.json"), "")
+    const all = `Run ${id}: the record cannot be read (JSON Parse error: Unexpected EOF). The list does not show this run.\n${err}`
+    expect(yield* cli(home, "list")).toEqual({ code: 0, err: all, out: "No runs yet.\n" })
+    expect(yield* cli(home, "list", "--json")).toEqual({ code: 0, err: all, out: '{"schema":"ultrafuzz.list.v2","runs":[]}\n' })
+  }))
+
 const stoppable = executorThat({ cancel: () => Effect.succeed("stop-requested"), observe: () => Effect.succeed(ALIVE) })
 
 live("cancel of a run that runs records the stop request, and list, status and watch show it until the run ends", () =>
