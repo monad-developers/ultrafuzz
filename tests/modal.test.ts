@@ -1701,6 +1701,7 @@ test("recover of a named run reads its completion record through one reader, wit
     modal.store(ID, { "complete.json": finished(), "run.json": record() })
     expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual([finished()])
     expect(modal.listRequests).toEqual([])
+    expect(modal.helpers()).toHaveLength(1)
     expectReader(modal.helperAt(0))
     expect(modal.volumeRequests).toEqual([{ name: ID, params: { environment: "main" } }])
   }))
