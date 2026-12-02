@@ -40,6 +40,8 @@ jobs:
             solc-select --help >/dev/null
             scribble --version
             covg-eval --help >/dev/null
+            recon --help >/dev/null
+            recon-generate --help >/dev/null
             git --version
             python3 --version
             ls /usr/include/python3.*/Python.h
@@ -54,7 +56,7 @@ jobs:
             done
             timeout --version
             for tool in sol2cg sol2test sol2bnd sol-storage-analyzer storage-trace roundme; do test -x "/usr/local/bin/$tool"; done
-            for tool in recon recon-generate solc jq rg git-lfs; do command -v "$tool"; done
+            for tool in solc jq rg git-lfs; do command -v "$tool"; done
             test -f /opt/ultrafuzz/worker.js
             test -d /opt/ultrafuzz/plugins
             id ultrafuzz
@@ -71,7 +73,7 @@ jobs:
               PATH="$directory:$PATH" forge build --force
             done
             PATH="$(ls -d /opt/vyper/0.3.* | head -n 1):$PATH" crytic-compile src/Counter.vy
-            uv venv --seed venv
+            uv venv --seed --python 3.11 venv
             uv pip install --python venv/bin/python vyper==0.3.9 pyethash==0.1.27
             venv/bin/python -c "import pyethash, vyper; print(vyper.__version__)"
             venv/bin/vyper -f bytecode src/Counter.vy | grep "^0x"
