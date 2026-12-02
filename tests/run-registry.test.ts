@@ -613,3 +613,69 @@ live("an interruption between the write of the temporary file and its rename doe
     expect((yield* plain.read(ID)).state).toBe("running")
     expect(yield* entries(runDirectory(home))).toEqual(["run.json"])
   }))
+
+live("a write of a record without its executor or its collection, or with an executor that is none, is refused", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    const { executor: _executor, ...withoutExecutor } = record()
+    const { collection: _collection, ...withoutCollection } = record()
+    // @ts-expect-error: a run record has an executor
+    const first = yield* Effect.flip(runs.write(withoutExecutor))
+    // @ts-expect-error: a run record has a collection
+    const second = yield* Effect.flip(runs.write(withoutCollection))
+    // @ts-expect-error: kubernetes is no executor
+    const third = yield* Effect.flip(runs.write({ ...record(), executor: { ...record().executor, name: "kubernetes" } }))
+    expect([first.message, second.message, third.message]).toEqual([`Invalid run record: ${ID}`, `Invalid run record: ${ID}`, `Invalid run record: ${ID}`])
+    expect(yield* runs.list).toEqual([])
+  }))
+
+live("25 updates of one record at the same time are all applied", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const oneMore = runs.update(ID, (current) => ({ ...current, redactions: (current.redactions ?? 0) + 1 }))
+    yield* Effect.all(Array.from({ length: 25 }, () => oneMore), { concurrency: "unbounded" })
+    expect((yield* runs.read(ID)).redactions).toBe(25)
+    expect((yield* runs.list).map((run) => run.id)).toEqual([ID])
+  }))
+
+live("an operation on a run leaves its record open for updates, and a second operation on the run waits for the end of the first", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    const order: Array<string> = []
+    const noted = (step: string) => Effect.sync(() => order.push(step))
+    const entered = yield* Deferred.make<void>()
+    const done = yield* Deferred.make<void>()
+    const first = yield* Effect.forkChild(Effect.scoped(Effect.gen(function*() {
+      yield* runs.operation(ID)
+      yield* noted("first")
+      yield* Deferred.succeed(entered, undefined)
+      yield* Deferred.await(done)
+      yield* noted("first done")
+    })))
+    yield* Deferred.await(entered)
+    yield* runs.update(ID, (current) => ({ ...current, state: "running" }))
+    const second = yield* Effect.forkChild(Effect.scoped(Effect.andThen(runs.operation(ID), noted("second"))))
+    yield* Effect.sleep("50 millis")
+    yield* Deferred.succeed(done, undefined)
+    yield* Fiber.join(first)
+    yield* Fiber.join(second)
+    expect(order).toEqual(["first", "first done", "second"])
+    expect((yield* runs.read(ID)).state).toBe("running")
+  }))
+
+live("a run directory that is a symbolic link is refused", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    const elsewhere = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(home, "runs"))
+    yield* fs.symlink(elsewhere, runDirectory(home))
+    expect((yield* Effect.flip(runs.write(record()))).message).toBe(`Run registry path must be a directory, not a symlink: ${runDirectory(home)}`)
+    expect(yield* fs.readDirectory(elsewhere)).toEqual([])
+  }))

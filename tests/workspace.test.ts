@@ -6,6 +6,7 @@ import { join, resolve } from "node:path"
 import { Effect, FileSystem, Layer, type PlatformError } from "effect"
 import { BundledProfiles, ConfigError, Workspace } from "../src/config"
 import { resolveHome, WorkspaceHome } from "../src/home"
+import { ProfileCatalog } from "../src/profiles"
 import * as it from "./support/effect"
 import { bundledProfiles, launchAt, temporaryDirectory, workspaceAt } from "./support/workspace"
 
@@ -27,6 +28,7 @@ const key = `"openrouter":{"key_env":"EXAMPLE_KEY"}`
 const loaded: ReadonlyArray<readonly [toml: string, config: string]> = [
   [base + docker, `{${dockerDefaults},${dockerTable},${key},"repositories":{}}`],
   [base + modal, `{"defaults":{"executor":"modal","harness":"opencode","model":"example/model","audit_profile":"v2/pareto"},${modalTable},${key},"repositories":{}}`],
+  [inDefaults(`executor = "modal"`) + modal, `{"defaults":{"executor":"modal","harness":"opencode","model":"example/model","audit_profile":"v2/pareto"},${modalTable},${key},"repositories":{}}`],
   [base + docker + modal, `{${dockerDefaults},${dockerTable},${modalTable},${key},"repositories":{}}`],
   [
     everyKey,
@@ -503,6 +505,64 @@ live("every other fault of the configuration file is reported before a profile c
       expect([toml, yield* refusalWith(toml, "is-a-file")]).toEqual([toml, sentence])
     }
     expect(yield* refusalWith(base + docker, "is-missing")).toBe("No profile catalog at <home>/prompts. Run ultrafuzz init to install bundled profiles.")
+  }))
+
+live("init does not install the files that tools leave in the bundled profiles: Python bytecode and folder files", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(bundle, "one", "skills", "__pycache__"))
+    yield* fs.writeFile(join(bundle, "one", "skills", "__pycache__", "guide.cpython-311.pyc"), Uint8Array.from([0, 1, 2]))
+    yield* fs.writeFile(join(bundle, "one", "skills", "stray.pyc"), Uint8Array.from([0, 1, 2]))
+    yield* fs.writeFile(join(bundle, "one", ".DS_Store"), Uint8Array.from([0, 0, 0, 1]))
+    yield* initFrom(bundle, home)
+    expect((yield* fs.readDirectory(join(home, "prompts"), { recursive: true })).sort()).toEqual(["one", "one/prompt.mdx", "one/skills", "one/skills/guide.md"])
+  }))
+
+live("a later init keeps the configuration file as the user edited it, and the edited file loads", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* workspace.init
+    const file = join(home, "ultrafuzz.toml")
+    const added = `\n[repositories.sample]\nurl = "https://github.com/example/source"\nresults_repository = "https://github.com/example/results"\nrevision = "v1.2.3"\n`
+    const edited = `${yield* fs.readFileString(file)}${added}`
+    yield* fs.writeFileString(file, edited)
+    yield* workspace.init
+    expect(yield* fs.readFileString(file)).toBe(edited)
+    expect((yield* workspace.loadConfig).repositories["sample"]).toEqual({ url: "https://github.com/example/source", results_repository: "example/results", revision: "v1.2.3" })
+  }))
+
+live("the configuration of a new workspace selects Docker with its table and the collaborative profile, has a Modal table, and names no repository", () =>
+  Effect.gen(function*() {
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* workspace.init
+    const loaded = yield* workspace.loadConfig
+    expect(loaded.defaults).toMatchObject({ executor: "docker", audit_profile: "v2/property-specification-collaborative" })
+    expect(loaded.docker).toEqual({ cpu: 4, memory_mib: 8192, timeout_seconds: 21600 })
+    expect(loaded.modal?.app).toBe("ultrafuzz")
+    expect(loaded.repositories).toEqual({})
+  }))
+
+live("the profiles of a new workspace are the three bundled profiles, each in the prompts directory of the workspace", () =>
+  Effect.gen(function*() {
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* workspace.init
+    const profiles = yield* Effect.provide(ProfileCatalog.use((catalog) => catalog.list), Layer.provide(ProfileCatalog.layer, WorkspaceHome.at(home)))
+    expect(profiles.map((profile) => profile.directory).sort()).toEqual(
+      ["v2/pareto", "v2/property-specification-collaborative", "v2/stateful-fuzzing"].map((name) => join(home, "prompts", name))
+    )
+  }))
+
+live("a workspace without a configuration file says to run init", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const workspace = yield* workspaceAt(home)
+    expect((yield* Effect.flip(workspace.loadConfig)).message).toBe(`No config at ${join(home, "ultrafuzz.toml")}. Run ultrafuzz init first.`)
   }))
 
 const withHomeVariable = (value: string | undefined): string => {
