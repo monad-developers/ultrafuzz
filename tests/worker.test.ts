@@ -651,6 +651,25 @@ for (const [harness, variable] of ROUTE_VARIABLES) {
       }
     }), 20_000)
 
+  live(`a ${harness} run whose record holds an auth mode without a route ends as failed with the sentence of the route table, also when the worker holds the key of every route, and the harness is not started`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const ofEveryRoute = Object.fromEntries(ROUTE_VARIABLES.map(([, name]) => [name, FIXTURE_KEY]))
+      const staged = yield* stagedRun({ harness, afterVersion: ({ raw }) => `echo started > '${raw}/started.txt'` })
+      const asked = { ...staged.job.record.harness, auth: "subscription" as const }
+      yield* fs.writeFileString(join(staged.root, "job.json"), JSON.stringify({ ...staged.job, record: { ...staged.job.record, harness: asked } }))
+      const record = yield* workerOn(staged, { credentials: ofEveryRoute })
+      expect(record).toMatchObject({
+        state: "finished",
+        status: "failed",
+        end: "error",
+        error: `The harness ${harness} does not offer the auth mode subscription. It offers: api-key.`,
+        started_at: null
+      })
+      expect(record.harness).toEqual(asked)
+      expect(yield* fs.exists(join(staged.raw, "started.txt"))).toBe(false)
+    }), 20_000)
+
   live(`the ${harness} harness is started with ${variable} as its one credential, whatever else the environment of the worker holds`, () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
