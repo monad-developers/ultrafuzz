@@ -9,6 +9,7 @@ import { stagingOperations } from "../src/source"
 import { KillGrace, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
 import { fakeTool, isAlive, withEnvironment } from "./support/host-tools"
+import { temporaryDirectory } from "./support/workspace"
 
 const hostTools = Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), Subprocess.layer, BunFileSystem.layer)
 
@@ -23,8 +24,6 @@ const fixtureGit = Effect.fn("fixtureGit")(function*(args: ReadonlyArray<string>
   if (result.ending._tag !== "Exited" || result.ending.code !== 0) return yield* Effect.die(new Error(result.stderr))
   return result.stdout.trim()
 })
-
-const temporaryDirectory = Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-source-test-" }))
 
 interface Tree {
   readonly files?: Readonly<Record<string, string>>
@@ -189,7 +188,7 @@ live("a snapshot that was asked to stop between its two renames still moves the 
 live("a staging of inputs that was asked to stop after it removed the earlier inputs still puts the new ones in their place", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-source-test-" })
+    const root = yield* temporaryDirectory
     const destination = join(root, "staging/reference")
     yield* fs.writeFileString(join(root, "notes.md"), "notes\n")
     yield* fs.writeFileString(join(root, "other.md"), "other\n")
@@ -247,7 +246,7 @@ live("a staged directory has mode 755 and a staged file 644 or 755, also when th
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const staging = yield* stagingOperations
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-source-test-" })
+    const root = yield* temporaryDirectory
     const destination = join(root, "staging/reference")
     yield* fs.makeDirectory(join(root, "notes/deeper"), { recursive: true })
     yield* fs.writeFileString(join(root, "notes/deeper/note.md"), "note\n")
@@ -272,7 +271,7 @@ live("a link that reaches its file over 40 links is staged, and one that needs 4
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const staging = yield* stagingOperations
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-source-test-" })
+    const root = yield* temporaryDirectory
     yield* chainOfLinks(join(root, "forty"), 40)
     yield* chainOfLinks(join(root, "forty-one"), 41)
     const staged = yield* staging.stageInputs({ inputs: [{ name: "forty", path: join(root, "forty") }], destination: join(root, "staging/reference") })
@@ -286,7 +285,7 @@ live("staged inputs replace what an earlier staging left at the destination", ()
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const staging = yield* stagingOperations
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-source-test-" })
+    const root = yield* temporaryDirectory
     const destination = join(root, "staging/reference")
     yield* fs.writeFileString(join(root, "notes.md"), "notes\n")
     yield* fs.writeFileString(join(root, "other.md"), "other\n")
@@ -299,9 +298,8 @@ live("staged inputs replace what an earlier staging left at the destination", ()
 
 live("each failure of the staging has the sentence that the engine records, whatever its class", () =>
   Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
     const staging = yield* stagingOperations
-    const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-source-test-" })
+    const root = yield* temporaryDirectory
     const told = <A>(staged: Effect.Effect<A, { readonly message: string }>) => Effect.match(staged, { onSuccess: () => "no failure", onFailure: (failure) => failure.message })
     expect(yield* told(staging.prepareSource({ repository: "-option", revision: undefined, destination: join(root, "a") }))).toBe("Invalid source repository")
     expect(yield* told(staging.prepareDependency({ repository: join(root, "no-repository"), revision: "--upload-pack=x", destination: join(root, "b") }))).toBe(

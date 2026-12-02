@@ -42,7 +42,7 @@ import {
 import * as it from "./support/effect"
 import { engineWith } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
-import { workspaceAt } from "./support/workspace"
+import { temporaryDirectory, workspaceAt } from "./support/workspace"
 
 const live = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer, TestConsole.layer))
 
@@ -77,8 +77,6 @@ const statOf = Effect.fn("statOf")(function*(path: string) {
   const info = yield* (yield* FileSystem.FileSystem).lstat(path)
   return { type: info.type, mode: info.mode & 0o7777, links: Option.getOrUndefined(info.nlink), inode: Option.getOrUndefined(info.ino), size: Number(info.size) }
 })
-
-const temporaryDirectory = Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-docker-test-" }))
 
 live("a launch makes a labelled volume and a container that mounts only it, gives the key to the client that creates the container and to no other, and starts it", () =>
   Effect.gen(function*() {

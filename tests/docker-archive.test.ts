@@ -6,10 +6,9 @@ import { create as createArchive } from "tar"
 import { unpackDockerCopy } from "../src/docker-archive"
 import { listing } from "./support/docker"
 import * as it from "./support/effect"
+import { temporaryDirectory } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
-
-const temporaryDirectory = Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-docker-archive-test-" }))
 
 live("an archive that the tar library wrote is unpacked with its files, and a link in it is left out and named", () =>
   Effect.gen(function*() {
