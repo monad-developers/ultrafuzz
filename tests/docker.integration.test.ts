@@ -11,8 +11,8 @@ import { environmentOfThisProcessWith, Subprocess } from "../src/subprocess"
 import { isRunId, type RunRecord } from "../src/types"
 import { executorOver, listing } from "./support/docker"
 import * as it from "./support/effect"
-import { engineWith } from "./support/engine"
-import { workspaceAt } from "./support/workspace"
+import { engineWith, retentionAt } from "./support/engine"
+import { registryAt, workspaceAt } from "./support/workspace"
 
 const integration = process.env["ULTRAFUZZ_DOCKER_TEST"] === "1" ? it.live : it.live.skip
 
@@ -121,7 +121,7 @@ const removeRunFromDocker = Effect.fn("removeRunFromDocker")(function*(id: strin
 const removeOwnRunsFromDocker = Effect.fn("removeOwnRunsFromDocker")(function*(home: string) {
   const own = [...launched, ...(yield* runsInRegistry(home))].filter((id) => !broughtByRecoverFromOtherWorkspaces.has(id))
   for (const id of new Set(own)) {
-    if (progress.passed < 4) yield* Effect.ignore(describeRunThatDidNotPass(home, id))
+    if (progress.passed < 5) yield* Effect.ignore(describeRunThatDidNotPass(home, id))
     yield* Effect.ignore(removeRunFromDocker(id))
   }
 }, (removal) => Effect.ignore(removal))
@@ -322,3 +322,73 @@ integration("the removal of a store deletes the container and the volume of the 
     expect(yield* fs.readFileString(join(yield* WorkspaceHome, "runs", run.id, "collected/raw/notes.md"))).toBe("started\n")
     progress.passed++
   })), 10 * MINUTE)
+
+const A_PART_OF_A_DAY = 0.00001
+
+integration("cleanup removes the container and the volume of a run that ended longer ago than the retention period, keeps the local report, and leaves alone a volume that has the name of a run and not its label", () =>
+  onTheEngine(Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const engine = yield* Engine
+    const home = yield* WorkspaceHome
+    const executor = yield* ExecutorRegistry.use((registry) => registry.get("docker"))
+    const run = yield* engine.launch({ repository: "small", label: "cleanup" }).pipe(Effect.provideService(HostEnvironment, ENVIRONMENT))
+    launched.push(run.id)
+    const done = yield* engine.wait(run.id)
+    expect(done).toMatchObject({ state: "finished", status: "succeeded", end: "completed", collection: { state: "collected" } })
+    const name = `ultrafuzz-${run.id}`
+    const report = yield* fs.readFileString(done.collection.report ?? "")
+    expect(report).toContain("# Test report")
+    const strangerName = `ultrafuzz-${ID_OF_NO_RUN}`
+    launched.push(ID_OF_NO_RUN)
+    yield* inspect("volume", "create", strangerName)
+
+    const cleanupHome = join(home, "..", "cleanup-home")
+    yield* (yield* workspaceAt(cleanupHome)).init
+    yield* fs.writeFileString(join(cleanupHome, "ultrafuzz.toml"), `${yield* fs.readFileString(join(home, "ultrafuzz.toml"))}[retention]\ndays = ${A_PART_OF_A_DAY}\n`)
+    const registry = yield* registryAt(cleanupHome)
+    yield* registry.write(done)
+    yield* registry.write(recordUnderTheName(done, ID_OF_NO_RUN))
+    expect((yield* runsInRegistry(cleanupHome)).sort()).toEqual([ID_OF_NO_RUN, run.id])
+    yield* Effect.sleep("2 seconds")
+    const retention = yield* retentionAt({ home: cleanupHome, executors: Layer.succeed(ExecutorRegistry, ExecutorRegistry.of({ get: () => Effect.succeed(executor) })) })
+
+    const dry = yield* retention.cleanup({ dryRun: true })
+    expect(dry.selected.map((selected) => [selected.id, selected.outcome, selected.store?.name])).toEqual([
+      [ID_OF_NO_RUN, "would-delete", strangerName],
+      [run.id, "would-delete", name]
+    ])
+    expect(yield* inspect("container", "inspect", "--format", "{{.State.Status}}", name)).toBe("exited")
+    expect(yield* inspect("volume", "inspect", "--format", "{{.Name}}", name)).toBe(name)
+    expect((yield* registry.read(run.id)).cleanup).toBeUndefined()
+
+    const pass = yield* retention.cleanup({ dryRun: false })
+    const volumeId = dry.selected[1]?.store?.id ?? ""
+    expect(volumeId).toStartWith(`${name}@`)
+    expect(pass.selected.map((selected) => [selected.id, selected.outcome, selected.error])).toEqual([
+      [ID_OF_NO_RUN, "failed", `Docker volume ${strangerName} does not carry the label of run ${ID_OF_NO_RUN}. It is left alone.`],
+      [run.id, "deleted", undefined]
+    ])
+    expect((yield* docker("container", "inspect", name)).code).not.toBe(0)
+    expect((yield* docker("volume", "inspect", name)).code).not.toBe(0)
+    expect(yield* inspect("volume", "inspect", "--format", "{{.Name}}", strangerName)).toBe(strangerName)
+    const recorded = yield* registry.read(run.id)
+    expect(recorded.cleanup).toEqual({
+      state: "deleted",
+      attempted_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      deleted_at: recorded.cleanup?.attempted_at ?? "",
+      retention_days: A_PART_OF_A_DAY,
+      resources: [
+        { kind: "docker-container", name, id: done.executor.runtime_id, outcome: "deleted" },
+        { kind: "docker-volume", name, id: volumeId, outcome: "deleted" }
+      ]
+    })
+    const { cleanup: _cleanup, ...rest } = recorded
+    expect(rest).toEqual(done)
+    expect((yield* registry.read(ID_OF_NO_RUN)).cleanup).toMatchObject({ state: "failed", deleted_at: null })
+    expect(yield* fs.readFileString(done.collection.report ?? "")).toBe(report)
+    expect(yield* fs.exists(join(home, "runs", run.id, "artifacts/run.yml"))).toBe(true)
+
+    const again = yield* retention.cleanup({ dryRun: false })
+    expect(again.selected.map((selected) => [selected.id, selected.outcome])).toEqual([[ID_OF_NO_RUN, "failed"]])
+    progress.passed++
+  })), 20 * MINUTE)
