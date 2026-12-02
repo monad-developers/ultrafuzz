@@ -2066,6 +2066,17 @@ live("a sync that is planted earlier in PATH is not run: the worker calls the sy
     expect(yield* isThere(join(staged.raw, "worker.log"))).toBe(false)
   }), 20_000)
 
+live("the export child and the sync of the system start with an empty environment: no variable of the worker, and so not its key, reaches them", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    const started: Array<{ readonly command: ReadonlyArray<string>; readonly env: Readonly<Record<string, string | undefined>> | undefined }> = []
+    const record = yield* workerOn(staged, { spawned: (spawn) => started.push(spawn) })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(started.filter((spawn) => spawn.command.includes("--export-as-harness-user")).map((spawn) => spawn.env)).toEqual([{}, {}, {}])
+    expect(started.filter((spawn) => spawn.command[0] === "/usr/bin/sync").map((spawn) => spawn.env)).toEqual([{}, {}, {}, {}])
+    expect(started.filter((spawn) => spawn.command[0] === "opencode").map((spawn) => spawn.env?.["OPENROUTER_API_KEY"])).toEqual([FIXTURE_KEY, FIXTURE_KEY])
+  }), 20_000)
+
 const notOpened = (path: string): string => `Refused to open what is no regular file: ${path}`
 
 const heldOpenForReading = (pipe: string, root: string): string =>
