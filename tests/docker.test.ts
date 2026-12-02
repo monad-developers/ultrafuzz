@@ -267,6 +267,17 @@ live("a run without a configured image builds the Dockerfile of the package, fro
     expect(docker.verbs().slice(0, 4)).toEqual(["info", "image inspect", "build", "image inspect"])
   }))
 
+
+live("the bundle in the build context can be read by every user of the image, also when the bundle of the package can be read by its owner only", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, root, executor } = yield* dockerHost()
+    yield* fs.chmod(join(root, "dist/worker.js"), 0o600)
+    yield* launchOf(executor, withoutImage())
+    expect(docker.bundleModes).toEqual([0o644])
+    expect((yield* fs.stat(join(root, "dist/worker.js"))).mode & 0o777).toBe(0o600)
+  }))
+
 live("the image of a Dockerfile is built once, and a Dockerfile with other content gets an image with another tag", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

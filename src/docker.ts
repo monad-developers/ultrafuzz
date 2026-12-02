@@ -56,6 +56,7 @@ const SIGTERM_TO_SIGKILL_SECONDS = 300
 const CONTAINER_TIMER_MARGIN_SECONDS = 120
 const TAR_OVERHEAD_ALLOWANCE_BYTES = BYTES_PER_MEBIBYTE
 const RECORD_ARCHIVE_MAX_BYTES = STORED_RECORD_MAX_BYTES + TAR_OVERHEAD_ALLOWANCE_BYTES
+const READABLE_BY_EVERY_USER = 0o644
 const FAILURE_DETAIL_CHARACTERS = 2000
 
 const DOCKER_RESOURCE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
@@ -330,6 +331,7 @@ export const dockerExecutor = Effect.gen(function*() {
     yield* fs.copyFile(sources.dockerfile, join(context, "Dockerfile"))
     yield* fs.makeDirectory(join(context, "dist"))
     yield* fs.copyFile(sources.bundle, join(context, "dist/worker.js"))
+    yield* fs.chmod(join(context, "dist/worker.js"), READABLE_BY_EVERY_USER)
     yield* fs.copy(join(packageRoot, "plugins"), join(context, "plugins"))
     return context
   })
