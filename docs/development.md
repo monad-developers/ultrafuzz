@@ -32,6 +32,7 @@ The list `effectDiagnosticsBaseline` in `package.json` names diagnostics of the 
 | `no-type-assertion` | `as` and `<Type>value`, except `as const`. | TypeScript and JavaScript. | An assertion switches the type check off for one value. |
 | `no-non-null` | The `!` after an expression, a variable or a field. | TypeScript and JavaScript. | It hides a missing value from the type check. |
 | `no-any` | The type `any`. | TypeScript and JavaScript. | It switches the type check off for everything that the value reaches. |
+| `no-long-name` | A name of more than 40 characters, where it is declared and where it is used. The `#` of a private field counts. | TypeScript and JavaScript. | A name that needs a sentence is a comment in disguise: the code needs another shape, such as a type, a smaller function or a table. |
 | `no-console` | The global `console`. | `src/`. | Output goes through the `Console` service, so that a stray line cannot break `--json` and a test can read what was printed. |
 
 **Comments.** Two kinds of comment are allowed. One is `// @ts-expect-error: <reason>` in `tests/`. The other is a block of comments in `plugins/` that holds a link to a GitHub issue or pull request; the header of `plugins/ultrafuzz-task-guard.js` is the only one. Such a block is refused in every other directory. A shebang line and a parser directive at the top of a Dockerfile (`# syntax=`, `# escape=`, `# check=`) are not comments.

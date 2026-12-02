@@ -236,6 +236,29 @@ live("any is reported in every position of a type", () =>
     ])
   }))
 
+live("a name of more than 40 characters is reported where it is declared and where it is used, and a name of 40 is not", () =>
+  Effect.gen(function*() {
+    const fits = "a".repeat(40)
+    const long = "b".repeat(41)
+    const lines = [
+      `export const ${fits} = 1`,
+      `export const ${long} = 2`,
+      `export const sum = ${fits} + ${long}`,
+      `export interface Shape { readonly ${long}: number }`,
+      `export class Holder { #${"c".repeat(40)} = 3 }`,
+      `export const text = "${"d".repeat(60)}"`,
+      `export const literal = { "${"e".repeat(60)}": 4 }`
+    ]
+    const roots = ["plugins", "scripts", "src", "tests"]
+    const violations = yield* found(Object.fromEntries(roots.map((root) => [`${root}/names.ts`, lines])), roots)
+    expect(violations).toEqual(roots.flatMap((root) => [
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 2, text: long }),
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 3, text: long }),
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 4, text: long }),
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 5, text: `#${"c".repeat(40)}` })
+    ]))
+  }))
+
 live("the global console is reported in src in every form, and nowhere else", () =>
   Effect.gen(function*() {
     const lines = [

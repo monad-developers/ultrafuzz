@@ -3,7 +3,7 @@ import { basename, extname, relative, resolve } from "node:path"
 import * as ts from "typescript"
 import { commentsIn, type Span, type TextSyntax } from "./lint-comments"
 
-type Rule = "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type"
+type Rule = "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name"
 
 interface Violation {
   readonly rule: Rule
@@ -19,9 +19,11 @@ const allowedComments: ReadonlyArray<{ readonly pattern: RegExp; readonly roots:
 
 const ISSUE_LINK = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d+/
 
-const rootsWhereACommentBlockWithAnIssueLinkIsAllowed: ReadonlyArray<string> = ["plugins"]
+const rootsWhereAnIssueLinkAllowsAComment: ReadonlyArray<string> = ["plugins"]
 
 const consoleFreeRoots: ReadonlyArray<string> = ["src"]
+
+const LONGEST_NAME = 40
 
 const globalObjects: ReadonlyArray<string> = ["globalThis", "global", "window", "self"]
 
@@ -141,7 +143,7 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
   const span = (node: ts.Node): Span => ({ start: node.getStart(source), end: node.end })
 
   const comments = (block: ReadonlyArray<ts.CommentRange> = []): void => {
-    const isAllowedForItsIssueLink = rootsWhereACommentBlockWithAnIssueLinkIsAllowed.some(inRoot) &&
+    const isAllowedForItsIssueLink = rootsWhereAnIssueLinkAllowsAComment.some(inRoot) &&
       block.some((range) => ISSUE_LINK.test(text.slice(range.pos, range.end)))
     for (const range of block) {
       if (seenComments.has(range.pos)) continue
@@ -164,6 +166,7 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
         report("no-comment", { start: node.getStart(source), end: text.indexOf("\n", node.end) < 0 ? text.length : text.indexOf("\n", node.end) })
       }
       if (node.kind === ts.SyntaxKind.AnyKeyword) report("no-any", span(node))
+      if ((ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) && node.text.length > LONGEST_NAME) report("no-long-name", span(node))
       if (consoleFree && ts.isIdentifier(node) && node.text === "console" && !namesAMember(node)) {
         report("no-console", span(node.parent))
       }
