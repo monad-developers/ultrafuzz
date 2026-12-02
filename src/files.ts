@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer"
 import { createHash } from "node:crypto"
-import { constants } from "node:fs"
+import { closeSync, constants, openSync } from "node:fs"
 import { cp, type FileHandle, open } from "node:fs/promises"
 import { isAbsolute, relative, sep } from "node:path"
 import { type Duration, Effect, FileSystem, Option, PlatformError, Schema, Stream } from "effect"
@@ -69,6 +69,19 @@ export const copyOneFileOrLink = Effect.fn("Files.copyOneFileOrLink")((from: str
     catch: (cause) => new FileSystemFailure({ reason: sentenceOf(cause), code: systemCode(cause), cause })
   })
 )
+
+const DIRECTORY_ITSELF = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+
+export const directoryHeldOpen = Effect.fn("Files.directoryHeldOpen")(function*(path: string) {
+  const descriptor = yield* Effect.acquireRelease(
+    Effect.try({
+      try: () => openSync(path, DIRECTORY_ITSELF),
+      catch: (cause) => new FileSystemFailure({ reason: sentenceOf(cause), code: systemCode(cause), cause })
+    }),
+    (held) => Effect.ignore(Effect.try(() => closeSync(held)))
+  )
+  return `/proc/self/fd/${descriptor}`
+})
 
 export const isFile = Effect.fn("Files.isFile")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem

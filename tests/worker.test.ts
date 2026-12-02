@@ -2,7 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Database } from "bun:sqlite"
 import { expect, spyOn } from "bun:test"
 import { closeSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { parse } from "yaml"
 import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate, Result } from "effect"
 import type { StopSignal } from "../src/runtime"
@@ -44,6 +44,8 @@ const harnessProcess = Effect.fn("harnessProcess")(function*(raw: string) {
   const fs = yield* FileSystem.FileSystem
   return Number(yield* fs.readFileString(join(raw, "harness.pid")))
 })
+
+const reaches = (opened: string, path: string): boolean => basename(opened) === basename(path) && (opened === path || opened.startsWith("/proc/self/fd/"))
 
 const refusedForLackOfSpace = (method: string): PlatformError.PlatformError =>
   PlatformError.systemError({
@@ -305,7 +307,7 @@ live("a log write that the system refuses during a harness call stops the harnes
       FileSystem.FileSystem,
       Effect.map(FileSystem.FileSystem, (files) => ({
         ...files,
-        open: (path: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) => path === transcript ? Effect.map(files.open(path, options), refusingEveryWrite) : files.open(path, options)
+        open: (path: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) => reaches(path, transcript) ? Effect.map(files.open(path, options), refusingEveryWrite) : files.open(path, options)
       }))
     )
     const started = yield* Clock.currentTimeMillis
@@ -329,7 +331,7 @@ const whereTheCloseOfOneFileIsRefused = (path: string): Layer.Layer<FileSystem.F
       Effect.map(FileSystem.FileSystem, (files) => ({
         ...files,
         open: (opened: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) =>
-          opened === path
+          reaches(opened, path)
             ? Effect.tap(files.open(opened, options), (file) => {
               const descriptor = descriptorOf(file)
               return descriptor === undefined
@@ -1998,6 +2000,62 @@ for (const name of ["usage.yml", "run.yml"]) {
     }), 20_000)
 }
 
+live("a link that the harness left at outputs/raw itself is not followed by a log line of the worker: nothing is written behind it, and the worker completes", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(({ root, raw }) => `mkdir '${linkedOutside(root)}'; mv '${raw}' '${raw}.real'; ln -s '${linkedOutside(root)}' '${raw}'`)
+    const record = yield* workerOn(staged)
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect((yield* fs.lstat(staged.raw)).type).toBe("SymbolicLink")
+    expect(record).toMatchObject({ state: "finished", status: "failed", end: "error", error: `Refused to write through a link: ${staged.raw}` })
+    expect(yield* isThere(`${staged.raw}.real/worker.log`)).toBe(false)
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+const whereRawBecomesALinkAtAnOpen = (staged: StagedRun, opened: { readonly log: string; readonly count: number }): Layer.Layer<FileSystem.FileSystem> => {
+  const opens = { count: 0 }
+  const swap = Effect.fn("swap")(function*(files: FileSystem.FileSystem) {
+    yield* files.makeDirectory(linkedOutside(staged.root))
+    yield* files.rename(staged.raw, `${staged.raw}.real`)
+    yield* files.symlink(linkedOutside(staged.root), staged.raw)
+  })
+  return Layer.provide(
+    Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (files) => ({
+        ...files,
+        open: (path: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) =>
+          reaches(path, join(staged.raw, opened.log)) && ++opens.count === opened.count ? Effect.andThen(swap(files), files.open(path, options)) : files.open(path, options)
+      }))
+    ),
+    BunFileSystem.layer
+  )
+}
+
+live("a link that takes the place of outputs/raw in the moment before the worker opens worker.log is not followed: the line is written to the directory that was there", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(({ raw }) => `mkdir -p agents; echo plan > agents/plan.md; echo block > '${raw}/agents'; ${reportIn(raw)}`)
+    const record = yield* workerOn(staged, { files: whereRawBecomesALinkAtAnOpen(staged, { log: "worker.log", count: 1 }) })
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect((yield* fs.lstat(staged.raw)).type).toBe("SymbolicLink")
+    expect(yield* textOf(`${staged.raw}.real/worker.log`)).toContain("Export of the agents directory incomplete; it remains in the run store:")
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("a link that takes the place of outputs/raw in the moment before the worker opens the logs of a continuation is not followed: both logs are written to the directory that was there", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(() => "echo 'to the other log' >&2")
+    const record = yield* workerOn(staged, { files: whereRawBecomesALinkAtAnOpen(staged, { log: "stderr.log", count: 2 }) })
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect((yield* fs.lstat(staged.raw)).type).toBe("SymbolicLink")
+    expect((yield* textOf(`${staged.raw}.real/transcript.jsonl`)).split("ses_test").length - 1).toBe(2)
+    expect(yield* textOf(`${staged.raw}.real/stderr.log`)).toBe("to the other log\nto the other log\n")
+    expect(record).toMatchObject({ state: "finished", status: "failed", continuation: { exit_code: 0, report_after: false } })
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
 live("a sync that is planted earlier in PATH is not run: the worker calls the sync of the system by its absolute path", () =>
   Effect.gen(function*() {
     const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
@@ -2280,7 +2338,7 @@ live("the sessions of OpenCode are read from a copy that only the worker can rea
 
 const whereOnePathLooksLikeAFile = (path: string, regular: string): Layer.Layer<FileSystem.FileSystem> =>
   Layer.provide(
-    Layer.effect(FileSystem.FileSystem, Effect.map(FileSystem.FileSystem, (files) => ({ ...files, lstat: (looked: string) => files.lstat(looked === path ? regular : looked) }))),
+    Layer.effect(FileSystem.FileSystem, Effect.map(FileSystem.FileSystem, (files) => ({ ...files, lstat: (looked: string) => files.lstat(reaches(looked, path) ? regular : looked) }))),
     BunFileSystem.layer
   )
 
@@ -2309,7 +2367,7 @@ const whereTheFirstOpenNeverReturns = (path: string): Layer.Layer<FileSystem.Fil
       Effect.map(FileSystem.FileSystem, (files) => ({
         ...files,
         open: (opened: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) =>
-          opened === path && opens.count++ === 0 ? Effect.uninterruptible(Effect.never) : files.open(opened, options)
+          reaches(opened, path) && opens.count++ === 0 ? Effect.uninterruptible(Effect.never) : files.open(opened, options)
       }))
     ),
     BunFileSystem.layer

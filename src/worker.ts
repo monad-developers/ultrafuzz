@@ -1,5 +1,5 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { dirname, join, relative, resolve } from "node:path"
+import { basename, dirname, join, relative, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { fileURLToPath } from "node:url"
 import {
@@ -35,7 +35,7 @@ import {
   workspaceByChild,
   writeByChild
 } from "./export-child"
-import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure, ifPresent, notRegularFile, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
+import { copyOneFileOrLink, directoryHeldOpen, failInSystemWords, FileSystemFailure, ifPresent, notRegularFile, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 import { type HarnessEvent, isAccountingEvent, jsonObjectOfLine, sessionFromEvent, usageFromEvents } from "./harness-adapters"
 import {
   asThrownByTheSystem,
@@ -231,14 +231,24 @@ const makeReadOnlyForHarness: (path: string) => Effect.Effect<void, FileSystemFa
 
 const typesLeftToTheOpen = new Set<FileSystem.File.Type>(["File", "SymbolicLink", "Directory"])
 
+const namedByItsPath = (path: string, below: string) => (failure: FileSystemFailure): FileSystemFailure => {
+  if (!failure.reason.includes(below)) return failure
+  const reason = failure.reason.replaceAll(below, path)
+  return new FileSystemFailure({ reason, code: failure.code, cause: new Error(reason) })
+}
+
 const openAppendRefusingLinks = Effect.fn("Worker.openAppendRefusingLinks")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem
-  const seen = yield* ifPresent(fs.lstat(path))
-  if (Option.isSome(seen) && !typesLeftToTheOpen.has(seen.value.type)) return yield* notRegularFile(path)
-  const opened = yield* fs.open(path, { flag: "a+", mode: 0o644, noFollow: true })
-  if ((yield* opened.stat).type !== "File") return yield* notRegularFile(path)
-  return opened
-}, failInSystemWords)
+  const below = join(yield* directoryHeldOpen(dirname(path)), basename(path))
+  const opened = Effect.gen(function*() {
+    const seen = yield* ifPresent(fs.lstat(below))
+    if (Option.isSome(seen) && !typesLeftToTheOpen.has(seen.value.type)) return yield* notRegularFile(path)
+    const log = yield* fs.open(below, { flag: "a+", mode: 0o644, noFollow: true })
+    if ((yield* log.stat).type !== "File") return yield* notRegularFile(path)
+    return log
+  })
+  return yield* Effect.mapError(failInSystemWords(opened), namedByItsPath(path, below))
+})
 
 const HIGH_SURROGATE_MASK = 0xfc00
 const HIGH_SURROGATE = 0xd800
