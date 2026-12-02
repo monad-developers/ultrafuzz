@@ -1,196 +1,277 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { initWorkspace } from "./support/workspace";
-import { executorOfThisHost, runnerOfThisHost } from "./support/docker";
-import { engineOverPromiseExecutors as createEngine } from "./support/engine";
-import type { RunRecord } from "../src/types";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { afterAll, expect } from "bun:test"
+import { join, resolve } from "node:path"
+import { Clock, Console, Effect, FileSystem, Layer, ManagedRuntime } from "effect"
+import { type DockerAnswer, type DockerArguments, DockerCli } from "../src/docker-cli"
+import { Engine, HostEnvironment } from "../src/engine"
+import { ExecutorRegistry } from "../src/executor"
+import { WorkspaceHome } from "../src/home"
+import { environmentOfThisProcessWith, Subprocess } from "../src/subprocess"
+import { isRunId, type RunRecord } from "../src/types"
+import { executorOver, listing } from "./support/docker"
+import * as it from "./support/effect"
+import { engineWith } from "./support/engine"
+import { workspaceAt } from "./support/workspace"
 
-const enabled = process.env.ULTRAFUZZ_DOCKER_TEST === "1";
-const repository = resolve(import.meta.dir, "..");
-const target = { url: "https://github.com/rheo-xyz/very-liquid-vaults", revision: "e50384709a696c86ab0440bbbc3dd14a5f4ff6ec" };
-const key = "fake-openrouter-key-for-the-docker-integration-test";
-const minutes = 60_000;
+const integration = process.env["ULTRAFUZZ_DOCKER_TEST"] === "1" ? it.live : it.live.skip
 
-const docker = runnerOfThisHost();
-const root = enabled ? mkdtempSync(join(tmpdir(), "ultrafuzz-docker-integration-")) : "";
-const home = join(root, "home");
-const launched: string[] = [];
-let passed = 0, first: RunRecord | undefined;
+const REPOSITORY = resolve(import.meta.dir, "..")
+const TARGET = { url: "https://github.com/rheo-xyz/very-liquid-vaults", revision: "e50384709a696c86ab0440bbbc3dd14a5f4ff6ec" }
+const KEY = "fake-openrouter-key-for-the-docker-integration-test"
+const ENVIRONMENT = { ULTRAFUZZ_DOCKER_TEST_KEY: KEY }
+const MINUTE = 60_000
 
-async function command(program: string, args: string[], cwd: string): Promise<string> {
-  const child = Bun.spawn([program, ...args], { cwd, stdout: "pipe", stderr: "pipe", env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } });
-  const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  if (code !== 0) throw new Error(`${program} ${args.join(" ")} failed (exit ${code}): ${stderr.slice(-2000)}`);
-  return stdout.trim();
-}
-async function inspect(...args: string[]): Promise<string> {
-  const result = await docker(args);
-  if (result.code !== 0) throw new Error(`docker ${args.join(" ")} failed (exit ${result.code}): ${result.stderr}`);
-  return result.stdout.trim();
-}
-function files(directory: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap(entry => entry.isDirectory() ? files(join(directory, entry.name)) : [join(directory, entry.name)]);
-}
-function expectNoKey(directory: string): void {
-  for (const path of files(directory)) if (lstatSync(path).isFile()) expect(readFileSync(path, "latin1").includes(key) ? path : "").toBe("");
-}
+const launched: Array<string> = []
+const broughtByRecoverFromOtherWorkspaces = new Set<string>()
+const progress: { passed: number; first: RunRecord | undefined } = { passed: 0, first: undefined }
 
-function packageRoot(): string {
-  const directory = join(root, "package");
-  if (!existsSync(join(repository, "dist/worker.js"))) throw new Error("dist/worker.js is missing. Run bun run build before the Docker integration test.");
-  mkdirSync(join(directory, "dist"), { recursive: true });
-  cpSync(join(repository, "tests/fixtures/docker/Dockerfile"), join(directory, "Dockerfile"));
-  cpSync(join(repository, "dist/worker.js"), join(directory, "dist/worker.js"));
-  cpSync(join(repository, "plugins"), join(directory, "plugins"), { recursive: true });
-  return directory;
-}
-async function pinnedTarget(): Promise<string> {
-  const directory = join(root, "target");
-  await command("git", ["clone", "--quiet", target.url, directory], root);
-  await command("git", ["fetch", "--quiet", "origin", target.revision], directory);
-  await command("git", ["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", "FETCH_HEAD"], directory);
-  expect(await command("git", ["rev-parse", "HEAD"], directory)).toBe(target.revision);
-  return directory;
-}
-async function smallTarget(): Promise<string> {
-  const directory = join(root, "small");
-  mkdirSync(directory);
-  writeFileSync(join(directory, "Counter.sol"), "contract Counter { uint256 public count; }\n");
-  for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) await command("git", args, directory);
-  return directory;
-}
+const exitOf = (answer: DockerAnswer): { readonly code: number; readonly stdout: string; readonly stderr: string } =>
+  answer._tag === "Exited" ? answer : { code: 1, stdout: "", stderr: answer.stderr }
 
-const registry = () => existsSync(join(home, "runs")) ? readdirSync(join(home, "runs")).filter(name => /^\d{8}-\d{6}-[a-f0-9]{8}$/.test(name)) : [];
-const foreign = new Set<string>();
-let shared: Promise<Awaited<ReturnType<typeof createEngine>>> | undefined;
-function engine() {
-  shared ??= (async () => {
-    const executor = executorOfThisHost(packageRoot());
-    const [pinned, small] = [await pinnedTarget(), await smallTarget()];
-    await initWorkspace(home);
-    writeFileSync(join(home, "ultrafuzz.toml"), [
-      "[defaults]", 'executor = "docker"', 'harness = "opencode"', 'model = "fake/fast"', 'audit_profile = "v2/property-specification-collaborative"',
-      "[docker]", "cpu = 1", "memory_mib = 1024", "timeout_seconds = 3600",
-      "[openrouter]", 'key_env = "ULTRAFUZZ_DOCKER_TEST_KEY"',
-      "[repositories.target]", `url = ${JSON.stringify(pinned)}`,
-      "[repositories.small]", `url = ${JSON.stringify(small)}`, "",
-    ].join("\n"));
-    process.env.ULTRAFUZZ_DOCKER_TEST_KEY = key;
-    return createEngine(home, async () => executor);
-  })();
-  return shared;
-}
+const docker = (...args: DockerArguments) => Effect.map(DockerCli.use((cli) => cli.run({ args })), exitOf)
 
-afterAll(async () => {
-  if (!enabled) return;
-  for (const id of new Set([...launched, ...registry()].filter(id => !foreign.has(id)))) {
-    const name = `ultrafuzz-${id}`;
-    if (passed < 3) {
-      const state = await docker(["container", "inspect", "--format", "{{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}", name]);
-      const logs = await docker(["logs", "--tail", "80", name]);
-      const local = [join(home, "runs", id, "run.json"), join(home, "runs", id, "collected/raw/worker.log")].filter(path => existsSync(path)).map(path => `${path}:\n${readFileSync(path, "utf8").slice(-4000)}`);
-      console.error(`--- ${name}: ${state.stdout.trim() || state.stderr.trim()}\n${logs.stdout}${logs.stderr}\n${local.join("\n")}`);
-    }
-    const readers = (await docker(["ps", "--all", "--quiet", "--filter", `label=ultrafuzz.reader=${id}`])).stdout.split(/\s+/).filter(Boolean);
-    for (const container of [name, ...readers]) await docker(["rm", "--force", container]);
-    await docker(["volume", "rm", name]);
+const inspect = Effect.fn("inspect")(function*(...args: DockerArguments) {
+  const result = yield* docker(...args)
+  if (result.code !== 0) return yield* Effect.die(new Error(`docker ${args.join(" ")} failed (exit ${result.code}): ${result.stderr}`))
+  return result.stdout.trim()
+})
+
+const git = Effect.fn("git")(function*(cwd: string, args: ReadonlyArray<string>) {
+  const subprocess = yield* Subprocess
+  const result = yield* subprocess.run(["git", ...args], { cwd, env: environmentOfThisProcessWith({ GIT_TERMINAL_PROMPT: "0" }) })
+  if (result.ending._tag !== "Exited" || result.ending.code !== 0) {
+    return yield* Effect.die(new Error(`git ${args.join(" ")} failed (${JSON.stringify(result.ending)}): ${result.stderr.slice(-2000)}`))
   }
-  delete process.env.ULTRAFUZZ_DOCKER_TEST_KEY;
-  rmSync(root, { recursive: true, force: true });
-}, 5 * minutes);
+  return result.stdout.trim()
+})
 
-describe.skipIf(!enabled)("Docker executor on a real Docker Engine", () => {
-  test("a run on a real public target ends with a local report and no publication", async () => {
-    const ultrafuzz = await engine();
-    const run = await ultrafuzz.launch({ repository: "target", label: "smoke" });
-    launched.push(run.id);
-    const name = `ultrafuzz-${run.id}`;
-    expect(run.source.commit).toBe(target.revision);
-    expect(run).toMatchObject({ state: "running", executor: { name: "docker", container_name: name, volume_name: name }, publication: { state: "disabled" } });
-    expect(run.executor.runtime_id).toMatch(/^[a-f0-9]{64}$/);
+const filesThatHoldTheKey = Effect.fn("filesThatHoldTheKey")(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  const found: Array<string> = []
+  for (const path of yield* listing(directory)) {
+    const file = join(directory, path)
+    if ((yield* fs.lstat(file)).type === "File" && Buffer.from(yield* fs.readFile(file)).toString("latin1").includes(KEY)) found.push(path)
+  }
+  return found
+})
 
-    expect(await inspect("container", "inspect", "--format", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.Privileged}}", name)).toBe("1000000000 1073741824 false");
-    expect(await inspect("container", "inspect", "--format", "{{range .Mounts}}{{.Type}}:{{.Name}}:{{.Destination}} {{end}}", name)).toBe(`volume:${name}:/run-data`);
-    expect(await inspect("container", "inspect", "--format", '{{index .Config.Labels "ultrafuzz.run"}} {{index .Config.Labels "ultrafuzz.schema"}}', name)).toBe(`${run.id} ultrafuzz.run.v2`);
-    expect(await inspect("volume", "inspect", "--format", '{{index .Labels "ultrafuzz.run"}}', name)).toBe(run.id);
-    expect(await inspect("container", "inspect", "--format", "{{.Path}} {{json .Args}} {{json .Config.Labels}}", name)).not.toContain(key);
+const packageWithTheTestImage = Effect.fn("packageWithTheTestImage")(function*(root: string) {
+  const fs = yield* FileSystem.FileSystem
+  const directory = join(root, "package")
+  if (!(yield* fs.exists(join(REPOSITORY, "dist/worker.js")))) {
+    return yield* Effect.die(new Error("dist/worker.js is missing. Run bun run build before the Docker integration test."))
+  }
+  yield* fs.makeDirectory(join(directory, "dist"), { recursive: true })
+  yield* fs.copyFile(join(REPOSITORY, "tests/fixtures/docker/Dockerfile"), join(directory, "Dockerfile"))
+  yield* fs.copyFile(join(REPOSITORY, "dist/worker.js"), join(directory, "dist/worker.js"))
+  yield* fs.copy(join(REPOSITORY, "plugins"), join(directory, "plugins"))
+  return directory
+})
 
-    const done = await ultrafuzz.wait(run.id);
-    first = done;
-    expect(done).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, session_id: "ses_dockertest", publication: { state: "disabled", pr_url: null } });
-    expect(done.harness.version).toBe("0.0.0-test");
-    expect(done.collection).toMatchObject({ state: "collected", path: join(home, "runs", run.id, "artifacts") });
-    const report = readFileSync(done.collection.report!, "utf8");
-    expect(report).toContain("# Test report");
-    expect(report).toContain("foundry.toml");
-    expect(Number(report.match(/Solidity files: (\d+)/)?.[1])).toBeGreaterThan(0);
-    expect(done.omitted.map(item => item.path)).toContain("raw/outside-link");
-    expect(readdirSync(join(home, "runs", run.id, "collected/raw"))).not.toContain("outside-link");
-    expect(readdirSync(join(home, "runs", run.id, "collected/raw"))).toContain("report.md");
-    expect(report).toContain("Exec in workspace: ok");
-    expect(report).toContain("Exec in home: ok");
-    expect(report).toContain("Lock: ok");
-    expect(report).toContain("Database: wal");
-    expect(done.usage).toEqual({ input_tokens: 10, output_tokens: 5, cost_usd: 0.25, cost_provenance: expect.stringContaining("OpenCode native") });
-    expect(readFileSync(join(home, "runs", run.id, "collected/raw/sessions/ses_dockertest.json"), "utf8")).toContain('"type":"step-finish"');
-    expect(done.omitted.map(item => item.path).filter(path => path.startsWith("raw/sessions"))).toEqual([]);
-    expectNoKey(join(home, "runs", run.id));
-    expect(await inspect("container", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name)).toBe("exited 0");
-    expect(await inspect("volume", "inspect", "--format", "{{.Name}}", name)).toBe(name);
-    passed++;
-  }, 20 * minutes);
+const pinnedTarget = Effect.fn("pinnedTarget")(function*(root: string) {
+  const directory = join(root, "target")
+  yield* git(root, ["clone", "--quiet", TARGET.url, directory])
+  yield* git(directory, ["fetch", "--quiet", "origin", TARGET.revision])
+  yield* git(directory, ["-c", "advice.detachedHead=false", "checkout", "--quiet", "--detach", "FETCH_HEAD"])
+  expect(yield* git(directory, ["rev-parse", "HEAD"])).toBe(TARGET.revision)
+  return directory
+})
 
-  test("recover rebuilds a lost registry entry from the volume, also after the container was removed", async () => {
-    expect(first).toBeDefined();
-    const ultrafuzz = await engine(), id = first!.id, name = `ultrafuzz-${id}`;
-    rmSync(join(home, "runs", id), { recursive: true });
-    expect((await ultrafuzz.list()).map(run => run.id)).not.toContain(id);
-    const before = new Set(registry());
-    let recovered;
-    try { recovered = (await ultrafuzz.recover()).find(run => run.id === id); }
-    finally { for (const name of registry()) if (!before.has(name) && name !== id) foreign.add(name); }
-    expect(recovered).toMatchObject({ state: "finished", status: "succeeded", end: "completed", collection: { state: "pending", path: null, report: null } });
-    const collected = await ultrafuzz.status(id);
-    expect(collected.collection.state).toBe("collected");
-    expect(readFileSync(collected.collection.report!, "utf8")).toContain("# Test report");
+const smallTarget = Effect.fn("smallTarget")(function*(root: string) {
+  const fs = yield* FileSystem.FileSystem
+  const directory = join(root, "small")
+  yield* fs.makeDirectory(directory)
+  yield* fs.writeFileString(join(directory, "Counter.sol"), "contract Counter { uint256 public count; }\n")
+  yield* git(directory, ["init", "-q"])
+  yield* git(directory, ["add", "."])
+  yield* git(directory, ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"])
+  return directory
+})
 
-    await inspect("rm", name);
-    rmSync(join(home, "runs", id), { recursive: true });
-    expect((await ultrafuzz.recover(id)).map(run => run.id)).toEqual([id]);
-    const again = await ultrafuzz.collect(id);
-    expect(again).toMatchObject({ state: "finished", status: "succeeded", collection: { state: "collected" } });
-    expect(readFileSync(again.collection.report!, "utf8")).toContain("foundry.toml");
-    expect(again.omitted.map(item => item.path)).toContain("raw/outside-link");
-    expect(await inspect("ps", "--all", "--quiet", "--filter", `label=ultrafuzz.reader=${id}`)).toBe("");
-    expect(await inspect("volume", "inspect", "--format", "{{.Name}}", name)).toBe(name);
-    passed++;
-  }, 10 * minutes);
+const runsInRegistry = Effect.fn("runsInRegistry")(function*(home: string) {
+  const fs = yield* FileSystem.FileSystem
+  return (yield* fs.exists(join(home, "runs"))) ? (yield* fs.readDirectory(join(home, "runs"))).filter((name) => isRunId(name)) : []
+})
 
-  test("a run that is cancelled in flight ends as cancelled without waiting for the forced kill and still collects its evidence", async () => {
-    const ultrafuzz = await engine();
-    const run = await ultrafuzz.launch({ repository: "small", label: "cancel", model: "fake/slow" });
-    launched.push(run.id);
-    const name = `ultrafuzz-${run.id}`;
-    let started = false;
-    for (let attempt = 0; attempt < 120 && !started; attempt++) {
-      started = (await docker(["exec", name, "test", "-f", "/run-data/outputs/raw/notes.md"])).code === 0;
-      if (!started) await Bun.sleep(1000);
-    }
-    expect(started).toBe(true);
-    expect((await ultrafuzz.status(run.id)).state).toBe("running");
+const tailOfFileIfPresent = Effect.fn("tailOfFileIfPresent")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return (yield* fs.exists(path)) ? [`${path}:\n${(yield* fs.readFileString(path)).slice(-4000)}`] : []
+})
 
-    const requested = Date.now();
-    expect((await ultrafuzz.cancel(run.id)).end).toBe("cancelled");
-    const done = await ultrafuzz.wait(run.id);
-    expect(Date.now() - requested).toBeLessThan(2 * minutes);
-    expect(done).toMatchObject({ state: "finished", status: "failed", end: "cancelled", continuation: null, collection: { state: "collected", report: null } });
-    expect(readFileSync(join(home, "runs", run.id, "collected/raw/notes.md"), "utf8")).toBe("started\n");
-    expect(readFileSync(join(home, "runs", run.id, "collected/raw/transcript.jsonl"), "utf8")).toContain("ses_dockertest");
-    expectNoKey(join(home, "runs", run.id));
-    expect(await inspect("container", "inspect", "--format", "{{.State.Status}}", name)).toBe("exited");
-    expect(await inspect("volume", "inspect", "--format", "{{.Name}}", name)).toBe(name);
-    passed++;
-  }, 10 * minutes);
-});
+const describeRunThatDidNotPass = Effect.fn("describeRunThatDidNotPass")(function*(home: string, id: string) {
+  const name = `ultrafuzz-${id}`
+  const state = yield* docker("container", "inspect", "--format", "{{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}", name)
+  const logs = yield* docker("logs", "--tail", "80", name)
+  const local = [
+    ...(yield* tailOfFileIfPresent(join(home, "runs", id, "run.json"))),
+    ...(yield* tailOfFileIfPresent(join(home, "runs", id, "collected/raw/worker.log")))
+  ]
+  yield* Console.error(`--- ${name}: ${state.stdout.trim() || state.stderr.trim()}\n${logs.stdout}${logs.stderr}\n${local.join("\n")}`)
+})
+
+const removeRunFromDocker = Effect.fn("removeRunFromDocker")(function*(id: string) {
+  const name = `ultrafuzz-${id}`
+  const readers = (yield* docker("ps", "--all", "--quiet", "--filter", `label=ultrafuzz.reader=${id}`)).stdout.split(/\s+/).filter(Boolean)
+  for (const container of [name, ...readers]) yield* docker("rm", "--force", container)
+  yield* docker("volume", "rm", name)
+})
+
+const removeOwnRunsFromDocker = Effect.fn("removeOwnRunsFromDocker")(function*(home: string) {
+  const own = [...launched, ...(yield* runsInRegistry(home))].filter((id) => !broughtByRecoverFromOtherWorkspaces.has(id))
+  for (const id of new Set(own)) {
+    if (progress.passed < 3) yield* Effect.ignore(describeRunThatDidNotPass(home, id))
+    yield* Effect.ignore(removeRunFromDocker(id))
+  }
+}, (removal) => Effect.ignore(removal))
+
+const cliOfThisHost = Layer.provide(DockerCli.layer, Subprocess.layer)
+
+const engineOnTheDockerOfThisHost = Layer.unwrap(Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-docker-integration-" })
+  const home = join(root, "home")
+  yield* Effect.addFinalizer(() => Effect.provide(removeOwnRunsFromDocker(home), Layer.mergeAll(cliOfThisHost, BunFileSystem.layer)))
+  const executor = yield* executorOver(cliOfThisHost, yield* packageWithTheTestImage(root))
+  const pinned = yield* pinnedTarget(root)
+  const small = yield* smallTarget(root)
+  yield* (yield* workspaceAt(home)).init
+  yield* fs.writeFileString(
+    join(home, "ultrafuzz.toml"),
+    [
+      "[defaults]",
+      'executor = "docker"',
+      'harness = "opencode"',
+      'model = "fake/fast"',
+      'audit_profile = "v2/property-specification-collaborative"',
+      "[docker]",
+      "cpu = 1",
+      "memory_mib = 1024",
+      "timeout_seconds = 3600",
+      "[openrouter]",
+      'key_env = "ULTRAFUZZ_DOCKER_TEST_KEY"',
+      "[repositories.target]",
+      `url = ${JSON.stringify(pinned)}`,
+      "[repositories.small]",
+      `url = ${JSON.stringify(small)}`,
+      ""
+    ].join("\n")
+  )
+  const executors = Layer.succeed(ExecutorRegistry, ExecutorRegistry.of({ get: () => Effect.succeed(executor) }))
+  return Layer.merge(engineWith({ home, executors }), cliOfThisHost)
+})).pipe(Layer.provide(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer)))
+
+const shared = ManagedRuntime.make(engineOnTheDockerOfThisHost)
+
+afterAll(() => shared.dispose(), 5 * MINUTE)
+
+type Shared = Layer.Success<typeof engineOnTheDockerOfThisHost>
+
+const onTheEngine = <A, E>(body: Effect.Effect<A, E, Shared>) => Effect.flatMap(shared.contextEffect, (context) => Effect.provide(body, context))
+
+integration("a run on a real public target ends with a local report and no publication", () =>
+  onTheEngine(Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const engine = yield* Engine
+    const home = yield* WorkspaceHome
+    const run = yield* engine.launch({ repository: "target", label: "smoke" }).pipe(Effect.provideService(HostEnvironment, ENVIRONMENT))
+    launched.push(run.id)
+    const name = `ultrafuzz-${run.id}`
+    expect(run.source.commit).toBe(TARGET.revision)
+    expect(run).toMatchObject({ state: "running", executor: { name: "docker", container_name: name, volume_name: name }, publication: { state: "disabled" } })
+    expect(run.executor.runtime_id).toMatch(/^[a-f0-9]{64}$/)
+
+    expect(yield* inspect("container", "inspect", "--format", "{{.HostConfig.NanoCpus}} {{.HostConfig.Memory}} {{.HostConfig.Privileged}}", name)).toBe("1000000000 1073741824 false")
+    expect(yield* inspect("container", "inspect", "--format", "{{range .Mounts}}{{.Type}}:{{.Name}}:{{.Destination}} {{end}}", name)).toBe(`volume:${name}:/run-data`)
+    expect(yield* inspect("container", "inspect", "--format", '{{index .Config.Labels "ultrafuzz.run"}} {{index .Config.Labels "ultrafuzz.schema"}}', name)).toBe(`${run.id} ultrafuzz.run.v2`)
+    expect(yield* inspect("volume", "inspect", "--format", '{{index .Labels "ultrafuzz.run"}}', name)).toBe(run.id)
+    expect(yield* inspect("container", "inspect", "--format", "{{.Path}} {{json .Args}} {{json .Config.Labels}}", name)).not.toContain(KEY)
+
+    const done = yield* engine.wait(run.id)
+    progress.first = done
+    expect(done).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, session_id: "ses_dockertest", publication: { state: "disabled", pr_url: null } })
+    expect(done.harness.version).toBe("0.0.0-test")
+    expect(done.collection).toMatchObject({ state: "collected", path: join(home, "runs", run.id, "artifacts") })
+    const report = yield* fs.readFileString(done.collection.report ?? "")
+    expect(report).toContain("# Test report")
+    expect(report).toContain("foundry.toml")
+    expect(Number(/Solidity files: (\d+)/.exec(report)?.[1])).toBeGreaterThan(0)
+    expect(done.omitted.map((item) => item.path)).toContain("raw/outside-link")
+    const collected = yield* fs.readDirectory(join(home, "runs", run.id, "collected/raw"))
+    expect(collected).not.toContain("outside-link")
+    expect(collected).toContain("report.md")
+    expect(report).toContain("Exec in workspace: ok")
+    expect(report).toContain("Exec in home: ok")
+    expect(report).toContain("Lock: ok")
+    expect(report).toContain("Database: wal")
+    expect(done.usage).toEqual({ input_tokens: 10, output_tokens: 5, cost_usd: 0.25, cost_provenance: expect.stringContaining("OpenCode native") })
+    expect(yield* fs.readFileString(join(home, "runs", run.id, "collected/raw/sessions/ses_dockertest.json"))).toContain('"type":"step-finish"')
+    expect(done.omitted.map((item) => item.path).filter((path) => path.startsWith("raw/sessions"))).toEqual([])
+    expect(yield* filesThatHoldTheKey(join(home, "runs", run.id))).toEqual([])
+    expect(yield* inspect("container", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name)).toBe("exited 0")
+    expect(yield* inspect("volume", "inspect", "--format", "{{.Name}}", name)).toBe(name)
+    progress.passed++
+  })), 20 * MINUTE)
+
+integration("recover rebuilds a lost registry entry from the volume, also after the container was removed", () =>
+  onTheEngine(Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const engine = yield* Engine
+    const home = yield* WorkspaceHome
+    expect(progress.first).toBeDefined()
+    const id = progress.first?.id ?? ""
+    const name = `ultrafuzz-${id}`
+    yield* fs.remove(join(home, "runs", id), { recursive: true })
+    expect((yield* engine.list).map((run) => run.id)).not.toContain(id)
+    const before = new Set(yield* runsInRegistry(home))
+    const noteRunsOfOtherWorkspaces = Effect.map(Effect.orDie(runsInRegistry(home)), (now) => {
+      for (const run of now) if (!before.has(run) && run !== id) broughtByRecoverFromOtherWorkspaces.add(run)
+    })
+    const recovered = (yield* Effect.ensuring(engine.recover(), noteRunsOfOtherWorkspaces)).find((run) => run.id === id)
+    expect(recovered).toMatchObject({ state: "finished", status: "succeeded", end: "completed", collection: { state: "pending", path: null, report: null } })
+    const collected = yield* engine.status(id)
+    expect(collected.collection.state).toBe("collected")
+    expect(yield* fs.readFileString(collected.collection.report ?? "")).toContain("# Test report")
+
+    yield* inspect("rm", name)
+    yield* fs.remove(join(home, "runs", id), { recursive: true })
+    expect((yield* engine.recover({ id })).map((run) => run.id)).toEqual([id])
+    const again = yield* engine.collect({ id, downloadAgain: false })
+    expect(again).toMatchObject({ state: "finished", status: "succeeded", collection: { state: "collected" } })
+    expect(yield* fs.readFileString(again.collection.report ?? "")).toContain("foundry.toml")
+    expect(again.omitted.map((item) => item.path)).toContain("raw/outside-link")
+    expect(yield* inspect("ps", "--all", "--quiet", "--filter", `label=ultrafuzz.reader=${id}`)).toBe("")
+    expect(yield* inspect("volume", "inspect", "--format", "{{.Name}}", name)).toBe(name)
+    progress.passed++
+  })), 10 * MINUTE)
+
+const notesOfTheSlowHarnessAppear = Effect.fn("notesOfTheSlowHarnessAppear")(function*(container: string) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    if ((yield* docker("exec", container, "test", "-f", "/run-data/outputs/raw/notes.md")).code === 0) return true
+    yield* Effect.sleep("1 second")
+  }
+  return false
+})
+
+integration("a run that is cancelled in flight ends as cancelled without waiting for the forced kill and still collects its evidence", () =>
+  onTheEngine(Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const engine = yield* Engine
+    const home = yield* WorkspaceHome
+    const run = yield* engine.launch({ repository: "small", label: "cancel", model: "fake/slow" }).pipe(Effect.provideService(HostEnvironment, ENVIRONMENT))
+    launched.push(run.id)
+    const name = `ultrafuzz-${run.id}`
+    expect(yield* notesOfTheSlowHarnessAppear(name)).toBe(true)
+    expect((yield* engine.status(run.id)).state).toBe("running")
+
+    const requested = yield* Clock.currentTimeMillis
+    expect((yield* engine.cancel(run.id)).end).toBe("cancelled")
+    const done = yield* engine.wait(run.id)
+    expect((yield* Clock.currentTimeMillis) - requested).toBeLessThan(2 * MINUTE)
+    expect(done).toMatchObject({ state: "finished", status: "failed", end: "cancelled", continuation: null, collection: { state: "collected", report: null } })
+    expect(yield* fs.readFileString(join(home, "runs", run.id, "collected/raw/notes.md"))).toBe("started\n")
+    expect(yield* fs.readFileString(join(home, "runs", run.id, "collected/raw/transcript.jsonl"))).toContain("ses_dockertest")
+    expect(yield* filesThatHoldTheKey(join(home, "runs", run.id))).toEqual([])
+    expect(yield* inspect("container", "inspect", "--format", "{{.State.Status}}", name)).toBe("exited")
+    expect(yield* inspect("volume", "inspect", "--format", "{{.Name}}", name)).toBe(name)
+    progress.passed++
+  })), 10 * MINUTE)
