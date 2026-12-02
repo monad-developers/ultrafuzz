@@ -1,11 +1,12 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { Clock, Effect, FileSystem, Result } from "effect"
+import { Clock, Effect, FileSystem, Option, Result } from "effect"
 import { applicationLayer } from "../src/application"
 import type { Config } from "../src/config"
 import {
   configuredExecutor,
+  type Executor,
   executorRecord,
   ExecutorRegistry,
   jobWithDeadlineFromNow,
@@ -15,9 +16,11 @@ import {
   storedRunRecord,
   WORKER_COMMAND
 } from "../src/executor"
-import { type ExecutorName, EXECUTORS } from "../src/types"
+import { type ExecutorName, EXECUTORS, type RunRecord } from "../src/types"
 import { executorThatIsNeverAsked } from "./support/cloud"
+import { CONTAINER_ID, dockerHost, exits, NAME as DOCKER_NAME, withResources } from "./support/docker"
 import * as it from "./support/effect"
+import { ID as MODAL_RUN, modalWorld, record as modalRecord } from "./support/fake-modal"
 import { temporaryDirectory } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
@@ -42,7 +45,7 @@ const recordOn = (settings: Config, request: { readonly name: ExecutorName; read
   return executorRecord({ executor, id: ID, requestedTimeoutSeconds: request.seconds })
 }
 
-const OPERATIONS = ["prepare", "launch", "observe", "downloadOutputs", "cancel", "recoverRecords"] as const
+const OPERATIONS = ["prepare", "launch", "observe", "downloadOutputs", "cancel", "recoverRecords", "inspectStore", "removeStore"] as const
 
 live("the registry of this machine has the Docker and the Modal executor, each with the operations of the contract", () =>
   Effect.gen(function*() {
@@ -177,3 +180,126 @@ timed("the starting job is the staged job as a launching record that starts now,
     expect(job.record).toMatchObject({ id: ID, state: "launching" })
     expect([Date.parse(job.record.started_at ?? ""), Date.parse(job.deadline_at)]).toEqual([now, now + 3_600_000])
   }))
+
+interface PlatformWithStore {
+  readonly executor: Executor
+  readonly run: RunRecord
+  readonly hasStore: () => boolean
+  readonly startRuntime: () => void
+  readonly makeStoreAgain: () => void
+  readonly loseStore: () => void
+  readonly refuseRemoval: (words: string) => void
+}
+
+const dockerWithStore = Effect.gen(function*() {
+  const { docker, executor } = yield* dockerHost()
+  const run = withResources({ runtime_id: CONTAINER_ID })
+  docker.ended(run)
+  const platform: PlatformWithStore = {
+    executor,
+    run,
+    hasStore: () => docker.volumes.has(DOCKER_NAME),
+    startRuntime: () => docker.holds(run),
+    makeStoreAgain: () => {
+      docker.volumeFacts.set(DOCKER_NAME, { createdAt: "2026-12-01T08:00:00Z" })
+    },
+    loseStore: () => {
+      docker.containers.clear()
+      docker.volumes.clear()
+    },
+    refuseRemoval: (words) => {
+      docker.scripts.set("volume rm", exits({ code: 1, stderr: words }))
+    }
+  }
+  return platform
+})
+
+const modalWithStore = Effect.gen(function*() {
+  const { executor, modal } = yield* modalWorld
+  modal.store(MODAL_RUN)
+  const { box } = modal.worker({ exit: 0 })
+  const platform: PlatformWithStore = {
+    executor,
+    run: modalRecord({ state: "finished", modal: { runtime_id: box.sandboxId, volume_id: modal.volumeIdOf(MODAL_RUN) } }),
+    hasStore: () => modal.stores.has(MODAL_RUN),
+    startRuntime: () => {
+      box.exit = null
+    },
+    makeStoreAgain: () => {
+      modal.volumeIds.set(MODAL_RUN, "vo-made-again")
+    },
+    loseStore: () => {
+      modal.stores.delete(MODAL_RUN)
+    },
+    refuseRemoval: (words) => {
+      modal.deleteFailure = new Error(words)
+    }
+  }
+  return platform
+})
+
+const PLATFORMS = [["Docker", dockerWithStore], ["Modal", modalWithStore]] as const
+
+const storeOf = (executor: Executor, run: RunRecord) => Effect.map(executor.inspectStore(run), Option.getOrThrow)
+
+type RemovedResource = Effect.Success<ReturnType<Executor["removeStore"]>>[number]
+
+const reasonOf = (resource: RemovedResource | undefined): string => resource?.outcome === "retained" ? resource.error : ""
+
+for (const [name, platformWithStore] of PLATFORMS) {
+  timed(`on ${name}, the removal of the store of a run deletes each resource that the run owns, and the run has no store afterwards`, () =>
+    Effect.gen(function*() {
+      const { executor, hasStore, run } = yield* platformWithStore
+      const expected = yield* storeOf(executor, run)
+      const removed = yield* executor.removeStore({ record: run, expected })
+      expect(removed.map((resource) => resource.outcome)).toEqual(removed.map(() => "deleted"))
+      expect(removed.at(-1)).toEqual({ kind: expected.kind, name: expected.name, id: expected.id, outcome: "deleted" })
+      expect(hasStore()).toBe(false)
+      expect(yield* executor.inspectStore(run)).toEqual(Option.none())
+    }))
+
+  timed(`on ${name}, a store that was made again under the same name after the look is not the expected store: it is retained with the reason`, () =>
+    Effect.gen(function*() {
+      const { executor, hasStore, makeStoreAgain, run } = yield* platformWithStore
+      const expected = yield* storeOf(executor, run)
+      makeStoreAgain()
+      const store = (yield* executor.removeStore({ record: run, expected })).at(-1)
+      expect(store).toMatchObject({ kind: expected.kind, name: expected.name, outcome: "retained" })
+      expect(reasonOf(store)).toEndWith("It is left alone.")
+      expect(hasStore()).toBe(true)
+      expect((yield* storeOf(executor, run)).id).not.toBe(expected.id)
+    }))
+
+  timed(`on ${name}, a runtime that still runs keeps every resource of the run, and nothing is stopped or deleted`, () =>
+    Effect.gen(function*() {
+      const { executor, hasStore, run, startRuntime } = yield* platformWithStore
+      const expected = yield* storeOf(executor, run)
+      startRuntime()
+      const removed = yield* executor.removeStore({ record: run, expected })
+      expect(removed.map((resource) => resource.outcome)).toEqual(removed.map(() => "retained"))
+      for (const resource of removed) expect(reasonOf(resource)).toMatch(/^the (container|sandbox) still runs$/)
+      expect(hasStore()).toBe(true)
+      expect(yield* executor.observe(run)).toMatchObject({ _tag: "Alive" })
+    }))
+
+  timed(`on ${name}, a store that is gone before the removal is reported as absent, with the identity that was expected`, () =>
+    Effect.gen(function*() {
+      const { executor, loseStore, run } = yield* platformWithStore
+      const expected = yield* storeOf(executor, run)
+      loseStore()
+      const removed = yield* executor.removeStore({ record: run, expected })
+      expect(removed.map((resource) => resource.outcome)).toEqual(removed.map(() => "absent"))
+      expect(removed.at(-1)).toEqual({ kind: expected.kind, name: expected.name, id: expected.id, outcome: "absent" })
+    }))
+
+  timed(`on ${name}, a removal that the platform refuses is a retained store with the words of the platform, not a failed operation`, () =>
+    Effect.gen(function*() {
+      const { executor, hasStore, refuseRemoval, run } = yield* platformWithStore
+      const expected = yield* storeOf(executor, run)
+      refuseRemoval("the platform refused this removal")
+      const store = (yield* executor.removeStore({ record: run, expected })).at(-1)
+      expect(store).toMatchObject({ kind: expected.kind, name: expected.name, id: expected.id, outcome: "retained" })
+      expect(reasonOf(store)).toContain("the platform refused this removal")
+      expect(hasStore()).toBe(true)
+    }))
+}

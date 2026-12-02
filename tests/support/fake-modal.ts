@@ -336,6 +336,8 @@ export class FakeModal {
   readonly pending = new Set<string>()
   readonly volumeRequests: Array<Request> = []
   readonly deleted: Array<Request> = []
+  readonly volumeIds = new Map<string, string>()
+  readonly deletesById: Array<unknown> = []
   readonly appRequests: Array<Request> = []
   readonly boxes: Array<FakeSandbox> = []
   readonly named = new Map<string, FakeSandbox>()
@@ -452,6 +454,10 @@ export class FakeModal {
     return { box, run: record({ run, state: "running", modal: { runtime_id: box.sandboxId } }) }
   }
 
+  volumeIdOf(name: string): string {
+    return this.volumeIds.get(name) ?? `vo-${name}`
+  }
+
   private oneOf(kind: "worker" | "helper", index: number): FakeSandbox {
     const box = (kind === "worker" ? this.workers() : this.helpers())[index]
     if (box === undefined) throw new Error(`The fake has no ${kind} sandbox ${index}`)
@@ -459,7 +465,7 @@ export class FakeModal {
   }
 
   private volume({ name, readOnly }: Pick<FakeVolume, "name" | "readOnly">): FakeVolume {
-    const made: FakeVolume = { volumeId: `vo-${name}`, name, readOnly, withMountOptions: (options) => this.volume({ name, readOnly: Boolean(options.readOnly) }) }
+    const made: FakeVolume = { volumeId: this.volumeIdOf(name), name, readOnly, withMountOptions: (options) => this.volume({ name, readOnly: Boolean(options.readOnly) }) }
     this.volumesMade.push(made)
     return made
   }
@@ -569,6 +575,14 @@ export class FakeModal {
   }
 
   readonly cpClient = {
+    volumeDelete: async (request: { readonly volumeId?: string }) => {
+      this.deletesById.push(request)
+      if (this.deleteFailure) throw this.deleteFailure
+      const name = [...this.stores.keys()].find((stored) => this.volumeIdOf(stored) === request.volumeId)
+      if (name === undefined) throw grpcFailure(5, "NOT_FOUND: Volume not found")
+      this.stores.delete(name)
+      return {}
+    },
     volumeList: async (request: ListRequest) => {
       this.listRequests.push(request)
       const { createdBefore, maxObjects } = request.pagination

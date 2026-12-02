@@ -82,6 +82,30 @@ export interface Launched {
   readonly storeId?: string | undefined
 }
 
+export interface StoreIdentity {
+  readonly kind: "modal-volume" | "docker-volume"
+  readonly name: string
+  readonly id: string
+  readonly createdAt: string | null
+}
+
+export interface RunResource {
+  readonly kind: StoreIdentity["kind"] | "docker-container"
+  readonly name: string
+  readonly id: string | null
+}
+
+type RemovedResource = RunResource & ({ readonly outcome: "deleted" | "absent" } | { readonly outcome: "retained"; readonly error: string })
+
+export const withOutcome = (resource: RunResource, outcome: "deleted" | "absent"): RemovedResource => ({ ...resource, outcome })
+
+export const retained = (resource: RunResource, error: string): RemovedResource => ({ ...resource, outcome: "retained", error })
+
+export interface StoreToRemove {
+  readonly record: RunRecord
+  readonly expected: StoreIdentity
+}
+
 export interface Executor {
   readonly prepare: (record: RunRecord) => Effect.Effect<void, ExecutorFailure>
   readonly launch: (submission: Submission) => Effect.Effect<Launched, LaunchNotStarted | LaunchUnconfirmed>
@@ -89,6 +113,8 @@ export interface Executor {
   readonly downloadOutputs: (request: { readonly record: RunRecord; readonly destination: string }) => Effect.Effect<Array<OmittedOutput>, ExecutorFailure>
   readonly cancel: (record: RunRecord) => Effect.Effect<CancelAnswer, ExecutorFailure>
   readonly recoverRecords: (request: { readonly config: Config; readonly id?: string | undefined }) => Effect.Effect<RecoveredRecords, ExecutorFailure>
+  readonly inspectStore: (record: RunRecord) => Effect.Effect<Option.Option<StoreIdentity>, ExecutorFailure>
+  readonly removeStore: (removal: StoreToRemove) => Effect.Effect<Array<RemovedResource>, ExecutorFailure>
 }
 
 type ExecutorLoader<R = never> = (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | ExecutorRefused, R>

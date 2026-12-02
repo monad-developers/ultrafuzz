@@ -3,11 +3,11 @@ import { expect } from "bun:test"
 import { createHash } from "node:crypto"
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
-import { Clock, Effect, Exit, Fiber, Predicate, Result } from "effect"
+import { Clock, Effect, Exit, Fiber, Option, Predicate, Result } from "effect"
 import { ClientError, Status } from "nice-grpc"
 import type { Config } from "../src/config"
 import { Engine, HostEnvironment } from "../src/engine"
-import { type Executor, ExecutorRegistry, type Observation, WORKER_COMMAND } from "../src/executor"
+import { type Executor, ExecutorRegistry, type Observation, type RunResource, type StoreIdentity, WORKER_COMMAND } from "../src/executor"
 import type { RunRecord, WorkerJob } from "../src/types"
 import { processOutput } from "./support/capture"
 import { workspaceWithSource } from "./support/cloud"
@@ -1703,6 +1703,133 @@ test("a worker request that Modal refuses after an interruption was requested en
     expect(modal.workers()).toEqual([])
   }))
 
+const VOLUME: StoreIdentity = { kind: "modal-volume", name: ID, id: `vo-${ID}`, createdAt: null }
+
+const NO_IDENTITY = "launched before store identities were recorded; remove the Volume by hand"
+
+const endedRunWithStore = Effect.map(modalWorld, (world) => {
+  world.modal.store(ID, { "complete.json": finished() })
+  const { box } = world.modal.worker({ exit: 0 })
+  return { ...world, box, run: withVolumeId(record({ state: "finished", modal: { runtime_id: box.sandboxId } })) }
+})
+
+test("the look at the store of a run asks for the Volume by name in the environment of the record and never creates it, and a run without a Volume has no store", () =>
+  Effect.gen(function*() {
+    const { executor, modal } = yield* modalWorld
+    expect(yield* executor.inspectStore(record())).toEqual(Option.none())
+    modal.store(ID)
+    expect(yield* executor.inspectStore(record())).toEqual(Option.some(VOLUME))
+    modal.volumeIds.set(ID, "vo-made-again")
+    expect(yield* executor.inspectStore(record())).toEqual(Option.some({ ...VOLUME, id: "vo-made-again" }))
+    expect(modal.volumeRequests).toEqual(Array.from({ length: 3 }, () => ({ name: ID, params: { environment: "main" } })))
+    expect([modal.boxes, modal.lookups, modal.deletesById, modal.deleted]).toEqual([[], [], [], []])
+  }))
+
+test("the removal of a store polls the sandbox, looks the Volume up by name again without creating it, and deletes it by its ID, never by its name", () =>
+  Effect.gen(function*() {
+    const { box, executor, modal, run } = yield* endedRunWithStore
+    expect(yield* executor.removeStore({ record: run, expected: VOLUME })).toEqual([{ kind: "modal-volume", name: ID, id: `vo-${ID}`, outcome: "deleted" }])
+    expect(modal.deletesById).toEqual([{ volumeId: `vo-${ID}` }])
+    expect(modal.deleted).toEqual([])
+    expect(modal.volumeRequests).toEqual([{ name: ID, params: { environment: "main" } }])
+    expect(modal.stores.has(ID)).toBe(false)
+    expect([modal.helpers(), modal.lookups, box.terminated, box.execs]).toEqual([[], [], [], []])
+    expect(box.detached).toBe(1)
+  }))
+
+test("a Volume whose ID is not the ID in the record, or not the ID of the look before, is retained with both IDs, and no delete request is sent", () =>
+  Effect.gen(function*() {
+    const madeAgain = yield* endedRunWithStore
+    madeAgain.modal.volumeIds.set(ID, "vo-made-again")
+    expect(yield* madeAgain.executor.removeStore({ record: madeAgain.run, expected: VOLUME })).toEqual([
+      { kind: "modal-volume", name: ID, id: `vo-${ID}`, outcome: "retained", error: `Modal Volume ${ID} has ID vo-made-again, not vo-${ID}. It is left alone.` }
+    ])
+    const otherRecord = yield* endedRunWithStore
+    expect(yield* otherRecord.executor.removeStore({ record: withVolumeId(otherRecord.run, "vo-of-the-launch"), expected: VOLUME })).toEqual([
+      { kind: "modal-volume", name: ID, id: `vo-${ID}`, outcome: "retained", error: `Modal Volume ${ID} has ID vo-${ID}, not vo-of-the-launch. It is left alone.` }
+    ])
+    const otherLook = yield* endedRunWithStore
+    expect(yield* otherLook.executor.removeStore({ record: otherLook.run, expected: { ...VOLUME, id: "vo-of-the-look" } })).toEqual([
+      { kind: "modal-volume", name: ID, id: "vo-of-the-look", outcome: "retained", error: `Modal Volume ${ID} has ID vo-${ID}, not vo-of-the-look. It is left alone.` }
+    ])
+    for (const { modal } of [madeAgain, otherRecord, otherLook]) {
+      expect([modal.deletesById, modal.deleted, modal.stores.has(ID)]).toEqual([[], [], true])
+    }
+  }))
+
+test("a sandbox that still runs, found by its ID or by the name of the run, keeps the Volume with the words that it still runs: the Volume is not asked for, and the sandbox is not stopped", () =>
+  Effect.gen(function*() {
+    const { executor, modal } = yield* modalWorld
+    modal.store(ID)
+    const { box, run } = modal.worker()
+    const volume: RunResource = { kind: "modal-volume", name: ID, id: `vo-${ID}` }
+    const stillRuns = [{ ...volume, outcome: "retained" as const, error: "the sandbox still runs" }]
+    expect(yield* executor.removeStore({ record: withVolumeId(run), expected: VOLUME })).toEqual(stillRuns)
+    expect(modal.lookups).toEqual([])
+    expect(yield* executor.removeStore({ record: withVolumeId(record({ state: "finished", modal: { runtime_id: "sb-forgotten" } })), expected: VOLUME })).toEqual(stillRuns)
+    expect(modal.lookups).toEqual([LOOKUP_BY_NAME])
+    expect([modal.volumeRequests, modal.deletesById, modal.deleted, box.terminated, box.execs]).toEqual([[], [], [], [], []])
+    expect(modal.stores.has(ID)).toBe(true)
+  }))
+
+test("the removal of a store uses the app and the environment of the record, and for a record without an environment it names none", () =>
+  Effect.gen(function*() {
+    const elsewhere = yield* modalWorld
+    elsewhere.modal.store(ID)
+    const moved = withVolumeId(record({ state: "finished", modal: { app: "app-of-the-record", environment: "staging" } }))
+    expect((yield* elsewhere.executor.removeStore({ record: moved, expected: VOLUME })).map((resource) => resource.outcome)).toEqual(["deleted"])
+    expect(elsewhere.modal.lookups).toEqual([{ app: "app-of-the-record", name: ID, params: { environment: "staging", includeTerminated: true } }])
+    expect(elsewhere.modal.volumeRequests).toEqual([{ name: ID, params: { environment: "staging" } }])
+    expect(elsewhere.modal.appRequests).toEqual([])
+    const unnamed = yield* modalWorld
+    unnamed.modal.store(ID)
+    const inTheDefault = withVolumeId(record({ state: "finished", modal: { app: "app-of-the-record", environment: undefined } }))
+    yield* unnamed.executor.removeStore({ record: inTheDefault, expected: VOLUME })
+    expect(unnamed.modal.lookups).toEqual([{ app: "app-of-the-record", name: ID, params: { includeTerminated: true } }])
+    expect(unnamed.modal.volumeRequests).toEqual([{ name: ID, params: {} }])
+  }))
+
+test("a Modal record without a Volume ID keeps its Volume, with the advice to remove it by hand, and Modal is asked for nothing", () =>
+  Effect.gen(function*() {
+    const { executor, modal } = yield* modalWorld
+    modal.store(ID, { "complete.json": finished() })
+    expect(yield* executor.removeStore({ record: finished(), expected: VOLUME })).toEqual([{ kind: "modal-volume", name: ID, id: `vo-${ID}`, outcome: "retained", error: NO_IDENTITY }])
+    expectNoRequest(modal)
+    expect(modal.deletesById).toEqual([])
+    expect(modal.stores.has(ID)).toBe(true)
+  }))
+
+test("a Volume that Modal no longer has is absent, also when it goes between the lookup and the delete request, and a delete request that fails keeps the Volume with the words of Modal", () =>
+  Effect.gen(function*() {
+    const gone = yield* endedRunWithStore
+    gone.modal.stores.delete(ID)
+    expect(yield* gone.executor.removeStore({ record: gone.run, expected: VOLUME })).toEqual([{ kind: "modal-volume", name: ID, id: `vo-${ID}`, outcome: "absent" }])
+    expect(gone.modal.deletesById).toEqual([])
+    const racing = yield* endedRunWithStore
+    racing.modal.deleteFailure = grpcFailure(5, "NOT_FOUND: Volume not found")
+    expect((yield* racing.executor.removeStore({ record: racing.run, expected: VOLUME })).map((resource) => resource.outcome)).toEqual(["absent"])
+    const refused = yield* endedRunWithStore
+    const refusal = grpcFailure(14, "UNAVAILABLE: connection refused")
+    refused.modal.deleteFailure = refusal
+    expect(yield* refused.executor.removeStore({ record: refused.run, expected: VOLUME })).toEqual([
+      { kind: "modal-volume", name: ID, id: `vo-${ID}`, outcome: "retained", error: refusal.message }
+    ])
+    expect(refused.modal.stores.has(ID)).toBe(true)
+  }))
+
+test("a sandbox or a Volume that Modal cannot be asked for fails the removal and deletes nothing, and a record of the Docker executor is refused before any request", () =>
+  Effect.gen(function*() {
+    const noSandboxAnswer = yield* endedRunWithStore
+    noSandboxAnswer.modal.pollFailure = grpcFailure(14, "UNAVAILABLE: connection refused")
+    expect((yield* Effect.flip(noSandboxAnswer.executor.removeStore({ record: noSandboxAnswer.run, expected: VOLUME }))).message).toContain("UNAVAILABLE")
+    expect([noSandboxAnswer.modal.volumeRequests, noSandboxAnswer.modal.deletesById]).toEqual([[], []])
+    const { executor, modal } = yield* modalWorld
+    for (const failure of [yield* Effect.flip(executor.inspectStore(DOCKER_RECORD)), yield* Effect.flip(executor.removeStore({ record: DOCKER_RECORD, expected: VOLUME }))]) {
+      expect(failure.message).toBe(`Run ${ID} belongs to the docker executor, not Modal.`)
+    }
+    expectNoRequest(modal)
+  }))
+
 const SETTINGS: Config = {
   defaults: { executor: "modal", harness: "opencode", model: "example/model", audit_profile: "v2/pareto" },
   modal: { app: "ultrafuzz", environment: "main", cpu: 4, memory_mib: 8192, timeout_seconds: 3600 },
@@ -2113,6 +2240,25 @@ test("through the real SDK, a sandbox ID that is not found is followed by a look
     expect(unknown.calls[1]?.request).toEqual({ sandboxName: ID, appName: "ultrafuzz", environmentName: "main", includeTerminated: true })
     expect(unknown.calls[2]?.request).toMatchObject({ deploymentName: ID, environmentName: "main", objectCreationType: 0 })
     expect(unknown.printed).toContain("Modal does not know sandbox sb-0123456789")
+  }))
+
+test("through the real SDK, the removal of a store sends one wait request for the sandbox, a lookup of the Volume without creation and one delete request that holds the Volume ID alone, and a delete request that finds nothing is an absent store", () =>
+  Effect.gen(function*() {
+    const { executorWith } = yield* modalWorld
+    const ended = { sandboxWaitV2: () => ({ result: { status: 1, exitcode: 0 } }) }
+    const removal = { record: withVolumeId(RUN_WITH_SANDBOX, "vo-test"), expected: { ...VOLUME, id: "vo-test" } }
+    const deleting = sdkOverTransport({ ...BASICS, ...ended, volumeDelete: () => ({}) })
+    expect(yield* (yield* executorWith({ client: () => deleting.client })).removeStore(removal)).toEqual([{ kind: "modal-volume", name: ID, id: "vo-test", outcome: "deleted" }])
+    expect(deleting.calls.map((call) => call.method)).toEqual(["sandboxWaitV2", "volumeGetOrCreate", "volumeDelete"])
+    expect(deleting.calls[1]?.request).toMatchObject({ deploymentName: ID, environmentName: "main", objectCreationType: 0 })
+    expect(deleting.calls[2]?.request).toEqual({ volumeId: "vo-test" })
+    const lost = sdkOverTransport({ ...BASICS, ...ended, volumeDelete: notFound })
+    expect((yield* (yield* executorWith({ client: () => lost.client })).removeStore(removal)).map((resource) => resource.outcome)).toEqual(["absent"])
+    const noVolume = sdkOverTransport({ ...BASICS, ...ended, volumeGetOrCreate: notFound })
+    const looking = yield* executorWith({ client: () => noVolume.client })
+    expect(yield* looking.inspectStore(removal.record)).toEqual(Option.none())
+    expect((yield* looking.removeStore(removal)).map((resource) => resource.outcome)).toEqual(["absent"])
+    expect(noVolume.calls.map((call) => call.method)).not.toContain("volumeDelete")
   }))
 
 test("through the real SDK, a wait request that fails for another reason than a sandbox that is not found is an error", () =>

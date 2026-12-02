@@ -64,7 +64,9 @@ export const executorThatIsNeverAsked: Executor = {
   observe: neverAsked("observe"),
   downloadOutputs: neverAsked("downloadOutputs"),
   cancel: neverAsked("cancel"),
-  recoverRecords: neverAsked("recoverRecords")
+  recoverRecords: neverAsked("recoverRecords"),
+  inspectStore: neverAsked("inspectStore"),
+  removeStore: neverAsked("removeStore")
 }
 
 export const executorWith = (answers: Partial<Executor>): Executor => ({ ...executorThatIsNeverAsked, prepare: () => Effect.void, ...answers })
@@ -195,7 +197,9 @@ const makeCloud = Effect.gen(function*() {
             records: [...records.values()].filter((record) => !id || record.id === id).map((record) => structuredClone(record)),
             failures: [...cloud.storeFailures]
           })
-        )
+        ),
+      inspectStore: neverAsked("inspectStore"),
+      removeStore: neverAsked("removeStore")
     },
     records,
     reports,

@@ -22,7 +22,9 @@ import {
   PackageRoot,
   recordOfItsStore,
   reportUnusableRecord,
+  retained,
   RUN_ID_REFUSED,
+  type RunResource,
   RUN_STORE_MOUNT,
   stageRuntime,
   STORED_RECORD_MAX_BYTES,
@@ -30,9 +32,12 @@ import {
   type StoredRecordUnusable,
   storedRunRecord,
   type StoreFailure,
+  type StoreIdentity,
+  type StoreToRemove,
   type Submission,
   tarOfDirectory,
   unusableStoredRecord,
+  withOutcome,
   WORKER_COMMAND,
   workerBundleMissing
 } from "./executor"
@@ -66,6 +71,9 @@ const LOG_TAIL_ENTRIES = 40
 const LOG_TAIL_CHARACTERS = 4000
 const COMMAND_STDERR_CHARACTERS = 500
 const VOLUME_LIST_PAGE = 100
+
+const NO_RECORDED_VOLUME_ID = "launched before store identities were recorded; remove the Volume by hand"
+const SANDBOX_STILL_RUNS = "the sandbox still runs"
 
 const HELPER_IMAGE = "debian:bookworm-slim"
 const STAGING_ARCHIVE_ON_HELPER_DISK = "/tmp/ultrafuzz-staging.tar"
@@ -977,6 +985,31 @@ export const makeModalExecutor = Effect.gen(function*() {
     return { records, failures }
   }, asExecutorFailure)
 
-  const executor: Executor = { prepare, launch, observe, downloadOutputs, cancel, recoverRecords }
+  const inspectStore = Effect.fn("ModalExecutor.inspectStore")(function*(record: RunRecord) {
+    const config = yield* Effect.fromResult(modalRecordOf(record))
+    const client = yield* clientWithCredentials
+    const store = yield* existingVolume({ client, place: config, name: config.volume_name })
+    return Option.map(store, (volume): StoreIdentity => ({ kind: "modal-volume", name: config.volume_name, id: volume.volumeId, createdAt: null }))
+  }, asExecutorFailure)
+
+  const removeStore = Effect.fn("ModalExecutor.removeStore")(function*(removal: StoreToRemove) {
+    const { expected, record } = removal
+    const config = yield* Effect.fromResult(modalRecordOf(record))
+    const volume: RunResource = { kind: "modal-volume", name: config.volume_name, id: expected.id }
+    if (config.volume_id === undefined) return [retained(volume, NO_RECORDED_VOLUME_ID)]
+    const client = yield* clientWithCredentials
+    const sandbox = yield* Effect.scoped(sandboxOfRun({ client, config, id: record.id }))
+    if (Option.isSome(sandbox) && sandbox.value.exitCode === null) return [retained(volume, SANDBOX_STILL_RUNS)]
+    const store = yield* existingVolume({ client, place: config, name: config.volume_name })
+    if (Option.isNone(store)) return [withOutcome(volume, "absent")]
+    const volumeId = store.value.volumeId
+    const otherId = [config.volume_id, expected.id].find((known) => known !== volumeId)
+    if (otherId !== undefined) return [retained(volume, `Modal Volume ${config.volume_name} has ID ${volumeId}, not ${otherId}. It is left alone.`)]
+    const deleted = yield* Effect.result(asked(() => client.cpClient.volumeDelete({ volumeId })))
+    if (Result.isSuccess(deleted)) return [withOutcome(volume, "deleted")]
+    return [modalDoesNotKnowIt(deleted.failure) ? withOutcome(volume, "absent") : retained(volume, deleted.failure.message)]
+  }, asExecutorFailure)
+
+  const executor: Executor = { prepare, launch, observe, downloadOutputs, cancel, recoverRecords, inspectStore, removeStore }
   return executor
 })
