@@ -54,6 +54,7 @@ The worker is the program that runs inside the sandbox of a run. `scripts/build.
 - The call ends when the output is closed, not when the process exits, so the last bytes are in the logs. A process that left the group and holds the output open is waited for.
 - A call is not started when its cutoff is over or a stop request is there.
 - The worker sends at most one continuation. It does so when no report exists, a session ID is known, no stop request is there and at least five minutes remain before the cutoff of the continuation.
+- When no report exists after the first call and one of the other three conditions fails, the worker writes the condition into `continuation_skipped`. It looks at them in a fixed order: a stop request gives `cancelled`, then a missing session ID gives `no-session`, then too little time gives `insufficient-time`. A run that failed before the first call was made gets no such field: its `error` says what happened.
 
 ## Short commands
 

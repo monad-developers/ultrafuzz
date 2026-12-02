@@ -523,7 +523,11 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     const firstCallOutcome = { initial_end: endOf(first), initial_exit_code: first.code }
     const usableMinutes = (plan.continuation - (yield* Clock.currentTimeMillis)) / MINUTE_MS
     const sessionId = record.session_id
-    if ((yield* nonemptyReport(report)) || !sessionId || stopRequested() || usableMinutes < SHORTEST_USEFUL_CONTINUATION_MINUTES) return
+    if (yield* nonemptyReport(report)) return
+    if (stopRequested() || !sessionId || usableMinutes < SHORTEST_USEFUL_CONTINUATION_MINUTES) {
+      record.continuation_skipped = stopRequested() ? "cancelled" : !sessionId ? "no-session" : "insufficient-time"
+      return
+    }
     const message =
       `Continue. Your run stopped before report.md was written. About ${Math.floor(usableMinutes)} minutes remain. Subagents that were running when you stopped may have been stopped; rerun any whose results you do not have. Finish the task as originally instructed and write report.md before time runs out. report.md must be a regular file with the report text, not a link to another file.`
     const continuation: Continuation = { trigger: "missing-report", sent_at: yield* nowIso, minutes_left: Math.floor(usableMinutes), exit_code: null, report_after: false, ...firstCallOutcome }

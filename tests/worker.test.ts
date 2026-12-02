@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite"
 import { expect, spyOn } from "bun:test"
 import { closeSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
+import { parse } from "yaml"
 import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate, Result } from "effect"
 import type { StopSignal } from "../src/runtime"
 import { exitCode, Subprocess } from "../src/subprocess"
@@ -655,6 +656,11 @@ const flushedAndCommittedTwice = (staged: StagedRun): Array<string> => [`-f ${st
 const EXPORT_STOPPED = { path: "raw/workspace", reason: "Export stopped at the time limit; the workspace stays in the run store" }
 const REDACTION_STOPPED = { path: ".", reason: "Worker redaction pass stopped at the time limit; the collector redacts again before it packages" }
 
+const MISSING_REPORT = "report.md is missing or empty"
+
+const runWithoutSession = (behaviour: (place: { readonly root: string; readonly raw: string }) => string) =>
+  stagedRun({ afterVersion: (place) => `cat >/dev/null\n${behaviour(place)}` })
+
 const unlessRoot = process.getuid?.() === 0 ? live.skip : live
 
 live("the cutoffs of the first call, of the continuation and of the export are fixed shares of the configured time before one deadline, also for a short run", () =>
@@ -678,6 +684,7 @@ live("a missing report gets exactly one continuation in the same session, and th
     expect(yield* textOf(join(staged.raw, "stderr.log"))).not.toContain(FIXTURE_KEY)
     expect(yield* completionOf(staged)).toEqual(record)
     expect(yield* isThere(join(staged.job.output_dir, "run.yml"))).toBe(true)
+    expect("continuation_skipped" in record).toBe(false)
   }), 20_000)
 
 live("a first call that reached its time limit stays in the record after a continuation that completed, and the worker keeps the profile digest that the host made", () =>
@@ -830,6 +837,7 @@ live("a stop request during the first call keeps the transcript and gives no con
     yield* Deferred.succeed(received, "SIGTERM")
     const record = yield* Fiber.join(worker)
     expect([record.end, record.continuation]).toEqual(["cancelled", null])
+    expect(record.continuation_skipped).toBe("cancelled")
     expect(yield* isThere(join(staged.raw, "transcript.jsonl"))).toBe(true)
     expect(yield* isThere(join(staged.root, "complete.json"))).toBe(true)
   }), 20_000)
@@ -856,13 +864,16 @@ live("a run that reaches the deadline of its job during the first call ends as a
     })
     const record = yield* workerOn(staged)
     expect([record.end, record.continuation]).toEqual(["timeout", null])
+    expect([record.session_id, record.continuation_skipped]).toEqual(["ses_test", "insufficient-time"])
+    expect([record.exit_code, record.error]).toEqual([null, MISSING_REPORT])
     expect(yield* textOf(join(staged.raw, "transcript.jsonl"))).toContain("ses_test")
   }), 20_000)
 
 live("the store is flushed and committed before and after the completion record, and a run without a failure writes no worker.log", () =>
   Effect.gen(function*() {
     const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
-    yield* workerOn(staged)
+    const record = yield* workerOn(staged)
+    expect("continuation_skipped" in record).toBe(false)
     expect(yield* syncCallsOf(staged)).toEqual(flushedAndCommittedTwice(staged))
     expect(yield* isThere(join(staged.raw, "worker.log"))).toBe(false)
   }), 20_000)
@@ -1061,4 +1072,48 @@ live("a report of white space only and a link to a report are not a report: the 
     expect([blank.status, blank.end, blank.error]).toEqual(["failed", "completed", "report.md is missing or empty"])
     const linked = yield* workerOn(yield* stagedRun({ afterVersion: ({ raw }) => `echo '# Report' > '${raw}/real.md'; ln -s real.md '${raw}/report.md'` }))
     expect([linked.status, linked.end, linked.error]).toEqual(["failed", "completed", "report.md is missing or empty"])
+  }), 20_000)
+
+live("a run without a report and without a session ID gets no continuation, and every record of the worker says why", () =>
+  Effect.gen(function*() {
+    const staged = yield* runWithoutSession(() => "exit 0")
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ status: "failed", end: "completed", exit_code: 0, session_id: null, continuation: null, continuation_skipped: "no-session" })
+    expect(record.error).toBe(MISSING_REPORT)
+    expect(yield* completionOf(staged)).toEqual(record)
+    expect(JSON.parse(yield* textOf(join(staged.root, "run.json"))).continuation_skipped).toBe("no-session")
+    expect(parse(yield* textOf(join(staged.job.output_dir, "run.yml"))).continuation_skipped).toBe("no-session")
+    expect(yield* isThere(join(staged.raw, "continuation.txt"))).toBe(false)
+  }), 20_000)
+
+live("the reason for no continuation is the first that holds: a stop request, then no session ID, then fewer than five minutes", () =>
+  Effect.gen(function*() {
+    const stopped = yield* runWithoutSession(({ root }) => `: > '${root}/ready'\nsleep 20`)
+    const deadline = yield* deadlineIn(50_000)
+    yield* stagedAgain(stopped, (job) => {
+      job.deadline_at = deadline
+      job.record.executor.timeout_seconds = 60
+    })
+    const received = yield* Deferred.make<StopSignal>()
+    const worker = yield* Effect.forkChild(workerOn(stopped, { stop: stopOn(received) }))
+    yield* untilThere(join(stopped.root, "ready"))
+    yield* Deferred.succeed(received, "SIGTERM")
+    expect(yield* Fiber.join(worker)).toMatchObject({ end: "cancelled", session_id: null, continuation: null, continuation_skipped: "cancelled" })
+    const late = yield* runWithoutSession(() => "sleep 20")
+    const soon = yield* deadlineIn(1000)
+    yield* stagedAgain(late, (job) => {
+      job.deadline_at = soon
+      job.record.executor.timeout_seconds = 1
+    })
+    expect(yield* workerOn(late)).toMatchObject({ end: "timeout", session_id: null, continuation: null, continuation_skipped: "no-session" })
+  }), 30_000)
+
+live("a run that failed before the harness was called has no reason for a skipped continuation", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* runWithoutSession(() => "exit 0")
+    yield* fs.remove(join(staged.bin, "opencode"))
+    const record = yield* workerOn(staged)
+    expect(record.error).toStartWith("Harness unavailable: ")
+    expect("continuation_skipped" in record).toBe(false)
   }), 20_000)
