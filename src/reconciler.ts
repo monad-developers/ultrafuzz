@@ -409,6 +409,8 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         const record = read.state === "finished" ? read : yield* statusLocked(id)
         if (record.state !== "finished") return yield* new ReconcilerFailure({ message: `Run ${id} is still active. Publish it when it has ended.` })
         if (neverReachedExecutor(record)) return yield* new ReconcilerFailure({ message: `Run ${id} did not start, so there is nothing to publish.` })
+        const observationTriedIt = read.state !== "finished" && record.publication.state !== "disabled" && record.publication.repository !== null
+        if (observationTriedIt) return record
         const repository = record.publication.repository ?? request.configuredResults(record.source.repository)
         if (!repository) {
           return yield* new ReconcilerFailure({
@@ -416,7 +418,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
           })
         }
         yield* registry.update(id, withPublicationOn(repository))
-        return yield* collectLocked({ id, downloadAgain: false, publishAgain: read.state === "finished" })
+        return yield* collectLocked({ id, downloadAgain: false, publishAgain: true })
       }, Effect.scoped)
 
       return RunReconciler.of({ status, collect, publish })

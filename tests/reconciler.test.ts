@@ -968,6 +968,32 @@ timed("publish of a run that ended since the last command and whose pull request
     expect([cloud.downloads, publications.attempts]).toEqual([1, 1])
   }))
 
+timed("publish of a run that was launched with --publish and ended since the last command asks the publisher once also when the publication fails", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, publications } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "ended-and-failing", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    publications.failure = unpublished
+    const failed = yield* engine.publish(run.id)
+    expect(failed.publication).toEqual({ ...run.publication, state: "failed", error: "Simulated publication failure" })
+    expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([1, 1, 1])
+    publications.failure = undefined
+    expect((yield* engine.publish(run.id)).publication).toEqual({ ...run.publication, state: "published", pr_url: pullRequestOf(run.id) })
+    expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([1, 1, 2])
+  }))
+
+timed("publish of a run whose publication failed gives the publisher the failed publication with its error, not a pending one", () =>
+  Effect.gen(function*() {
+    const seen: Array<RunRecord["publication"]> = []
+    const fixture = yield* engineOnCloud({ publisher: publisherThatKeeps(seen) })
+    const done = yield* collectedWithoutPublication(fixture, "failed-before")
+    const failed: RunRecord["publication"] = { ...done.publication, state: "failed", error: "Earlier failure" }
+    yield* fixture.registry.update(done.id, (current) => ({ ...current, publication: failed }))
+    const published = yield* fixture.engine.publish(done.id)
+    expect(seen).toEqual([failed])
+    expect(published.publication).toEqual({ ...done.publication, state: "published", pr_url: pullRequestOf(done.id) })
+  }))
+
 timed("publish writes the pending publication and the configured repository to the record before the download and before the publisher is asked", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
