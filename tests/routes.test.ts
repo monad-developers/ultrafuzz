@@ -17,6 +17,7 @@ import {
   OPENAI_VARIABLE
 } from "./support/cloud"
 import * as it from "./support/effect"
+import { withEnvironment } from "./support/host-tools"
 import { routeFor } from "./support/worker"
 
 const timed = it.layer(BunFileSystem.layer)
@@ -238,4 +239,25 @@ timed("the model of a run is recorded as it was given: a launch changes neither 
     expect(prefixed.harness).toEqual({ name: "opencode", model: "openrouter/vendor/model:free", effort: undefined, provider: "openrouter", auth: "api-key" })
     const alias = yield* launch({ repository: "example", label: "alias", harness: "claude-code", model: "sonnet", auth: "api-key" })
     expect(alias.harness).toEqual({ name: "claude-code", model: "sonnet", effort: undefined, provider: "anthropic", auth: "api-key" })
+  }))
+
+const VARIABLE_WITHOUT_A_CREDENTIAL_WORD = "ULTRAFUZZ_TEST_OPENAI_ACCESS"
+
+const VARIABLE_THAT_NO_TABLE_NAMES = "ULTRAFUZZ_TEST_OTHER_ACCESS"
+
+timed("the collection replaces the value of a variable that a key_env of the configuration names, also when its name has no word of a credential and the run used another provider", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const configured = "value-of-the-configured-variable"
+    const other = "value-of-another-variable"
+    yield* withEnvironment({ [VARIABLE_WITHOUT_A_CREDENTIAL_WORD]: configured, [VARIABLE_THAT_NO_TABLE_NAMES]: other })
+    const { home, cloud, engine, launch } = yield* engineOnCloud({ results: "none", sources: SOURCES.openrouter + table("openai", VARIABLE_WITHOUT_A_CREDENTIAL_WORD) })
+    const run = yield* launch({ repository: "example", label: "collected" })
+    cloud.outputs.set(run.id, { "raw/transcript.jsonl": `{"text":"${configured} and ${other}"}\n` })
+    cloud.finish(run.id, { report: `# Report\n${configured}\n` })
+    const collected = yield* engine.status(run.id)
+    expect(collected.collection.state).toBe("collected")
+    const artifacts = join(home, "runs", run.id, "artifacts")
+    expect(yield* fs.readFileString(join(artifacts, "raw/transcript.jsonl"))).toBe(`{"text":"[REDACTED] and ${other}"}\n`)
+    expect(yield* fs.readFileString(join(artifacts, "raw/report.md"))).toBe("# Report\n[REDACTED]\n")
   }))

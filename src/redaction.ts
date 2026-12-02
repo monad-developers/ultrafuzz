@@ -29,9 +29,9 @@ const anvilDefaultAccountKeys = new Set([
 const MIN_SECRET_LENGTH = 8
 const NAME_OF_A_CREDENTIAL = /TOKEN|KEY|PASSWORD|SECRET/i
 
-export function environmentSecrets(environment: Record<string, string | undefined> = process.env): string[] {
+export function environmentSecrets(environment: Record<string, string | undefined> = process.env, alsoCredentials: ReadonlyArray<string> = []): string[] {
   return Object.entries(environment).flatMap(([name, value]) =>
-    value !== undefined && value.length >= MIN_SECRET_LENGTH && NAME_OF_A_CREDENTIAL.test(name) ? [value] : []
+    value !== undefined && value.length >= MIN_SECRET_LENGTH && (NAME_OF_A_CREDENTIAL.test(name) || alsoCredentials.includes(name)) ? [value] : []
   )
 }
 

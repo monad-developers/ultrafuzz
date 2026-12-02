@@ -198,6 +198,12 @@ test("the pattern of a Modal token finds a token ID and a token secret in each u
   }
 })
 
+test("a value of the host environment whose variable the caller names is a secret too, whatever the name, when it has eight characters or more", () => {
+  const environment = { MODEL_ACCESS: "12345678", OTHER_ACCESS: "abcdefgh", SHORT_ACCESS: "1234567", GH_TOKEN: "ghp_example", UNSET_ACCESS: undefined }
+  expect(environmentSecrets(environment).sort()).toEqual(["ghp_example"])
+  expect(environmentSecrets(environment, ["MODEL_ACCESS", "SHORT_ACCESS", "UNSET_ACCESS", "ABSENT"]).sort()).toEqual(["12345678", "ghp_example"])
+})
+
 test("a value of the host environment is a secret only when its variable names a credential and it has eight characters or more", () => {
   const environment = {
     KEYTIMEOUT: "1",
