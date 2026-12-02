@@ -51,6 +51,8 @@ The module holds every time value as a Duration and converts where a foreign int
 
 The order is: client and credentials, app, image, staged runtime, check of the staged inputs, Volume (version 2), helper, upload and unpack, `job.json`, `run.json`, `sync`, stop of the helper with a wait, secret, worker sandbox.
 
+- The launch answers with the ID of the worker sandbox and the ID of the Volume. Before `job.json` and `run.json` are written, the executor puts the Volume ID into the record as `executor.volume_id`, so the record in the store names the Volume that holds it ([Run record](run-record.md)).
+
 - A failure before the Volume is asked for is `LaunchNotStarted`: nothing was created. One case is apart: a record that is not a Modal record with valid names is refused before any of these steps, as `LaunchUnconfirmed`. The engine builds the record itself and never hands over such a record.
 - After that, the state of the failed submission decides what happens to the Volume, which holds the inputs of the run:
 
@@ -101,6 +103,22 @@ The order is: client and credentials, app, image, staged runtime, check of the s
 - The SDK has no listing of Volumes: `VolumeService` has `fromName`, `ephemeral` and `delete` only (lines 76001 to 76095). The executor calls the typed request `volumeList` of the control-plane client and follows it with `createdBefore`.
 - A listing skips a Volume whose record is damaged, or whose read failed, writes one line and returns the Volume as a failure. A run that is named fails loudly in both cases.
 - For each Volume `recover` reads `complete.json`, and `run.json` only when the first is absent. A Volume with neither file, and a record that names another run, another Volume or another executor, give no run: each is a failure with one line, also for a run that is named. A listed Volume that no longer exists gives nothing and is no failure, because deleted storage is not recovered.
+- A record that names no Volume ID gets the ID of the Volume that held it. A Volume ID that the record names stays as it is.
+
+## Looking at a store and removing it
+
+- The identity of the store of a run is the ID of its Volume. A name is free again when a Volume is deleted, and the ID is not given twice. The second half is one of the facts about Modal's servers below.
+- `inspectStore` asks for the Volume by name with `volumes.fromName`, without `createIfMissing`, in the environment of the record. It starts no sandbox. The identity holds the kind `modal-volume`, the name, the Volume ID as `id` and the creation time `null`: the handle of the SDK holds no creation time, and the ID alone is the identity.
+- `removeStore` works in this order:
+  1. A record without `executor.volume_id` was launched before the ID was recorded. Nothing says which Volume its launch made, so nothing is deleted and no request is sent. The Volume is `retained` with the reason `launched before store identities were recorded; remove the Volume by hand`.
+  2. The sandbox is looked up as for an observation, by its ID and then by the name of the run. A sandbox without an exit code still runs: the Volume is `retained` with the reason `the sandbox still runs`, and it is not asked for. A removal never stops a sandbox.
+  3. The Volume is asked for by name again, without `createIfMissing`. A Volume that Modal does not know is `absent`. Its ID must be the ID in the record and also the ID of the earlier look. Otherwise it is `retained` with the sentence `Modal Volume <name> has ID <now>, not <recorded>. It is left alone.`
+  4. `cpClient.volumeDelete({ volumeId })` deletes the Volume by that ID. A Volume that Modal does not know at this request is `absent`. Every other failure of the request is `retained` with the words of Modal.
+- The delete request names the ID and never the name. `volumes.delete(name)` of the SDK looks the name up again and deletes what it finds then (lines 76067 to 76075), which can be another Volume than the one that was checked.
+- The answer lists one resource, the Volume. An ended sandbox cannot be deleted through the SDK and holds no storage. The app, the image and the secret of the launch stay.
+- The app and the environment are those of the record. A record without an environment names none, and the SDK then uses the environment of its profile.
+- The operation fails when the record is not a usable Modal record, without credentials, and when the lookup of the sandbox or of the Volume fails for another reason than "Modal does not know it".
+- The removal of the Volume after a failed launch ("Launch" above) is older and deletes by name: it removes the Volume that the same launch just made.
 
 ## Image build
 
@@ -116,6 +134,8 @@ The code depends on these facts about the Modal service. The source of the SDK c
 - `sync` on the mount point of a version 2 Volume commits it, and a sandbox that mounts the Volume later sees the files. Observed in the six runs of 2026-11-26 and 2026-11-27 under `runs/` of the live workspace, each of which started a worker from a store that a helper had filled; not re-verified.
 - Modal commits a Volume again when a sandbox with a writable mount ends, and another mount does not always show that commit at once. The code assumes it. No observation with a date is on record; not re-verified.
 - A new call to build an image with the same definition joins the build that already runs. The code assumes it. No observation with a date is on record; not re-verified.
+- A Volume that is made under the name of a deleted Volume gets another ID. The removal of a store relies on it. The fake client of the tests models it; it is not verified against Modal.
+- Whether Modal refuses to delete a Volume that a running sandbox mounts is not known. The removal does not depend on it: it asks for the sandbox first and deletes nothing while one runs.
 - A page of `volumeList` holds at most 100 Volumes, newest first. The code assumes it. No observation with a date is on record; not re-verified.
 - Modal copies one file of at most 5 GiB out of a sandbox. [Results](../results.md) calls this measured, without a date; not re-verified.
 - Modal ends every sandbox after 24 hours at most. Stated by [Executors](../executors.md), without a date; not re-verified.

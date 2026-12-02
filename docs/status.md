@@ -20,6 +20,7 @@ Not done:
 - No real run has used the Recon fuzzer. The build of the worker image and the Worker image workflow start `recon` and `recon-generate` with `--help`. The base of the image moved to Debian 13 for this, and no build on the new base is recorded here yet. The workflow step that fuzzes a small project fails until its three commit values are set. See [Tools in the worker image](worker-image.md).
 - No real run has reached its time limit. The collection of such a run is not tested.
 - No publication to a real GitHub repository.
+- The removal of the store of a run has run only against the fakes. Each of the two live tests has a case for it.
 - Treat the Docker executor as untested on a commit until the `docker` job of the Check workflow passes for that commit.
 
 ## Not included in the experimental release
@@ -29,7 +30,7 @@ The specification describes these items. This release does not have them:
 - Installable plugin packages and the plugin commands. The executors and the publisher are part of this package.
 - Direct OpenAI and Anthropic API routes. All harnesses use OpenRouter.
 - ChatGPT and Claude subscription routes.
-- The retention plugin and the cleanup command. Remove storage by hand, as shown in the [Docker](executors.md#docker-default) and [Modal](executors.md#modal) sections.
+- The `cleanup` command and the retention period. Each executor can remove the store of one run after a check of its identity ([Executors](executors.md#how-the-store-of-a-run-is-removed)), but no command calls that yet. Remove storage by hand, as shown in the [Docker](executors.md#docker-default) and [Modal](executors.md#modal) sections.
 - Launch retry with a request ID.
 - The `config`, `show` and `logs` commands.
 - The extra outcome states. A run has `state`, `status` and `end` only.
