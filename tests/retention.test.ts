@@ -62,7 +62,7 @@ const storeOf = (record: RunRecord): StoreIdentity =>
 type Removal = ReturnType<Executor["removeStore"]>
 
 interface Platform {
-  readonly executor: Executor
+  executor: Executor
   readonly asked: Array<string>
   readonly lost: Set<string>
   observation: Observation
@@ -334,7 +334,7 @@ timed("a cleanup leaves the local package and report as they are, and writes onl
     expect(filesAfter.map(([name]) => name)).toEqual(filesBefore.map(([name]) => name))
   }))
 
-timed("a dry run asks only for a look at each store: it removes nothing, writes no record, takes no lock, and names the runs that the next pass removes", () =>
+timed("a dry run asks only for the looks that a pass takes before a removal: it removes nothing, writes no record, takes no lock, and names the runs that the next pass removes", () =>
   Effect.gen(function*() {
     const { docker, home, modal, retention } = yield* workspaceWith([ended(first), onModal(second), ended(third, { ...UNRECORDED, end: "lost" })])
     const before = [yield* textOfRecord(home, first), yield* textOfRecord(home, second), yield* textOfRecord(home, third)]
@@ -347,7 +347,7 @@ timed("a dry run asks only for a look at each store: it removes nothing, writes 
       [second, "would-delete", { kind: "modal-volume", name: second, id: `vo-${second}` }, []],
       [third, "would-delete", { kind: "docker-volume", name: `ultrafuzz-${third}`, id: `ultrafuzz-${third}@${VOLUME_CREATED_AT}` }, []]
     ])
-    expect([docker.asked, modal.asked]).toEqual([[`inspect ${first}`, `inspect ${third}`], [`inspect ${second}`]])
+    expect([docker.asked, modal.asked]).toEqual([[`inspect ${first}`, `observe ${third}`, `inspect ${third}`], [`inspect ${second}`]])
     expect([yield* textOfRecord(home, first), yield* textOfRecord(home, second), yield* textOfRecord(home, third)]).toEqual(before)
     const pass = yield* retention.cleanup({ dryRun: false })
     expect(outcomes(pass.selected)).toEqual(dry.selected.map((run) => [run.id, "deleted"] as const))
@@ -599,6 +599,28 @@ timed("a run that ended without a completion record and whose runtime the execut
       expect(outcomes((yield* other.retention.cleanup({ dryRun: false })).selected)).toEqual([[first, "deleted"]])
       expect(other.docker.asked).toEqual([`observe ${first}`, `inspect ${first}`, `remove ${first} ultrafuzz-${first}@${VOLUME_CREATED_AT}`])
     }
+  }))
+
+timed("a dry run asks about the runtime of a run without a completion record as the pass does: an alive runtime is shown as kept, and the pass that follows keeps the same run", () =>
+  Effect.gen(function*() {
+    const lost = ended(first, { ...UNRECORDED, end: "lost", collection: { state: "pending", path: null, report: null } })
+    const { docker, home, retention } = yield* workspaceWith([lost, ended(second)])
+    docker.observation = { _tag: "Alive", runtimeId: "container-1" }
+    const before = yield* textOfRecord(home, first)
+    const dry = yield* retention.cleanup({ dryRun: true })
+    expect(dry.selected.map((run) => [run.id, run.outcome, run.reason, run.store])).toEqual([
+      [first, "kept", "the runtime still runs", null],
+      [second, "would-delete", undefined, { kind: "docker-volume", name: `ultrafuzz-${second}`, id: `ultrafuzz-${second}@${VOLUME_CREATED_AT}` }]
+    ])
+    expect(docker.asked).toEqual([`observe ${first}`, `inspect ${second}`])
+    expect(yield* textOfRecord(home, first)).toBe(before)
+    const pass = yield* retention.cleanup({ dryRun: false })
+    expect(outcomes(pass.selected)).toEqual([[first, "kept"], [second, "deleted"]])
+    const unasked = yield* workspaceWith([lost])
+    unasked.docker.executor = { ...unasked.docker.executor, observe: () => unanswered("Cannot connect to the Docker daemon") }
+    const failed = yield* unasked.retention.cleanup({ dryRun: true })
+    expect(failed.selected.map((run) => [run.id, run.outcome, run.error])).toEqual([[first, "failed", "Cannot connect to the Docker daemon"]])
+    expect((yield* unasked.registry.read(first)).cleanup).toBeUndefined()
   }))
 
 live("an interruption during the removal does not cut it: the answer of the executor is written to the record first", () =>

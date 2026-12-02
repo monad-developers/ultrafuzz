@@ -46,8 +46,9 @@ For each run that is old enough, one after the other:
 
 ## The dry run
 
-- A dry run applies the same rule and then asks only `inspectStore`. It takes no lock, writes no record and sends no removal. Its outcomes are `would-delete`, `absent`, `kept` (for the two reasons of the rule) and `failed` when the executor cannot be asked.
-- It does not observe the runtime. A run that a pass would keep because its runtime still runs is shown as `would-delete`.
+- A dry run applies the same rule and then takes steps 3 and 4 of a pass with the same code: `observe` for a run without a completion record, then `inspectStore`. It takes no lock, writes no record and sends no removal. Its outcomes are `would-delete`, `absent`, `kept` (for the two reasons of the rule, and with `the runtime still runs` for a run without a completion record whose runtime the executor has alive) and `failed` when the executor cannot be asked.
+- The observation is the one that `status` makes, with its effects at the executor: on Modal it can start a helper sandbox that reads the Volume, and it stops a sandbox that stayed too long after its completion record.
+- A run with a completion record is not observed, in a dry run as in a pass. For such a run the executor looks at the runtime only inside `removeStore`, which a dry run does not call, and no executor operation gives that look without the removal. So a run with a completion record whose container or sandbox still runs is shown as `would-delete`, and the pass then keeps it with the words of the executor.
 
 ## The exit code
 

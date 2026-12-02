@@ -201,12 +201,10 @@ export class Retention extends Context.Service<Retention, {
       }, Effect.scoped)
 
       const lookedAt = Effect.fn("Retention.lookedAt")(function*(record: RunRecord) {
-        const executor = yield* executors.get(record.executor.name)
-        const store = yield* executor.inspectStore(record)
-        return Option.match(store, {
-          onNone: () => ABSENT,
-          onSome: (identity): Attempt => ({ store: identityOf(identity), outcome: "would-delete", resources: [] })
-        })
+        const looked = yield* lookBeforeRemoval(record)
+        if (looked._tag === "Left") return looked.attempt
+        const removable: Attempt = { store: identityOf(looked.expected), outcome: "would-delete", resources: [] }
+        return removable
       }, (looking) => Effect.catch(defectAsFailure(looking), (failure) => Effect.succeed(failed(failure))))
 
       const cleanup = Effect.fn("Retention.cleanup")(function*(request: { readonly dryRun: boolean; readonly executor?: ExecutorName | undefined }) {
