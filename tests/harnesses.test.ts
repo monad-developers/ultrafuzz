@@ -3,7 +3,11 @@ import { expect } from "bun:test"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { Effect, FileSystem } from "effect"
+import { adapterOf } from "../src/harness-adapters"
+import { harnessCommand, harnessUser, WorkerEnvironment } from "../src/harnesses"
+import { HARNESSES } from "../src/types"
 import * as it from "./support/effect"
+import { withEnvironment } from "./support/host-tools"
 import { preparedHarness, stagedJob } from "./support/worker"
 
 const live = it.liveLayer(BunFileSystem.layer)
@@ -57,4 +61,81 @@ live("a profile fragment cannot set a key of the object prototype at any depth t
     expect(written).toBe(`${JSON.stringify({ permissions: { defaultMode: "bypassPermissions", allow: ["Bash"] }, env: { A: "1" } }, null, 2)}\n`)
     expect(Object.hasOwn(Object.prototype, "polluted")).toBe(false)
     expect((yield* fs.stat(context.configPath)).mode & 0o777).toBe(0o600)
+  }))
+
+live("each harness has its whole command line: the model, the effort and the session to continue", () =>
+  Effect.gen(function*() {
+    const lines: Record<string, ReadonlyArray<string>> = {}
+    for (const harness of HARNESSES) {
+      const staged = yield* stagedJob(harness)
+      staged.job.record.harness.effort = "high"
+      const context = yield* preparedHarness(staged, "secret")
+      lines[harness] = [harnessCommand(context).join(" "), harnessCommand({ ...context, effort: undefined }, "ses_1").join(" ")]
+      expect(adapterOf(harness).name).toBe(harness)
+    }
+    expect(lines).toEqual({
+      "claude-code": [
+        "claude --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model vendor/model --effort high",
+        "claude --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model vendor/model --resume ses_1"
+      ],
+      opencode: ["opencode run --format json --model openrouter/vendor/model --variant high", "opencode run --format json --model openrouter/vendor/model --session ses_1"],
+      codex: ["codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -", "codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox resume ses_1 -"]
+    })
+  }))
+
+live("a root worker starts every harness command as the harness user, and another user starts it as itself", () =>
+  Effect.sync(() => {
+    expect(harnessUser(0)).toEqual({ uid: 10001, gid: 10001 })
+    expect(harnessUser(10001)).toEqual({})
+    expect(harnessUser(1000)).toEqual({})
+  }))
+
+const CREDENTIALS_OF_THE_HOST = {
+  MODAL_TOKEN_ID: "sentinel-modal-token-id",
+  MODAL_TOKEN_SECRET: "sentinel-modal-token-secret",
+  GITHUB_TOKEN: "sentinel-github-token",
+  GH_TOKEN: "sentinel-gh-token"
+}
+
+const textsBelow = Effect.fn("textsBelow")(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  const texts: Array<string> = []
+  for (const name of yield* fs.readDirectory(directory, { recursive: true })) {
+    const path = join(directory, name)
+    if ((yield* fs.lstat(path)).type === "File") texts.push(Buffer.from(yield* fs.readFile(path)).toString("latin1"))
+  }
+  return texts.join("\n")
+})
+
+for (const harness of HARNESSES) {
+  live(`the environment and the files that the worker makes for ${harness} hold the PATH of the worker and no credential of the host, and the key is not in the configuration file`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      yield* withEnvironment(CREDENTIALS_OF_THE_HOST)
+      const staged = yield* stagedJob(harness)
+      const context = yield* preparedHarness(staged, "secret")
+      expect([context.env["MODAL_TOKEN_SECRET"], context.env["GITHUB_TOKEN"]]).toEqual([undefined, undefined])
+      const written = `${Object.values(context.env).join("\n")}\n${yield* textsBelow(staged.root)}`
+      expect(Object.values(CREDENTIALS_OF_THE_HOST).filter((value) => written.includes(value))).toEqual([])
+      expect(context.env["PATH"]).toBe("/bin/of/the/worker")
+      expect(yield* fs.readFileString(context.configPath)).not.toContain("secret")
+      if (harness === "claude-code") expect(context.env["ANTHROPIC_AUTH_TOKEN"]).toBe("secret")
+    }).pipe(Effect.provideService(WorkerEnvironment, { ...CREDENTIALS_OF_THE_HOST, PATH: "/bin/of/the/worker" })))
+}
+
+live("a profile config fragment wins over the generated configuration, as docs/profiles.md says", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedJob("opencode")
+    yield* fs.makeDirectory(join(staged.job.profile_dir, "config"))
+    yield* fs.writeFileString(
+      join(staged.job.profile_dir, "config/opencode.json"),
+      JSON.stringify({ model: "other/model", provider: { openrouter: { options: { baseURL: "https://example.invalid/v1" } } } })
+    )
+    const config = JSON.parse(yield* fs.readFileString((yield* preparedHarness(staged, "secret")).configPath))
+    expect(config).toMatchObject({
+      model: "other/model",
+      permission: "allow",
+      provider: { openrouter: { options: { baseURL: "https://example.invalid/v1", apiKey: "{env:OPENROUTER_API_KEY}" } } }
+    })
   }))

@@ -1,15 +1,16 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { join } from "node:path"
-import { Cause, Console, Deferred, Effect, Exit, FileSystem, Layer } from "effect"
+import { Cause, Console, Effect, Exit, FileSystem, Layer } from "effect"
 import { CliOutput, Command, type HelpDoc } from "effect/cli"
 import { TestConsole } from "effect/testing"
 import { commandLine, commandTree, parserServices } from "../../src/command-line"
 import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchUnconfirmed } from "../../src/executor"
 import { OutputFormatInUse } from "../../src/output"
 import { PublicationFailed, Publisher } from "../../src/publish"
-import { ProcessExit, Stop, type StopSignal } from "../../src/runtime"
+import { ProcessExit } from "../../src/runtime"
 import { type RunRecord, VERSION } from "../../src/types"
 import { gitOfThisMachine } from "./platform-fakes"
+import { neverStopped } from "./stop"
 import { registryAt, temporaryDirectory, workspaceAt } from "./workspace"
 
 export interface Outcome {
@@ -56,10 +57,6 @@ export const executorThat = (answers: Partial<Executor>): Layer.Layer<ExecutorRe
 export const publisherThat = (publish: Publisher["Service"]["publish"]): Layer.Layer<Publisher> => Layer.succeed(Publisher, Publisher.of({ publish }))
 
 export const publicationFails = (message: string) => Effect.fail(new PublicationFailed({ message }))
-
-export const stopOn = (received: Deferred.Deferred<StopSignal>): Layer.Layer<Stop> => Layer.succeed(Stop, Stop.of({ claim: Effect.succeed(received) }))
-
-const neverStopped = Layer.succeed(Stop, Stop.of({ claim: Deferred.make<StopSignal>() }))
 
 export const hostOfCommandTests = Layer.mergeAll(
   BunFileSystem.layer,

@@ -16,12 +16,12 @@ import {
   publisherThat,
   refusal,
   refusalAsJson,
-  stopOn,
   STORE_FAILURE,
   workspace,
   writeRecord
 } from "./support/commands"
 import * as it from "./support/effect"
+import { stopOn } from "./support/stop"
 import { TestTime } from "./support/time"
 import { registryAt } from "./support/workspace"
 
