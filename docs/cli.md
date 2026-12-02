@@ -82,7 +82,7 @@ A command with a run ID that the workspace does not have fails with the text `Ru
 - A conflict is a local record that differs from the record in the store in a field that only the launch writes: `executor.name`, `executor.volume_name`, `label`, `source.repository`, `source.commit`, `profile.sha256` or `created_at`. The local record stays as it is, the run is listed with its local record, and one line on standard error names the run and the fields.
 - Failures and conflicts do not change the exit code: it is 0. Standard output lists the runs as `list` does, or prints `No recoverable runs found.`
 - With `--json`, the line has `runs`, then `failures`, then `conflicts`. The two lists are always there and are empty when there is nothing to report. A failure is `{"executor": "docker", "store": "ultrafuzz-<run-id>", "reason": "..."}`. `store` is the name of the Docker volume or of the Modal Volume, the run ID for a local record that cannot be read, and `null` when the whole executor failed. A conflict is `{"id": "<run-id>", "fields": ["source.commit"]}`.
-- The command fails, with exit code 1, when `--executor` names an executor that cannot be asked. With a run ID it also fails when the record in the store of that run cannot be used, when that store could not be read, or when the local record of that run cannot be read.
+- The command fails, with exit code 1, when `--executor` or a run ID is given and the executor that is read cannot be asked. With a run ID it also fails when the record in the store of that run cannot be used, when that store could not be read, or when the local record of that run cannot be read.
 
 ## Cancel
 
