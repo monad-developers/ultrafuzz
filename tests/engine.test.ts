@@ -1041,7 +1041,7 @@ live("an engine reads the configuration when it is built, and the API key from t
         recoverRecords: () =>
           Effect.sync(() => {
             asked.push(name)
-            return []
+            return { records: [], failures: [] }
           }),
         launch: ({ apiKey }) =>
           Effect.suspend(() => {

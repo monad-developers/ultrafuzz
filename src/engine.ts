@@ -258,7 +258,7 @@ export class Engine extends Context.Service<Engine, {
         const executor = yield* executors.get(usable.success.name)
         const found = yield* executor.recoverRecords({ config, id: request.id })
         return yield* Effect.forEach(
-          found,
+          found.records,
           (record) => keepLocalRecordOrWrite({ ...record, collection: { ...NOTHING_COLLECTED } }),
           { concurrency: 1 }
         )

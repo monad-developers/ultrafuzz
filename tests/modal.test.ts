@@ -1699,7 +1699,7 @@ test("recover of a named run reads its completion record through one reader, wit
   Effect.gen(function*() {
     const { executor, modal } = yield* modalWorld
     modal.store(ID, { "complete.json": finished(), "run.json": record() })
-    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual([finished()])
+    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual({ records: [finished()], failures: [] })
     expect(modal.listRequests).toEqual([])
     expect(modal.helpers()).toHaveLength(1)
     expectReader(modal.helperAt(0))
@@ -1710,13 +1710,13 @@ test("recover of a named run that has not finished reads run.json", () =>
   Effect.gen(function*() {
     const { executor, modal } = yield* modalWorld
     modal.store(ID, { "run.json": record({ state: "running" }) })
-    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual([record({ state: "running" })])
+    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual({ records: [record({ state: "running" })], failures: [] })
   }))
 
 test("recover of a named run without a Volume gives nothing and makes no sandbox", () =>
   Effect.gen(function*() {
     const { executor, modal } = yield* modalWorld
-    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual([])
+    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual({ records: [], failures: [] })
     expect(modal.boxes).toEqual([])
   }))
 
@@ -1725,7 +1725,7 @@ test("recover leaves out a stored record of another run, of another Volume and o
     for (const foreign of [finished(OTHER_ID), record({ modal: { volume_name: OTHER_ID } }), { ...DOCKER_RECORD, executor: { ...DOCKER_RECORD.executor, volume_name: ID } }]) {
       const { executor, modal } = yield* modalWorld
       modal.store(ID, { "complete.json": foreign })
-      expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual([])
+      expect((yield* executor.recoverRecords({ config: SETTINGS, id: ID })).records).toEqual([])
     }
   }))
 
@@ -1746,7 +1746,7 @@ test("recover follows the listing over more than 100 Volumes, mounts only the Vo
     }
     for (const run of runs.values()) modal.store(run, { "complete.json": finished(run) })
     const recovered = yield* executor.recoverRecords({ config: SETTINGS })
-    expect(recovered.map((run) => run.id).sort()).toEqual([...runs.values()])
+    expect(recovered.records.map((run) => run.id).sort()).toEqual([...runs.values()])
     expect(modal.listRequests).toEqual([
       { environmentName: "main", pagination: { maxObjects: 100, createdBefore: 0 } },
       { environmentName: "main", pagination: { maxObjects: 100, createdBefore: 1_800_000_000 - 99 * 10 } },
@@ -1761,7 +1761,7 @@ test("a listing of exactly one full page ends at the empty page that follows it"
   Effect.gen(function*() {
     const { executor, modal } = yield* modalWorld
     for (let index = 0; index < 100; index++) modal.listed.push({ name: `dataset-${index}`, createdAt: 1_800_000_000 - index })
-    expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual([])
+    expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual({ records: [], failures: [] })
     expect(modal.listRequests.map((request) => request.pagination.createdBefore)).toEqual([0, 1_800_000_000 - 99])
     expect(modal.boxes).toEqual([])
   }))
@@ -1782,7 +1782,7 @@ const storesOfThreeRuns = Effect.gen(function*() {
 test("a listing skips a store with a record that cannot be used, with one line for each, and stops every reader", () =>
   Effect.gen(function*() {
     const { executor, modal } = yield* storesOfThreeRuns
-    expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual([finished(GOOD_RUN)])
+    expect((yield* executor.recoverRecords({ config: SETTINGS })).records).toEqual([finished(GOOD_RUN)])
     const printed = (yield* it.printed).err
     expect(printed).toContain(`Skipped Modal Volume ${GARBLED_RUN}: `)
     expect(printed).toContain(`Skipped Modal Volume ${OLD_RUN}: Invalid v0.2 run record`)
@@ -1798,11 +1798,56 @@ test("recover of a named run with a record that cannot be used fails with the fa
     expect((yield* Effect.flip(executor.recoverRecords({ config: SETTINGS, id: OLD_RUN }))).message).toBe("Invalid v0.2 run record")
   }))
 
-test("a listing fails when a reader cannot reach its sandbox", () =>
+const SANDBOX_UNAVAILABLE = "The Sandbox is unavailable. This Sandbox may have already shut down."
+
+test("recover of a named run fails when its reader cannot reach its sandbox, and a listing reports each such store and reads on", () =>
   Effect.gen(function*() {
     const { executor, modal } = yield* storesOfThreeRuns
     modal.unavailable = true
-    expect((yield* Effect.flip(executor.recoverRecords({ config: SETTINGS }))).message).toBe("The Sandbox is unavailable. This Sandbox may have already shut down.")
+    expect((yield* Effect.flip(executor.recoverRecords({ config: SETTINGS, id: GOOD_RUN }))).message).toBe(SANDBOX_UNAVAILABLE)
+    expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual({
+      records: [],
+      failures: [GARBLED_RUN, OLD_RUN, GOOD_RUN].map((store) => ({ store, reason: SANDBOX_UNAVAILABLE }))
+    })
+    for (const helper of modal.helpers()) expect(helper.terminated).toEqual([{ wait: false }])
+  }))
+
+const EMPTY_RUN = "20261126-000005-eeeeeeee"
+const FOREIGN_RUN = "20261126-000006-ffffffff"
+const UNREAD_RUN = "20261126-000007-abababab"
+const NO_CAPACITY = "Insufficient capacity to create sandbox."
+
+test("a listing reports a record that cannot be used, a store without a record, a record of another store and a store whose reader was refused, each once, and still reads the other stores", () =>
+  Effect.gen(function*() {
+    const { executor, modal } = yield* modalWorld
+    modal.store(OLD_RUN, { "run.json": JSON.stringify({ ...record({ run: OLD_RUN }), schema: "ultrafuzz.run.v1" }) })
+    modal.store(EMPTY_RUN)
+    modal.store(FOREIGN_RUN, { "complete.json": record({ run: FOREIGN_RUN, modal: { volume_name: OTHER_ID } }) })
+    modal.store(UNREAD_RUN, { "complete.json": finished(UNREAD_RUN) })
+    modal.store(GOOD_RUN, { "complete.json": finished(GOOD_RUN) })
+    modal.listed.push(...[OLD_RUN, EMPTY_RUN, FOREIGN_RUN, UNREAD_RUN, GOOD_RUN].map((name, index) => ({ name, createdAt: 50 - index })))
+    const readers = { asked: 0 }
+    modal.createFailure = () => ++readers.asked === 4 ? new Error(NO_CAPACITY) : undefined
+    const failures = [
+      { store: OLD_RUN, reason: "Invalid v0.2 run record" },
+      { store: EMPTY_RUN, reason: "The store has no run record" },
+      { store: FOREIGN_RUN, reason: "The stored run record does not match its store (executor.volume_name)" },
+      { store: UNREAD_RUN, reason: NO_CAPACITY }
+    ]
+    expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual({ records: [finished(GOOD_RUN)], failures })
+    expect((yield* it.printed).err).toBe(failures.map(({ store, reason }) => `Skipped Modal Volume ${store}: ${reason}\n`).join(""))
+    for (const helper of modal.helpers()) expect(helper.terminated).toEqual([{ wait: false }])
+  }))
+
+test("recover of a named run reports a store without a record and a record of another store", () =>
+  Effect.gen(function*() {
+    const { executor, modal } = yield* modalWorld
+    modal.store(ID)
+    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual({ records: [], failures: [{ store: ID, reason: "The store has no run record" }] })
+    modal.store(ID, { "complete.json": finished(OTHER_ID) })
+    expect((yield* executor.recoverRecords({ config: SETTINGS, id: ID })).failures).toEqual([
+      { store: ID, reason: "The stored run record does not match its store (id, executor.volume_name)" }
+    ])
   }))
 
 const KEY_VARIABLE = "ULTRAFUZZ_MODAL_UNIT_KEY"
