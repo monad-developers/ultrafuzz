@@ -89,7 +89,7 @@ const resources = {
   image: Schema.optionalKey(text())
 }
 
-const withoutGitSuffix = (path: string): string => path.replace(/\/+$/, "").replace(/\.git$/, "")
+const withoutGitSuffix = (path: string): string => path.replace(/\/+$/, "").replace(/\.git$/, "").replace(/\/+$/, "")
 
 const withoutGitHubAddress = (repository: string): string => withoutGitSuffix(repository.replace(/^https:\/\/github\.com\//, ""))
 
