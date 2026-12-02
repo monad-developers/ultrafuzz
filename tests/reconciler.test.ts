@@ -968,6 +968,32 @@ timed("publish of a run that ended since the last command and whose pull request
     expect([cloud.downloads, publications.attempts]).toEqual([1, 1])
   }))
 
+timed("publish writes the pending publication and the configured repository to the record before the download and before the publisher is asked", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const stored: Array<unknown> = []
+    const record = { keep: Effect.void }
+    const publisher = Layer.succeed(
+      Publisher,
+      Publisher.of({ publish: ({ record: run }) => Effect.as(Effect.suspend(() => record.keep), { pr_url: pullRequestOf(run.id) }) })
+    )
+    const fixture = yield* engineOnCloud({ results: "none", publisher })
+    const { home, source, cloud } = fixture
+    const done = yield* collectedWithoutPublication(fixture, "intent")
+    expect(done.publication).toMatchObject({ state: "disabled", repository: null })
+    yield* fs.remove(join(home, "runs", done.id, "artifacts"), { recursive: true })
+    yield* configuredAs(home, configOf(source))
+    record.keep = Effect.orDie(Effect.map(fs.readFileString(join(home, "runs", done.id, "run.json")), (text) => {
+      stored.push(JSON.parse(text).publication)
+    }))
+    cloud.onDownload = () => record.keep
+    const published = yield* (yield* fixture.secondEngine).publish(done.id)
+    const pending = { ...done.publication, state: "pending", repository: "owner/private-results" }
+    expect(stored).toEqual([pending, pending])
+    expect(published.publication).toEqual({ ...pending, state: "published", pr_url: pullRequestOf(done.id) })
+    expect(cloud.downloads).toBe(2)
+  }))
+
 interface HeldPublication {
   readonly publisher: Layer.Layer<Publisher>
   readonly entered: Deferred.Deferred<void>
