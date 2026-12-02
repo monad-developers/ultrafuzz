@@ -1910,7 +1910,7 @@ live("a run goes through launch, status, cancel, collection and recover of the e
 
       rmSync(join(home, "runs", run.id), { recursive: true })
       modal.listed.push({ name: run.id, createdAt: 1_800_000_000 })
-      expect((yield* engine.recover()).map((found) => found.id)).toEqual([run.id])
+      expect((yield* engine.recover()).runs.map((found) => found.id)).toEqual([run.id])
       expect((yield* engine.status(run.id)).collection.state).toBe("collected")
 
       expect(modal.helpers().length).toBeGreaterThanOrEqual(4)

@@ -91,4 +91,4 @@ modal app stop ultrafuzz     # Ends the app and every sandbox in it, also runs t
 
 Use `cancel` to stop one run. The local files of a run are in `~/.ultrafuzz/runs/<run-id>/`.
 
-**Recover.** `recover RUN_ID --executor modal` reads the Volume of that run. `recover --executor modal` without an ID reads every Volume of the environment that is named like a run ID, one after the other, each through a helper sandbox. It also finds runs that were launched from another machine in the same environment. With many retained Volumes it takes a long time. Delete the Volumes of collected runs, or use a separate Modal environment.
+**Recover.** `recover RUN_ID --executor modal` reads the Volume of that run. `recover` without an ID reads every configured executor, and `recover --executor modal` only Modal. For Modal it reads every Volume of the environment that is named like a run ID, one after the other, each through a helper sandbox. It also finds runs that were launched from another machine in the same environment. With many retained Volumes it takes a long time. Delete the Volumes of collected runs, or use a separate Modal environment.

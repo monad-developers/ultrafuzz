@@ -846,6 +846,64 @@ live("an executor that is not configured is refused by launch as a JSON error li
     expect((yield* cli(home, "list")).out).toBe("No runs yet.\n")
   }).pipe(Effect.provideService(HostEnvironment, WITH_KEY)))
 
+const STORE_WITHOUT_RECORD = { store: `ultrafuzz-${third}`, reason: "The store has no run record" }
+
+const storesOfTwoRuns = (home: string) =>
+  executorThat({
+    recoverRecords: () =>
+      Effect.succeed({
+        records: [
+          finished(home, { source: { repository, commit: "f".repeat(40) } }),
+          { ...finished(home), ...NOT_ENDED, id: second, state: "running" }
+        ],
+        failures: [STORE_WITHOUT_RECORD]
+      })
+  })
+
+live("recover prints the runs on standard output and one line for each conflict on standard error, exits with code 0, and its JSON line has runs, failures and conflicts in that order", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const kept = yield* settledRun(home)
+    const conflict = `Run ${id}: the local record differs from the record in the docker store (source.commit). The local record is kept.\n`
+    const recovered = yield* Effect.provide(cli(home, "recover", "--json"), storesOfTwoRuns(home))
+    expect([recovered.code, recovered.err]).toEqual([0, conflict])
+    const json = JSON.parse(recovered.out)
+    expect(Object.keys(json)).toEqual(["schema", "runs", "failures", "conflicts"])
+    expect(json).toEqual({
+      schema: "ultrafuzz.recover.v2",
+      runs: [kept, { ...finished(home), ...NOT_ENDED, id: second, state: "running" }],
+      failures: [{ executor: "docker", ...STORE_WITHOUT_RECORD }],
+      conflicts: [{ id, fields: ["source.commit"] }]
+    })
+    expect(Object.keys(json.failures[0])).toEqual(["executor", "store", "reason"])
+    expect(yield* Effect.provide(cli(home, "recover"), storesOfTwoRuns(home))).toEqual({
+      code: 0,
+      err: conflict,
+      out: `${id}  baseline  succeeded (completed)  ${reportOf(home)}\n${second}  baseline  running\n`
+    })
+  }))
+
+live("recover without a run, a failure or a conflict prints one line, and its JSON line has the three empty lists", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    expect(yield* cli(home, "recover")).toEqual({ code: 0, err: "", out: "No recoverable runs found.\n" })
+    expect(yield* cli(home, "recover", "--json")).toEqual({ code: 0, err: "", out: '{"schema":"ultrafuzz.recover.v2","runs":[],"failures":[],"conflicts":[]}\n' })
+  }).pipe(Effect.provide(executorThat({ recoverRecords: () => Effect.succeed({ records: [], failures: [] }) }))))
+
+live("recover without an executor name reports an executor that fails as a failure with one line and exits with code 0, and with the name it fails", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const line = `The docker executor could not be read: ${STORE_FAILURE}\n`
+    expect(yield* cli(home, "recover")).toEqual({ code: 0, err: line, out: "No recoverable runs found.\n" })
+    expect(yield* cli(home, "recover", "--json")).toEqual({
+      code: 0,
+      err: line,
+      out: `${JSON.stringify({ schema: "ultrafuzz.recover.v2", runs: [], failures: [{ executor: "docker", store: null, reason: STORE_FAILURE }], conflicts: [] })}\n`
+    })
+    expect(yield* cli(home, "recover", "--executor", "docker")).toEqual(refusal(STORE_FAILURE))
+    expect(yield* cli(home, "recover", id)).toEqual(refusal(STORE_FAILURE))
+  }))
+
 live("collect refuses a run that still runs", () =>
   Effect.gen(function*() {
     const home = yield* workspace

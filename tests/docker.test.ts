@@ -1341,7 +1341,7 @@ live("through the engine, launch, status, collection and recover use docker comm
     expect(JSON.stringify(argsOf(docker.calls))).not.toContain(KEY)
 
     yield* fs.remove(join(home, "runs", run.id), { recursive: true })
-    expect((yield* engine.recover()).map((found) => found.id)).toEqual([run.id])
+    expect((yield* engine.recover()).runs.map((found) => found.id)).toEqual([run.id])
     expect((yield* engine.status(run.id)).collection.state).toBe("collected")
     expect(docker.verbs()).not.toContain("volume rm")
     expect(docker.find("rm").every((call) => call.args[2]?.startsWith(`ultrafuzz-reader-${run.id}-`))).toBe(true)
