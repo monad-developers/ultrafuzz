@@ -1766,6 +1766,7 @@ test("a listing skips a store with a record that cannot be used, with one line f
     const printed = (yield* it.printed).err
     expect(printed).toContain(`Skipped Modal Volume ${GARBLED_RUN}: `)
     expect(printed).toContain(`Skipped Modal Volume ${OLD_RUN}: Invalid v0.2 run record`)
+    expect(printed.match(/Skipped Modal Volume/g)).toHaveLength(2)
     expect(modal.helpers()).toHaveLength(3)
     for (const helper of modal.helpers()) expect(helper.terminated).toEqual([{ wait: false }])
   }))
