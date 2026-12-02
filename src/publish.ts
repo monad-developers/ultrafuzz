@@ -1,7 +1,7 @@
 import { dirname, join, resolve } from "node:path"
 import { Context, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
 import { gitHubIdentity, withoutUserInformation } from "./config"
-import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept, TREE_REMOVAL_LIMIT } from "./files"
+import { byName, failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept, TREE_REMOVAL_LIMIT } from "./files"
 import { Git, type GitCall } from "./git"
 import { GitHubCli, type GitHubCliFailure, type PullRequest } from "./github"
 import { PUBLICATION_FAILURE_TAIL, redactedTail, whatTheCommandSaid } from "./host-command"
@@ -131,7 +131,7 @@ export class Publisher extends Context.Service<Publisher, {
       )(
         function*(root, prefix) {
           const found: Array<string> = []
-          for (const entry of yield* fs.readDirectoryEntries(join(root, prefix))) {
+          for (const entry of [...(yield* fs.readDirectoryEntries(join(root, prefix)))].sort(byName)) {
             const path = prefix ? `${prefix}/${entry.name}` : entry.name
             if (!isPathInsideItsRoot(path)) return yield* failed(`Unsafe artifact path: ${path}`)
             if (entry.type === "Directory") found.push(...(yield* packageFilesBelow(root, path)))
