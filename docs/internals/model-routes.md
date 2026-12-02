@@ -13,7 +13,7 @@ A model route is a harness with the provider of its models and an auth mode. `sr
 | `codex` | `openai` | `api-key` | `openai.key_env` | `CODEX_API_KEY` | an OpenAI API key |
 | `claude-code` | `anthropic` | `api-key` | `anthropic.key_env` | `ANTHROPIC_API_KEY` | an Anthropic API key |
 
-- No other module knows which harness belongs to which provider. The engine, the worker and the reconciler read the table, and the executors and the harness adapters get the variable of the route from their caller. A new route is a new row.
+- No other module knows which harness belongs to which provider. The engine, the worker and the reconciler read the table, and the executors and the harness adapters get the variable of the route from their caller. A new route is a new row, and a row with a new source key needs the three places of [Outside the table](#outside-the-table).
 - The module is pure and imports nothing that only the host has, because the worker bundle imports it. `src/types.ts` takes the provider names and the auth modes of the record schema from it.
 - The harness is the selector. Each provider has one harness, so no configuration key and no flag names a provider: a second selector would have to agree with the first.
 
@@ -39,6 +39,11 @@ A model route is a harness with the provider of its models and an auth mode. `sr
 - The worker looks up the route again from `harness.name` and `harness.auth` of its job and reads the variable of that row ([Worker](worker.md)).
 - The reconciler reads the provider names from the module to find every `key_env` of the configuration for the redaction at collection ([Redaction](redaction.md)).
 
-## Text outside the table
+## Outside the table
 
+- Every row of today has the source key `key_env`, and three places rest on that. A row whose credential source has another key needs a change in each of them:
+  - The type of a row in `src/routes.ts` allows `key_env` as the only key of a source.
+  - The schema of `src/config.ts` has one shape for the three provider tables, with `key_env` as a required key, and its frozen check order lists `<table>.key_env` only. A provider table that holds only another key is refused today.
+  - `credentialVariablesOf` in `src/reconciler.ts` reads `key_env` of each provider table for the redaction at collection, and not the source key of the rows.
+- A new row also needs the environment of its harness in `src/harness-adapters.ts`, where the adapter decides what the harness gets beside the variable of the row.
 - Three texts name the harness of each provider by hand and do not read the table: the comments of the configuration template in `src/config.ts`, the description of `--model` in `src/commands/launch.ts`, and the user pages. A new row needs a look at them.
