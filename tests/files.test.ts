@@ -1,10 +1,11 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { join } from "node:path"
 import { Effect, FileSystem, Layer } from "effect"
 import {
   copyOneFileOrLink,
+  directoryHeldOpen,
   failInSystemWords,
   FileSystemFailure,
   isFile,
@@ -188,3 +189,25 @@ live("a path that became a named pipe or a link after it was looked at is opened
     expect(link._tag === "Refused" ? link.reason : "").toMatch(/ELOOP|symbolic link/i)
     expect(yield* swapped("target")).toEqual({ _tag: "Read", bytes: Buffer.from("behind the link") })
   }), 10_000)
+
+const whatItPointsAt = (path: string): string | undefined => {
+  try {
+    return readlinkSync(path)
+  } catch {
+    return undefined
+  }
+}
+
+const heldAndLetGoInOneTurn = (directory: string) =>
+  Effect.runSync(Effect.scoped(Effect.map(directoryHeldOpen(directory), (path) => ({ path, pointsAt: whatItPointsAt(path), names: readdirSync(path) }))))
+
+live("a directory is held open and let go without a wait: the open and the close are synchronous, and the descriptor is closed when the scope ends", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.realPath(yield* temporaryDirectory)
+    yield* fs.writeFileString(join(directory, "inside.txt"), "kept")
+    const held = heldAndLetGoInOneTurn(directory)
+    expect({ pointsAt: held.pointsAt, names: held.names }).toEqual({ pointsAt: directory, names: ["inside.txt"] })
+    expect(held.path).toMatch(/^\/proc\/self\/fd\/\d+$/)
+    expect(whatItPointsAt(held.path)).not.toBe(directory)
+  }))
