@@ -310,6 +310,47 @@ live("a third positional parameter and a boolean parameter of a named function a
     }))
   }))
 
+const SKIPS = [
+  "import { describe, it, test } from \"bun:test\"",
+  "declare const live: typeof test",
+  "const enabled = process.env[\"EXAMPLE_LIVE_TEST\"] === \"1\"",
+  "const quiet = [1].length === 1",
+  "const integration = process.env[\"EXAMPLE_LIVE_TEST\"] === \"1\" ? live : live.skip",
+  "const unlessRoot = process.getuid?.() === 0 ? live.skip : live",
+  "const onLinux = process.platform === \"linux\" ? live : live.todo",
+  "const throughAConstant = enabled ? live : live.skip",
+  "const always = quiet ? live : live.skip",
+  "test.only(\"focused\", () => {})",
+  "describe.only(\"focused group\", () => {})",
+  "live.skip(\"skipped\", () => {})",
+  "test.todo(\"later\")",
+  "const alias = live.skip",
+  "test.skipIf(enabled)(\"skipped by a function of bun\", () => {})",
+  "test.todoIf(enabled)(\"later by a function of bun\", () => {})",
+  "it.if(enabled)(\"run by a function of bun\", () => {})",
+  "export const text = \"test.only and test.skip\"",
+  "export const options = { only: 1, skip: 2 }",
+  "export { alias, always, integration, onLinux, throughAConstant, unlessRoot }"
+]
+
+live("a focused test and a skip are reported in tests, and a skip that a switch on the host decides is not", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({ "tests/skips.test.ts": SKIPS, "tests/support/effect.ts": SKIPS.slice(0, 2).concat("export const skipped = live.skip", "live.only(\"x\", () => {})"), "src/skips.ts": SKIPS }, ["."])
+    const file = "tests/skips.test.ts"
+    expect(violations).toEqual([
+      at({ rule: "no-unconditional-skip", file, line: 9, text: "live.skip" }),
+      at({ rule: "no-focused-test", file, line: 10, text: "test.only" }),
+      at({ rule: "no-focused-test", file, line: 11, text: "describe.only" }),
+      at({ rule: "no-unconditional-skip", file, line: 12, text: "live.skip" }),
+      at({ rule: "no-unconditional-skip", file, line: 13, text: "test.todo" }),
+      at({ rule: "no-unconditional-skip", file, line: 14, text: "live.skip" }),
+      at({ rule: "no-unconditional-skip", file, line: 15, text: "test.skipIf" }),
+      at({ rule: "no-unconditional-skip", file, line: 16, text: "test.todoIf" }),
+      at({ rule: "no-unconditional-skip", file, line: 17, text: "it.if" }),
+      at({ rule: "no-focused-test", file: "tests/support/effect.ts", line: 4, text: "live.only" })
+    ])
+  }))
+
 live("the global console is reported in src in every form, and nowhere else", () =>
   Effect.gen(function*() {
     const lines = [

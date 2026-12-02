@@ -3,7 +3,7 @@ import { basename, extname, relative, resolve } from "node:path"
 import * as ts from "typescript"
 import { commentsIn, type Span, type TextSyntax } from "./lint-comments"
 
-type Rule = "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name" | "no-third-parameter" | "no-boolean-parameter"
+type Rule = "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name" | "no-third-parameter" | "no-boolean-parameter" | "no-focused-test" | "no-unconditional-skip"
 
 interface Violation {
   readonly rule: Rule
@@ -28,6 +28,14 @@ const LONGEST_NAME = 40
 const rootsWithTheParameterRules: ReadonlyArray<string> = ["src", "scripts", "tests/support"]
 
 const MOST_POSITIONAL_PARAMETERS = 2
+
+const rootsOfTests: ReadonlyArray<string> = ["tests"]
+
+const filesThatMakeTheSkippedRunner: ReadonlyArray<string> = ["tests/support/effect.ts"]
+
+const membersThatSkipATest: ReadonlyArray<string> = ["skip", "todo", "skipIf", "todoIf"]
+
+const testFunctionsOfBun: ReadonlyArray<string> = ["test", "it", "describe"]
 
 const globalObjects: ReadonlyArray<string> = ["globalThis", "global", "window", "self"]
 
@@ -171,6 +179,25 @@ const isBooleanParameter = (parameter: ts.ParameterDeclaration): boolean =>
 const positionalParameters = (declared: ts.SignatureDeclaration): ReadonlyArray<ts.ParameterDeclaration> =>
   declared.parameters.filter((parameter) => !(ts.isIdentifier(parameter.name) && parameter.name.text === "this"))
 
+const mentions = (node: ts.Node, name: string): boolean => (ts.isIdentifier(node) && node.text === name) || node.getChildren().some((child) => mentions(child, name))
+
+const constantOfTheFile = (name: ts.Identifier): ts.Expression | undefined =>
+  name.getSourceFile().statements
+    .flatMap((statement) => ts.isVariableStatement(statement) ? statement.declarationList.declarations : [])
+    .find((declaration) => ts.isIdentifier(declaration.name) && declaration.name.text === name.text)?.initializer
+
+const readsTheHost = (condition: ts.Expression): boolean =>
+  mentions(ts.isIdentifier(condition) ? constantOfTheFile(condition) ?? condition : condition, "process")
+
+const isOneSideOfAHostSwitch = (node: ts.Node): boolean => {
+  const holder = node.parent
+  return ts.isConditionalExpression(holder) && (holder.whenTrue === node || holder.whenFalse === node) && readsTheHost(holder.condition)
+}
+
+const skipsATest = (access: ts.PropertyAccessExpression): boolean =>
+  membersThatSkipATest.includes(access.name.text) ||
+  (access.name.text === "if" && ts.isIdentifier(access.expression) && testFunctionsOfBun.includes(access.expression.text))
+
 const startsAnHtmlComment = (token: ts.Node, text: string): boolean => {
   const start = token.getStart()
   if (token.kind === ts.SyntaxKind.LessThanToken) return text.startsWith("<!--", start)
@@ -183,6 +210,8 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
   const inRoot = (prefix: string): boolean => name.startsWith(`${prefix}/`)
   const consoleFree = consoleFreeRoots.some(inRoot)
   const parametersAreChecked = rootsWithTheParameterRules.some(inRoot)
+  const holdsTests = rootsOfTests.some(inRoot)
+  const mayNameTheSkippedRunner = filesThatMakeTheSkippedRunner.includes(name)
   const mayHoldHtmlComments = javaScriptExtensions.includes(extname(file))
   const found: Array<Violation> = []
   const seenComments = new Set<number>()
@@ -228,6 +257,10 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
     }
     if (consoleFree && namesTheGlobalConsole(node)) report("no-console", span(node))
     if (ts.isNonNullExpression(node)) report("no-non-null", span(node))
+    if (holdsTests && ts.isPropertyAccessExpression(node)) {
+      if (node.name.text === "only") report("no-focused-test", span(node))
+      if (skipsATest(node) && !isOneSideOfAHostSwitch(node) && !mayNameTheSkippedRunner) report("no-unconditional-skip", span(node))
+    }
     if (parametersAreChecked && isNamedFunction(node)) {
       const parameters = positionalParameters(node)
       for (const parameter of parameters.slice(MOST_POSITIONAL_PARAMETERS, MOST_POSITIONAL_PARAMETERS + 1)) report("no-third-parameter", span(parameter))

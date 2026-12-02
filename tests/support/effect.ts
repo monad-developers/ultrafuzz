@@ -35,7 +35,7 @@ const tester = <R, LE = never>(provide: Provide<R, LE>) => {
     <A, E>(name: string, body: () => Effect.Effect<A, E, R | Scope.Scope>, timeout?: number) => {
       define(name, () => run(provide(Effect.suspend(body))), timeout)
     }
-  return Object.assign(register(test), { skip: register(test.skip), todo: register(test.todo) })
+  return Object.assign(register(test), { skip: register(test.skip) })
 }
 
 type Env = Layer.Success<typeof TestEnv>
