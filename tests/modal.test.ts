@@ -2484,7 +2484,13 @@ test("the worker Dockerfile of the repository gives only instructions that Modal
 test("the test image of the Modal integration test passes the same check, and its install line gives back the fake command as a script that runs", () =>
   Effect.gen(function*() {
     const script = readFileSync(join(REPOSITORY, "tests/fixtures/modal/opencode"))
-    const text = readFileSync(join(REPOSITORY, "tests/fixtures/modal/Dockerfile"), "utf8").replace("@OPENCODE_BASE64@", script.toString("base64"))
+    const codex = readFileSync(join(REPOSITORY, "tests/fixtures/routes/codex"))
+    const claude = readFileSync(join(REPOSITORY, "tests/fixtures/routes/claude"))
+    const text = readFileSync(join(REPOSITORY, "tests/fixtures/modal/Dockerfile"), "utf8")
+      .replace("@OPENCODE_BASE64@", script.toString("base64"))
+      .replace("@CODEX_BASE64@", codex.toString("base64"))
+      .replace("@CLAUDE_BASE64@", claude.toString("base64"))
+    expect(text).not.toContain("_BASE64@")
     const { base, commands } = yield* instructionsOf(text)
     expect(base).toBe("oven/bun:1.4.4-slim")
     for (const command of commands) expect(command).toMatch(/^(RUN|WORKDIR) \S/)
@@ -2495,6 +2501,12 @@ test("the test image of the Modal integration test passes the same check, and it
     expect(readFileSync(target).equals(script)).toBe(true)
     expect(lstatSync(target).mode & 0o777).toBe(0o755)
     expect(Bun.spawnSync([target, "--version"]).stdout.toString()).toBe("0.0.0-test\n")
+    const bin = yield* temporaryDirectory
+    const routeHarnesses = commands.find((command) => command.includes("/usr/local/bin/codex")) ?? ""
+    expect(Bun.spawnSync(["sh", "-c", routeHarnesses.slice(4).replaceAll("/usr/local/bin", bin).replace(/&& test .*$/, "")]).exitCode).toBe(0)
+    for (const command of ["codex", "claude"]) expect(Bun.spawnSync([join(bin, command), "--version"]).stdout.toString()).toBe("0.0.0-test\n")
+    expect([readFileSync(join(bin, "codex")).equals(codex), readFileSync(join(bin, "claude")).equals(claude)]).toEqual([true, true])
+    expect([lstatSync(join(bin, "codex")).mode & 0o777, lstatSync(join(bin, "claude")).mode & 0o777]).toEqual([0o755, 0o755])
   }))
 
 test("the instructions that a Modal image takes from a Dockerfile are its base and its RUN commands, without COPY and CMD", () =>
