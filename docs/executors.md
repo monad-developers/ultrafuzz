@@ -36,7 +36,7 @@ docker volume rm ultrafuzz-RUN_ID   # The outputs of the run in Docker. Collect 
 
 Remove the container before the volume. `docker rm` refuses a container that is still running. After a run has ended you can remove its container and keep its volume: `status`, `collect` and `recover` then read the volume through a short-lived container that is never started. This needs the worker image. Such a reader container is named `ultrafuzz-reader-<run-id>-<random>` and carries the label `ultrafuzz.reader=<run-id>`, not `ultrafuzz.run`. The command removes it when it ends, also when Ctrl-C or SIGTERM stops the command. When Docker does not answer, that removal holds the end of the command for up to 40 seconds. A command that is killed, or that gets a second signal more than two seconds after the first, can leave a reader container behind, and it then keeps the volume in use: remove it before the volume. The local files of a run are in `~/.ultrafuzz/runs/<run-id>/`.
 
-A custom image must provide `sh`, `mkdir`, `cp`, `touch`, `sync`, a GNU-style `timeout`, `bun` and the harness. The container is created with `--init`, so the Docker host must provide `docker-init`.
+A custom image must provide `sh`, `mkdir`, `cp`, `touch`, `sync` at `/usr/bin/sync`, a GNU-style `timeout`, `bun` and the harness. User 10001 must be able to run `bun`, because the worker writes the exports of a run as that user. The container is created with `--init`, so the Docker host must provide `docker-init`.
 
 ## Modal
 

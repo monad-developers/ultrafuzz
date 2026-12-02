@@ -5,7 +5,8 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { absurd, Clock, Context, Effect, FileSystem, Option, Predicate, Result, Schema, Stream } from "effect"
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
 import { LOGIN_FILE, LOGIN_FILE_LIMIT_BYTES, tokenValuesOf } from "./codex-login"
-import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, readSmallRegularFile, textWithByteOrderMarkKept } from "./files"
+import type { ExportChildFailure, FileStep } from "./export-child"
+import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, OWNER_ONLY_FILE, readSmallRegularFile, textWithByteOrderMarkKept } from "./files"
 import {
   adapterOf,
   fieldOf,
@@ -286,6 +287,7 @@ interface SessionExportRun {
   readonly context: HarnessContext
   readonly currentDeadline: Effect.Effect<number>
   readonly omit: (path: string, reason: string) => void
+  readonly write: (steps: ReadonlyArray<FileStep>) => Effect.Effect<void, FileSystemFailure | ExportChildFailure>
 }
 
 const readSessionStore = (databasePath: string, snapshotPath: string) =>
@@ -329,8 +331,9 @@ const exportOpenCodeSessions = Effect.fn("Harnesses.exportOpenCodeSessions")(fun
       limitMs: Math.min(SESSION_EXPORT_LIMIT_MS, limit - now),
       runAs: "harness"
     })
-    if (output._tag === "Closed" && exitedWithZero(output)) yield* writePrivately(join(destination, `${id}.json`), redactText(output.stdout, [context.key]).text)
-    else run.omit(exported, "Session export failed; native database retained in the run store")
+    if (output._tag === "Closed" && exitedWithZero(output)) {
+      yield* run.write([{ _tag: "WriteText", path: join(destination, `${id}.json`), text: redactText(output.stdout, [context.key]).text, mode: OWNER_ONLY_FILE }])
+    } else run.omit(exported, "Session export failed; native database retained in the run store")
   }
   return Option.some(usageOfOpenCodeSteps(store.finishedSteps, "OpenCode native completed step-finish.cost across all sessions; estimate, unfinished steps may be absent"))
 })
@@ -356,18 +359,18 @@ const codexNativeUsage = Effect.fn("Harnesses.codexNativeUsage")(function*(direc
 })
 
 export const exportSessions = Effect.fn("Harnesses.exportSessions")(function*(run: SessionExportRun) {
-  const fs = yield* FileSystem.FileSystem
   const { context } = run
   const destination = join(context.raw, "sessions")
-  yield* failInSystemWords(fs.makeDirectory(destination, { recursive: true }))
+  const made: FileStep = { _tag: "MakeDirectory", path: destination }
   const plan = adapterOf(context.name).sessionExport
   switch (plan._tag) {
     case "CopiedFromNativeHome": {
-      yield* copyDirectory(join(context.nativeHome, plan.directory), destination)
+      yield* run.write([made, { _tag: "CopyTree", from: join(context.nativeHome, plan.directory), to: destination }])
       const usage: Option.Option<Usage> = plan.usage === "from-codex-rollouts" ? yield* codexNativeUsage(destination, context.auth) : Option.none()
       return usage
     }
     case "ExportedFromOpenCodeDatabase": {
+      yield* run.write([made])
       const usage: Option.Option<Usage> = yield* exportOpenCodeSessions(run, destination)
       return usage
     }

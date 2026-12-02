@@ -64,4 +64,5 @@ The token values of the login are replaced in the transcript, the logs, the reco
 - Docker: [the key or the login is readable through Docker](executors.md#docker-default).
 - Modal: [the Volume is sensitive](executors.md#modal).
 - Profiles: [a profile is trusted](profiles.md).
+- Worker: [the exports are written with the rights of the harness user](internals/worker.md#writes-below-the-directories-of-the-harness-user).
 - Collected outputs: what [redaction](results.md) replaces.

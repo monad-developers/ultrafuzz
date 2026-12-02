@@ -1783,3 +1783,174 @@ live("after a continuation the added exit code and line are those of the second 
     expect(once.error).toBe(MISSING_REPORT)
     expect("continuation_skipped" in once).toBe(false)
   }), 30_000)
+
+const linkedOutside = (root: string): string => join(root, "outside")
+
+const plantedLink = (at: string, to: { readonly root: string; readonly file?: string }): string =>
+  `mkdir -p '${linkedOutside(to.root)}' '${dirname(at)}'; ln -s '${join(linkedOutside(to.root), to.file ?? "")}' '${at}'`
+
+const refusedLink = (path: string): string => `Error: Refused to write through a link: ${path}`
+
+const INCOMPLETE_AGENTS = { path: "raw/agents", reason: "Export incomplete; the workspace stays in the run store" }
+const ONE_ENTRY_NOT_COPIED = { path: "raw/workspace", reason: "Export incomplete: 1 entry could not be copied; the workspace stays in the run store" }
+
+interface LinkedExport {
+  readonly place: string
+  readonly harness: (place: { readonly root: string; readonly raw: string }) => string
+  readonly omitted: ReadonlyArray<{ readonly path: string; readonly reason: string }>
+  readonly logged: string
+}
+
+const LINKED_EXPORTS: ReadonlyArray<LinkedExport> = [
+  {
+    place: "raw/workspace",
+    harness: ({ root, raw }) => `${plantedLink(`${raw}/workspace`, { root })}; echo changed > new.sol`,
+    omitted: [ONE_ENTRY_NOT_COPIED],
+    logged: "Workspace export incomplete; source remains in the run store: 1 entry could not be copied. First error: "
+  },
+  {
+    place: "raw/workspace/deep",
+    harness: ({ root, raw }) => `${plantedLink(`${raw}/workspace/deep`, { root })}; mkdir deep; echo changed > deep/new.sol`,
+    omitted: [ONE_ENTRY_NOT_COPIED],
+    logged: "Workspace export incomplete; source remains in the run store: 1 entry could not be copied. First error: "
+  },
+  {
+    place: "raw/workspace/new.sol",
+    harness: ({ root, raw }) => `${plantedLink(`${raw}/workspace/new.sol`, { root, file: "written.sol" })}; echo changed > new.sol`,
+    omitted: [ONE_ENTRY_NOT_COPIED],
+    logged: "Workspace export incomplete; source remains in the run store: 1 entry could not be copied. First error: "
+  },
+  {
+    place: "raw/agents",
+    harness: ({ root, raw }) => `${plantedLink(`${raw}/agents`, { root })}; mkdir agents; echo plan > agents/plan.md`,
+    omitted: [INCOMPLETE_AGENTS],
+    logged: "Export of the agents directory incomplete; it remains in the run store: "
+  },
+  {
+    place: "raw/agents/deep",
+    harness: ({ root, raw }) => `${plantedLink(`${raw}/agents/deep`, { root })}; mkdir -p agents/deep; echo plan > agents/deep/plan.md`,
+    omitted: [INCOMPLETE_AGENTS],
+    logged: "Export of the agents directory incomplete; it remains in the run store: "
+  }
+]
+
+for (const linked of LINKED_EXPORTS) {
+  live(`a link that the harness left at ${linked.place} is not followed by the export: nothing is written behind it, and the record says that the export is incomplete`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* openCodeRun((place) => `${linked.harness(place)}; ${reportIn(place.raw)}`)
+      const record = yield* workerOn(staged)
+      expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+      expect((yield* fs.lstat(join(staged.job.output_dir, linked.place))).type).toBe("SymbolicLink")
+      expect(record.status).toBe("succeeded")
+      expect(record.omitted.filter((item) => /^raw\/(agents|workspace)/.test(item.path))).toEqual([...linked.omitted])
+      expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(`${linked.logged}${refusedLink(join(staged.job.output_dir, linked.place))}\n`)
+      expect(yield* completionOf(staged)).toEqual(record)
+    }), 20_000)
+}
+
+const SESSIONS_NOT_EXPORTED = [
+  { path: "raw/sessions", reason: "Native export failed; state retained in the run store" },
+  { path: "raw/sessions", reason: "Native session files unavailable; transcript retained" }
+]
+
+for (const place of ["raw/sessions", "raw/sessions/2026"]) {
+  live(`a link that the harness left at ${place} is not followed by the copy of the native sessions: nothing is written behind it, and the record says that the sessions were not exported`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* stagedRun({
+        harness: "codex",
+        afterVersion: ({ root, raw }) =>
+          [
+            "cat >/dev/null",
+            CODEX_THREAD,
+            'mkdir -p "$CODEX_HOME/sessions/2026"',
+            `printf '%s\\n' ${ROLLOUT.map((line) => `'${line}'`).join(" ")} > "$CODEX_HOME/sessions/2026/rollout-a.jsonl"`,
+            plantedLink(join(root, "outputs", place), { root }),
+            reportIn(raw)
+          ].join("\n")
+      })
+      const record = yield* workerOn(staged)
+      expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+      expect(record.status).toBe("succeeded")
+      expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+      expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+        `Session export incomplete; native state retained in the run store: ${refusedLink(join(staged.job.output_dir, place))}\n`
+      )
+      expect(yield* completionOf(staged)).toEqual(record)
+    }), 20_000)
+}
+
+live("a link that the harness left at the file of an exported session is not followed: nothing is written behind it, and the record says that the sessions were not exported", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(({ root, raw }) =>
+      `if [ "$1" = "export" ]; then echo "{\\"id\\":\\"$2\\"}"; exit 0; fi\n${plantedLink(`${raw}/sessions/ses_linked.json`, { root, file: "session.json" })}\n${reportIn(raw)}`
+    )
+    yield* openCodeSessions(staged.root, ["ses_linked"])
+    const record = yield* workerOn(staged)
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect(record.status).toBe("succeeded")
+    expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Session export incomplete; native state retained in the run store: ${refusedLink(join(staged.raw, "sessions/ses_linked.json"))}\n`
+    )
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("a link that the harness left at raw/pricing.json is not followed: the prices are not kept, and the cost is still recorded", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    yield* catalogAnswers(catalog({ prompt: "0.000002", completion: "0.00001" }))
+    const staged = yield* stagedRun({
+      harness: "codex",
+      afterVersion: ({ root, raw }) =>
+        [
+          "cat >/dev/null",
+          CODEX_THREAD,
+          'mkdir -p "$CODEX_HOME/sessions"',
+          `printf '%s\\n' ${ROLLOUT.map((line) => `'${line}'`).join(" ")} > "$CODEX_HOME/sessions/rollout-a.jsonl"`,
+          plantedLink(`${raw}/pricing.json`, { root, file: "pricing.json" }),
+          reportIn(raw)
+        ].join("\n")
+    })
+    const record = yield* workerOn(staged)
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect((yield* fs.lstat(join(staged.raw, "pricing.json"))).type).toBe("SymbolicLink")
+    expect(record.usage.cost_usd).toBe(800 * 0.000002 + 200 * 0.000002 + 100 * 0.00001)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+  }), 20_000)
+
+live("a link that the harness left at raw/continuation.txt is not followed: no continuation is sent, and the run ends with the refusal as its error", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(({ root, raw }) => plantedLink(`${raw}/continuation.txt`, { root, file: "continuation.txt" }))
+    const record = yield* workerOn(staged)
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect(record).toMatchObject({ state: "finished", status: "failed", end: "error" })
+    expect(record.error).toBe(`Refused to write through a link: ${join(staged.raw, "continuation.txt")}`)
+    expect((yield* textOf(join(staged.raw, "transcript.jsonl"))).split("ses_test").length - 1).toBe(1)
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+for (const name of ["usage.yml", "run.yml"]) {
+  live(`a link that the harness left at ${name} is not followed: the worker ends with the refusal, without a completion record`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* openCodeRun(({ root, raw }) => `${plantedLink(`${root}/outputs/${name}`, { root, file: name })}; ${reportIn(raw)}`)
+      const failure = yield* Effect.flip(workerOn(staged, { limits: { exit: () => {} } }))
+      expect(failure.message).toBe(`Refused to write through a link: ${join(staged.job.output_dir, name)}`)
+      expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+      expect(yield* fs.exists(join(staged.root, "complete.json"))).toBe(false)
+    }), 20_000)
+}
+
+live("a sync that is planted earlier in PATH is not run: the worker calls the sync of the system by its absolute path", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    const record = yield* workerOn(staged, { sync: "of-the-system" })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(yield* isThere(join(staged.bin, "sync"))).toBe(true)
+    expect(yield* isThere(staged.syncCalls)).toBe(false)
+    expect(yield* isThere(join(staged.raw, "worker.log"))).toBe(false)
+  }), 20_000)

@@ -523,3 +523,33 @@ for (const route of DIRECT_ROUTES) {
       progress.passed++
     })), 10 * MINUTE)
 }
+
+integration("root does not write an export through a link that the harness left: the export child runs as the harness user, and a planted sync is neither written nor run", () =>
+  onTheEngine(Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const engine = yield* Engine
+    const home = yield* WorkspaceHome
+    const run = yield* engine.launch({ repository: "small", label: "links", model: "fake/links" }).pipe(Effect.provideService(HostEnvironment, ENVIRONMENT))
+    launched.push(run.id)
+    const name = `ultrafuzz-${run.id}`
+    const done = yield* engine.wait(run.id)
+    expect(done).toMatchObject({ state: "finished", status: "succeeded", end: "completed", collection: { state: "collected" } })
+    expect(done.omitted).toContainEqual({ path: "raw/agents", reason: "Export incomplete; the workspace stays in the run store" })
+    const collected = join(home, "runs", run.id, "collected/raw")
+    expect(yield* fs.readFileString(join(collected, "worker.log"))).toContain("Refused to write through a link: /run-data/outputs/raw/agents")
+    expect((yield* fs.readDirectory(collected)).filter((entry) => entry.startsWith("planted-sync-ran-as-"))).toEqual([])
+    expect(yield* fs.readFileString(join(collected, "workspace/new.sol"))).toBe("changed\n")
+    expect((yield* docker("cp", `${name}:/usr/local/bin/sync`, "-")).code).not.toBe(0)
+    const image = yield* inspect("container", "inspect", "--format", "{{.Image}}", name)
+    const owners = yield* inspect(
+      "run", "--rm", "--volumes-from", name, "--user", "0:0", "--entrypoint", "stat", image, "--format", "%u %n",
+      "/run-data/outputs/raw/workspace/new.sol", "/run-data/outputs/raw/sessions", "/run-data/outputs/usage.yml", "/run-data/outputs/run.yml", "/run-data/complete.json"
+    )
+    expect(owners.split("\n")).toEqual([
+      "10001 /run-data/outputs/raw/workspace/new.sol",
+      "10001 /run-data/outputs/raw/sessions",
+      "10001 /run-data/outputs/usage.yml",
+      "10001 /run-data/outputs/run.yml",
+      "0 /run-data/complete.json"
+    ])
+  })), 10 * MINUTE)

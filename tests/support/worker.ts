@@ -128,11 +128,30 @@ const limitsOf = (limits: TestLimits): Layer.Layer<never> =>
     }))
   )
 
+const SYNC_OF_THE_SYSTEM = "/usr/bin/sync"
+
+const syncRecordedIn = (bin: string): Layer.Layer<Subprocess> =>
+  Layer.provide(
+    Layer.effect(
+      Subprocess,
+      Effect.map(Subprocess, (real) =>
+        Subprocess.of({
+          ...real,
+          spawn: (command, options) => {
+            const [program, ...args] = command
+            return real.spawn(program === SYNC_OF_THE_SYSTEM ? [join(bin, "sync"), ...args] : command, options)
+          }
+        }))
+    ),
+    Subprocess.layer
+  )
+
 interface WorkerSetting {
   readonly credentials?: Readonly<Record<string, string>>
   readonly limits?: TestLimits
   readonly stop?: Layer.Layer<Stop>
   readonly files?: Layer.Layer<FileSystem.FileSystem>
+  readonly sync?: "recorded-by-the-fixture" | "of-the-system"
 }
 
 type RunToWorkOn = Pick<StagedRun, "root" | "bin"> & Partial<Pick<StagedRun, "credentialVariable">>
@@ -147,7 +166,7 @@ export const workerOn = Effect.fn("workerOn")((staged: RunToWorkOn, setting: Wor
         ...(setting.credentials ?? { [staged.credentialVariable ?? routeFor("opencode").variable]: FIXTURE_KEY })
       }),
       setting.files ?? BunFileSystem.layer,
-      Subprocess.layer,
+      setting.sync === "of-the-system" ? Subprocess.layer : syncRecordedIn(staged.bin),
       setting.stop ?? neverStopped
     )
   )
