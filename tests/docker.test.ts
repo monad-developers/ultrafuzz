@@ -1003,8 +1003,9 @@ live("the copies of hard-linked names get at most as many bytes as the archive h
     )
     docker.ended(run, { outputs })
     const omitted = yield* executor.downloadOutputs({ record: run, destination })
-    const files = (yield* listing(destination)).filter((path) => !path.endsWith("/"))
-    expect(files).toEqual(["raw/big.bin", "raw/copy-00.bin", "raw/note.md", "raw/second-note.md"])
+    const collected = yield* listing(destination)
+    const files = collected.filter((path) => !path.endsWith("/"))
+    expect(collected).toEqual(["raw/", "raw/big.bin", "raw/copy-00.bin", "raw/note.md", "raw/second-note.md"])
     expect(yield* fs.readFileString(join(destination, "raw/second-note.md"))).toBe("note\n")
     expect((yield* statOf(join(destination, "raw/copy-00.bin"))).size).toBe(MEBIBYTE)
     expect(omitted).toEqual(
