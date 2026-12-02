@@ -436,6 +436,8 @@ test("a helper request whose answer was lost removes the Volume: no worker was a
     modal.createFailure = (params) => params.name ? undefined : grpcFailure(14, "UNAVAILABLE: connection reset")
     expect((yield* Effect.flip(launch())).message).toContain("UNAVAILABLE")
     expect(modal.deleted.map((item) => item.name)).toEqual([ID])
+    expect(modal.workers()).toEqual([])
+    expect(modal.secretEntries).toEqual([])
   }))
 
 test("a worker request that Modal refuses with a status removes the Volume", () =>
