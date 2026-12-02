@@ -165,6 +165,16 @@ test("an OpenAI key of each shape is redacted without the launch environment: pr
   }
 })
 
+test("an OpenAI key of each scoped prefix is redacted by its own shape when it is shorter than the plain form: a body of 20 characters goes and a body of 19 stays", () => {
+  for (const prefix of ["sk-proj-", "sk-svcacct-", "sk-admin-"]) {
+    const atTheFloor = `${prefix}${"Qw7_".repeat(5)}`
+    const underTheFloor = `${prefix}${"Qw7_".repeat(4)}Qw7`
+    expect(atTheFloor.length - "sk-".length).toBeLessThan(40)
+    expect([prefix, redactText(`Authorization: Bearer ${atTheFloor}`)]).toEqual([prefix, { text: "Authorization: Bearer [REDACTED]", count: 1 }])
+    expect([prefix, redactText(`Authorization: Bearer ${underTheFloor}`)]).toEqual([prefix, { text: `Authorization: Bearer ${underTheFloor}`, count: 0 }])
+  }
+})
+
 test("the patterns of the provider keys leave ordinary words alone: a package name, a short name, a slug and a word that only ends like a key prefix", () => {
   const texts = [
     "pip install sk-learn and scikit-learn",
