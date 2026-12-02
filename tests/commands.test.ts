@@ -838,6 +838,27 @@ live("each documented launch rule refuses the launch with its own text, before a
     expect(launches.count).toBe(0)
   }))
 
+live("a launch in a workspace whose results repository is an audited repository is refused before the executor is asked and before a run is recorded, as is every other command", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    yield* changedConfig(home, (config) => `${config}results_repository = "Example/Source"\n`)
+    const asked: Array<string> = []
+    const called = (operation: string) => Effect.sync(() => {
+      asked.push(operation)
+    })
+    const recording = executorThat({ prepare: () => called("prepare"), launch: () => Effect.as(called("launch"), "container-1") })
+    const sentence =
+      `Config repositories.example.results_repository is Example/Source, the audited repository of repositories.example (${repository}). Set it to a private repository that no repository in ultrafuzz.toml audits.`
+    const run = (...args: ReadonlyArray<string>) => cli(home, ...args).pipe(Effect.provide(recording), Effect.provideService(HostEnvironment, WITH_KEY))
+    expect(yield* run("launch", "example", "--label", "one", "--publish")).toEqual(refusal(sentence))
+    expect(yield* run("launch", "example", "--label", "one")).toEqual(refusal(sentence))
+    expect(yield* run("launch", "example", "--label", "one", "--publish", "--json")).toEqual(refusalAsJson(sentence))
+    expect(yield* run("list")).toEqual(refusal(sentence))
+    expect(yield* Effect.orElseSucceed(fs.readDirectory(join(home, "runs")), () => [])).toEqual([])
+    expect(asked).toEqual([])
+  }))
+
 live("an executor that is not configured is refused by launch as a JSON error line, and by recover", () =>
   Effect.gen(function*() {
     const home = yield* workspace

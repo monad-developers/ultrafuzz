@@ -93,6 +93,30 @@ const withoutGitSuffix = (path: string): string => path.replace(/\/+$/, "").repl
 
 const withoutGitHubAddress = (repository: string): string => withoutGitSuffix(repository.replace(/^https:\/\/github\.com\//, ""))
 
+const GITHUB_HOSTS: ReadonlySet<string> = new Set(["github.com", "www.github.com", "ssh.github.com"])
+const PROTOCOLS_OF_GITHUB = ["https:", "http:", "ssh:"]
+const SCP_ADDRESS = /^[^@/:]+@([^/:]+):(.+)$/
+
+const ownerAndName = (path: string): string | undefined => {
+  const name = withoutGitSuffix(path)
+  return GITHUB_OWNER_AND_NAME.test(name) ? name.toLowerCase() : undefined
+}
+
+const ownerAndNameOn = (host: string, path: string): string | undefined =>
+  GITHUB_HOSTS.has(host.toLowerCase()) ? ownerAndName(path.replace(/^\/+/, "")) : undefined
+
+const gitHubIdentity = (address: string): string | undefined => {
+  const plain = ownerAndName(address)
+  if (plain !== undefined) return plain
+  const scp = SCP_ADDRESS.exec(address)
+  if (scp !== null) return ownerAndNameOn(scp[1] ?? "", scp[2] ?? "")
+  if (!URL.canParse(address)) return undefined
+  const url = new URL(address)
+  return PROTOCOLS_OF_GITHUB.includes(url.protocol) ? ownerAndNameOn(url.hostname, url.pathname) : undefined
+}
+
+const withoutUserInformation = (address: string): string => address.replace(/^((?:[a-z][a-z0-9+.-]*:\/\/)?)(?!git@)[^/@]*@/i, "$1")
+
 const isGitHubOwnerAndName = (repository: string): boolean =>
   GITHUB_OWNER_AND_NAME.test(withoutGitHubAddress(repository))
 
@@ -169,6 +193,8 @@ const sentenceOfFault = (fault: SchemaFault, all: ReadonlyArray<SchemaFault>): s
 
 const SELECTED_EXECUTOR_TABLE = "table of the selected executor"
 
+const RESULTS_NOT_AUDITED = "results repository that no table audits"
+
 const CHECKED_BEFORE_REPOSITORIES = [
   "?",
   "defaults",
@@ -200,7 +226,8 @@ const CHECKED_PER_REPOSITORY = [
   "repositories.*.results_repository",
   "repositories.*.url",
   "repositories.*.scope",
-  "repositories.*.revision"
+  "repositories.*.revision",
+  RESULTS_NOT_AUDITED
 ]
 
 const CHECKED_AFTER_REPOSITORIES = ["openrouter.key_env"]
@@ -280,6 +307,31 @@ const faultOfMissingSelectedTable = (document: unknown): ReadonlyArray<Fault> =>
   }]
 }
 
+const tablesInFileOrder = (document: unknown): ReadonlyArray<readonly [alias: string, table: unknown]> =>
+  Predicate.hasProperty(document, "repositories") && Predicate.isObject(document.repositories) ? Object.entries(document.repositories) : []
+
+const textAt = (table: unknown, key: string): string | undefined => {
+  const value = Predicate.hasProperty(table, key) ? table[key] : undefined
+  return Predicate.isString(value) ? value : undefined
+}
+
+const faultsOfAuditedResults = (document: unknown): ReadonlyArray<Fault> => {
+  const tables = tablesInFileOrder(document)
+  return tables.flatMap(([alias, table], repository) => {
+    const results = textAt(table, "results_repository")
+    const identity = gitHubIdentity(results ?? "")
+    if (results === undefined || identity === undefined) return []
+    return tables
+      .filter(([, audited]) => gitHubIdentity(textAt(audited, "url") ?? "") === identity)
+      .slice(0, 1)
+      .map(([audited, auditedTable]) => ({
+        checked: positionOf(RESULTS_NOT_AUDITED, { repository, emitted: 0 }),
+        sentence:
+          `Config repositories.${alias}.results_repository is ${results}, the audited repository of repositories.${audited} (${withoutUserInformation(textAt(auditedTable, "url") ?? "")}). Set it to a private repository that no repository in ultrafuzz.toml audits.`
+      }))
+  })
+}
+
 const withoutInheritedKeys = <V>(entries: Readonly<Record<string, V>>): Readonly<Record<string, V>> => Object.assign(Object.create(null), entries)
 
 const withSelectedExecutor = (file: ConfigFile): Config => ({
@@ -293,7 +345,11 @@ const inWordsOfParser = (cause: unknown): ConfigError => new ConfigError({ messa
 const checkedBeforeProfileCatalog = Effect.fn("Workspace.checkedBeforeProfileCatalog")(function*(toml: string) {
   const document = yield* Effect.try({ try: (): unknown => parse(toml), catch: inWordsOfParser })
   const decoded = yield* Effect.result(decodeConfigFile(document))
-  const faults = [...(Result.isFailure(decoded) ? faultsOfSchema(decoded.failure.issue, document) : []), ...faultOfMissingSelectedTable(document)]
+  const faults = [
+    ...(Result.isFailure(decoded) ? faultsOfSchema(decoded.failure.issue, document) : []),
+    ...faultOfMissingSelectedTable(document),
+    ...faultsOfAuditedResults(document)
+  ]
   const first = faults.sort(inCheckOrder)[0]
   if (first === undefined && Result.isSuccess(decoded)) return Result.succeed(withSelectedExecutor(decoded.success))
   const refusal = new ConfigError({ message: first?.sentence ?? "Config is invalid." })
