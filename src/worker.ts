@@ -307,7 +307,6 @@ const eventsByLine = (onEvent: (event: HarnessEvent) => void) => {
 
 const LAST_LINE_KEPT_CHARACTERS = 16_384
 const LAST_LINE_IN_AN_ERROR_CHARACTERS = 500
-const UNTRUSTED_END_OF_A_CUT_LINE_CHARACTERS = 4_096
 
 interface KeptLine {
   readonly text: string
@@ -355,15 +354,9 @@ interface InvocationResult {
 
 const MISSING_REPORT = "report.md is missing or empty"
 
-const redactedWithoutCutSecret = (line: KeptLine, key: string): string => {
-  const redacted = redactText(line.text, [key]).text
-  if (!line.cut) return redacted
-  return redacted.slice(0, Math.max(0, redacted.length - Math.max(UNTRUSTED_END_OF_A_CUT_LINE_CHARACTERS, key.length)))
-}
-
 const missingReport = (lastCall: InvocationResult | undefined, key: string): string => {
   if (lastCall === undefined || lastCall.code === null || lastCall.code === 0) return MISSING_REPORT
-  const line = redactedWithoutCutSecret(lastCall.lastLine, key)
+  const line = lastCall.lastLine.cut ? "" : redactText(lastCall.lastLine.text, [key]).text
   const length = Math.min(line.length, LAST_LINE_IN_AN_ERROR_CHARACTERS)
   const said = line.slice(0, endsWithHighSurrogate(line, length) ? length - 1 : length)
   return `${MISSING_REPORT}. Harness exited with code ${lastCall.code}${said ? `: ${said}` : ""}`

@@ -1156,7 +1156,7 @@ const SIGNED_TOKEN_HEAD = Buffer.from(JSON.stringify({ alg: "HS256" })).toString
 
 const SIGNED_TOKEN_OF_16_000 = `${SIGNED_TOKEN_HEAD}.${Buffer.from(JSON.stringify({ p: "x".repeat(11_950) })).toString("base64url")}.sig`
 
-live("a line longer than the 16,384 characters that are kept never adds a part of the key that the cut divided, also when redaction makes the line short", () =>
+live("a last line longer than the 16,384 characters that are kept adds the exit code only, so no part of a secret that the cut divided is shown", () =>
   Effect.gen(function*() {
     const padding = 16_384 - SIGNED_TOKEN_OF_16_000.length - 1 - 10
     const keyOnTheCut = yield* runWithoutSession(() =>
@@ -1167,7 +1167,9 @@ live("a line longer than the 16,384 characters that are kept never adds a part o
     expect(yield* textOf(join(keyOnTheCut.root, "complete.json"))).not.toContain("test-secre")
     expect(yield* textOf(join(keyOnTheCut.raw, "stderr.log"))).toBe(`[REDACTED JWT] ${"p".repeat(padding)}[REDACTED] tail\n`)
     const long = yield* runWithoutSession(() => `printf 'start %s\\n' "$(head -c 20000 /dev/zero | tr '\\0' 'e')" >&2\nexit 1`)
-    expect((yield* workerOn(long)).error).toBe(missingReportAfter(1, `start ${"e".repeat(494)}`))
+    expect((yield* workerOn(long)).error).toBe(missingReportAfter(1))
+    const whole = yield* runWithoutSession(() => `printf 'start %s\\n' "$(head -c 16378 /dev/zero | tr '\\0' 'e')" >&2\nexit 1`)
+    expect((yield* workerOn(whole)).error).toBe(missingReportAfter(1, `start ${"e".repeat(494)}`))
   }), 30_000)
 
 live("a harness that exits with 0 and without a report keeps the sentence as it is, whatever it wrote as error output", () =>
