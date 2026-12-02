@@ -29,7 +29,8 @@ Every `git` call starts with a fixed list of `-c` options. The caller cannot lea
 ### Failure sentences
 
 - A failed `git` call of a source snapshot reads `Git <verb> failed: ` and then the last 2000 characters of what git wrote.
-- A failed `gh` call, and a failed `git` call of a publication, name the first two words of the command line, then the exit code, then the last 3000 characters. For `gh` this reads `gh repo failed (1): ...`. For `git` the second word is always the first option, so the sentence reads `git -c failed (128): ...`. This is a known defect that is kept, because run records hold the sentence.
+- A failed `gh` call names the first two words of its command line, then the exit code, then the last 3000 characters: `gh repo failed (1): ...`.
+- A failed `git` call of a publication names git and the verb of the call, then the exit code, then the last 3000 characters: `git fetch failed (128): ...`. The options that every git call of a publication starts with are not in the sentence. The sentence is stored in the run record as the error of the publication.
 - The text is what the tool wrote to standard error, or what it wrote to standard output when standard error is empty. The value of each environment variable whose name holds `TOKEN`, `KEY`, `PASSWORD` or `SECRET` and that has 8 or more characters is replaced first, as are texts with the form of a known key.
 
 ### Answers of gh

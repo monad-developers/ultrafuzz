@@ -81,17 +81,17 @@ live("a failed call for a source snapshot names the verb and gives the last 2000
     expect(yield* sentenceOf(git.run({ use: "source-snapshot", args: ["fetch"], cwd: fake.directory }))).toBe(`Git fetch failed: ${"x".repeat(2000)}`)
   }))
 
-live("a failed call for a publication names the first two words of its command line, which are always 'git -c', the exit code and the last 3000 characters", () =>
+live("a failed call for a publication names git and its verb, the exit code and the last 3000 characters", () =>
   Effect.gen(function*() {
     const fake = yield* fakeGit
     const git = yield* Git
     yield* fake.behaves("echo 'fatal: could not read from remote repository' >&2; exit 128")
     expect(yield* sentenceOf(git.run({ use: "results-publication", args: ["fetch", "--no-tags", "origin", "main"], cwd: fake.directory }))).toBe(
-      "git -c failed (128): fatal: could not read from remote repository\n"
+      "git fetch failed (128): fatal: could not read from remote repository\n"
     )
     yield* fake.behaves(`head -c 3500 /dev/zero | tr '\\0' x; exit 2`)
     expect(yield* sentenceOf(git.run({ use: "results-publication", args: ["add", "--force", "--", "attempts"], cwd: fake.directory }))).toBe(
-      `git -c failed (2): ${"x".repeat(3000)}`
+      `git add failed (2): ${"x".repeat(3000)}`
     )
   }))
 
@@ -107,7 +107,7 @@ live("with allowFailure the exit code is a value, and a git that a signal ended 
     })
     yield* fake.behaves("kill -KILL $$")
     expect((yield* git.run({ use: "results-publication", args: ["push"], cwd: fake.directory, allowFailure: true })).code).toBe(137)
-    expect(yield* sentenceOf(git.run({ use: "results-publication", args: ["push"], cwd: fake.directory }))).toBe("git -c failed (137): ")
+    expect(yield* sentenceOf(git.run({ use: "results-publication", args: ["push"], cwd: fake.directory }))).toBe("git push failed (137): ")
   }))
 
 live("a git that is not on PATH fails in the words of the system", () =>

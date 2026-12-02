@@ -297,11 +297,11 @@ live("a link in the results repository at the place of a file of the package is 
     expect(yield* fixtureGit(["ls-remote", "--heads", results.remote], results.root)).not.toContain(BRANCH)
   }))
 
-live("a git command that fails in a publication is reported as 'git -c failed' with its exit code", () =>
+live("a git command that fails in a publication is reported with its verb and its exit code", () =>
   Effect.gen(function*() {
     const results = yield* resultsRepository
     const failed = yield* results.publishWith({ defaultBranch: "a-branch-that-the-remote-does-not-have" })
-    expect(failed.answer).toStartWith("PublicationFailed: git -c failed (128): fatal: couldn't find remote ref a-branch-that-the-remote-does-not-have")
+    expect(failed.answer).toStartWith("PublicationFailed: git fetch failed (128): fatal: couldn't find remote ref a-branch-that-the-remote-does-not-have")
     expect(yield* results.leftInTemporary).toEqual([])
   }))
 
