@@ -6,7 +6,7 @@ import { TestConsole } from "effect/testing"
 import { Git } from "../src/git"
 import { GitHubCli, type PullRequest, type PullRequestCreation } from "../src/github"
 import { CommandFailed } from "../src/host-command"
-import { mergedResultsDiffer, Publisher } from "../src/publish"
+import { Publisher } from "../src/publish"
 import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
@@ -212,8 +212,6 @@ live("a merged pull request with the files of the package gives its address; wit
     ])
     expect(changed.failure).toMatchObject({ _tag: "ResultsMerged", name: "ResultsMerged", pr_url: pull(7).url })
     expect(yield* results.headOf("main")).toBe(head)
-    expect(mergedResultsDiffer({ id: ID, pr_url: pull(7).url })).toMatchObject({ _tag: "ResultsMerged", name: "ResultsMerged", pr_url: pull(7).url })
-    expect(mergedResultsDiffer({ id: ID }).pr_url).toBeUndefined()
   }))
 
 const remoteRefusesEachPushSaying = Effect.fn("remoteRefusesEachPushSaying")(function*(remote: string, sentence: string) {

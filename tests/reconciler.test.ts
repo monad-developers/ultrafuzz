@@ -4,8 +4,8 @@ import { join } from "node:path"
 import { DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
 import { Engine } from "../src/engine"
 import type { ExecutorFailure, Observation } from "../src/executor"
-import { mergedResultsDiffer, PublicationFailed, Publisher } from "../src/publish"
-import { endedWithNothingOnExecutor, LOST_AFTER_UNKNOWN_MS, reconcile, RunReconciler, settled } from "../src/reconciler"
+import { PublicationFailed, Publisher, ResultsMerged } from "../src/publish"
+import { endedWithNothingOnExecutor, reconcile, RunReconciler, settled } from "../src/reconciler"
 import { RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
@@ -33,6 +33,14 @@ import * as it from "./support/effect"
 import { withWaitLimits } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
 import { TestTime } from "./support/time"
+
+const LOST_AFTER_UNKNOWN_MS = 30 * 60_000
+
+const mergedResultsDiffer = (run: { readonly id: string; readonly pr_url?: string }): ResultsMerged =>
+  new ResultsMerged({
+    message: `Results for ${run.id} were already merged; these artifacts differ. Preserve the merged result and publish a new run.`,
+    ...(run.pr_url === undefined ? {} : { pr_url: run.pr_url })
+  })
 
 const ID = "20261103-120000-aabbccdd"
 

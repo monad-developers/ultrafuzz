@@ -2,8 +2,9 @@ import { existsSync, lstatSync } from "node:fs"
 import { basename, extname, relative, resolve } from "node:path"
 import * as ts from "typescript"
 import { commentsIn, type Span, type TextSyntax } from "./lint-comments"
+import { exportFindings, type ExportRule } from "./lint-exports"
 
-type Rule = "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name" | "no-third-parameter" | "no-boolean-parameter" | "no-focused-test" | "no-unconditional-skip"
+type Rule = ExportRule | "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name" | "no-third-parameter" | "no-boolean-parameter" | "no-focused-test" | "no-unconditional-skip"
 
 interface Violation {
   readonly rule: Rule
@@ -279,15 +280,28 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
 const textSyntaxOf = (file: string, text: string): TextSyntax | undefined =>
   syntaxOfName[basename(file)] ?? syntaxOfExtension[extname(file)] ?? (extname(file) === "" && SHELL_SHEBANG.test(text) ? "shell" : undefined)
 
-const check = (file: string): ReadonlyArray<Violation> => {
-  const text = ts.sys.readFile(file) ?? ""
-  if ([...typeScriptExtensions, ...javaScriptExtensions].includes(extname(file))) return checkTypeScript(file, text)
+const isTypeScript = (file: string): boolean => [...typeScriptExtensions, ...javaScriptExtensions].includes(extname(file))
+
+const check = ({ file, text }: { readonly file: string; readonly text: string }): ReadonlyArray<Violation> => {
+  if (isTypeScript(file)) return checkTypeScript(file, text)
   const syntax = textSyntaxOf(file, text)
   if (syntax === undefined) return [unknownFileType(file)]
   return commentsIn(syntax, text).map((span) => violationAt({ rule: "no-comment", file, text, span }))
 }
 
-const violations = readFiles.flatMap(check)
+const read = readFiles.map((file) => ({ file, name: relative(root, file), text: ts.sys.readFile(file) ?? "" }))
+
+const wholeTree = named.length === 0
+
+const acrossFiles = wholeTree
+  ? exportFindings(read.filter(({ file }) => isTypeScript(file))).map((finding): Violation => {
+    const text = read.find(({ file }) => file === finding.file)?.text ?? ""
+    const placed = violationAt({ ...finding, text })
+    return finding.staleName === undefined ? placed : { ...placed, text: `${finding.staleName} is on the list of exceptions and needs none` }
+  })
+  : []
+
+const violations = read.flatMap((one) => [...check(one), ...acrossFiles.filter((violation) => violation.file === one.name)])
 
 const unchecked = missing.length > 0 || readFiles.length === 0 || outsideGit
 

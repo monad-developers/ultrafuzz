@@ -2,7 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Schema } from "effect"
-import { afterFailedPoll, Engine, HostEnvironment, statusFailureSentence } from "../src/engine"
+import { afterFailedPoll, Engine, HostEnvironment } from "../src/engine"
 import { type CancelAnswer, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
 import { settled, type StatusFailure } from "../src/reconciler"
 import { RunBusy, RunRegistry } from "../src/store"
@@ -841,14 +841,17 @@ test("a wait reports a row of failed polls once, a busy lock every ten minutes, 
   expect(afterFailedPoll({ before: held.failures, poll: { lockBusy: true, at: NOON + 120 * MINUTE }, limits }).verdict).toBe("give-up")
 })
 
-test("the sentence of a failed status check tells a busy lock by its tag, and gives every other failure in its own words", () => {
-  const id = "20261103-120000-aabbccdd"
-  expect(statusFailureSentence(id, new RunBusy({ id, lock: "operation" }))).toBe(`Run ${id}: another command is working on this run.`)
-  const lost = new ExecutorFailure({ cause: new Error("14 UNAVAILABLE: connection lost") })
-  expect(statusFailureSentence(id, lost)).toBe(`Run ${id}: the status check failed (14 UNAVAILABLE: connection lost).`)
-  const heldByExecutor = new ExecutorFailure({ cause: Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" }) })
-  expect(statusFailureSentence(id, heldByExecutor)).toBe(`Run ${id}: the status check failed (Lock file is already being held).`)
-})
+timed("a wait tells a busy lock by its tag: a failure of the executor with the code of a held lock ends the wait after 10 minutes, in its own words", () =>
+  Effect.gen(function*() {
+    const fixture = yield* local
+    const run = yield* fixture.launch({ repository: "example", label: "held-by-executor" })
+    const heldByExecutor = new ExecutorFailure({ cause: Object.assign(new Error("Lock file is already being held"), { code: "ELOCKED" }) })
+    const polls = answeredByScript(fixture, { run, minutesApart: 6, answer: () => Effect.fail(heldByExecutor) })
+    const waited = yield* printedBy(Effect.flip(waitedFast(fixture.engine, run.id)))
+    expect(waited.value.message).toBe(`Run ${run.id}: the status check failed (Lock file is already being held).`)
+    expect(polls.made).toBe(3)
+    expect(waited.lines).toEqual([failedLine(run.id, "Lock file is already being held")])
+  }))
 
 const dockerOnly = workspaceWithSource({ tables: DOCKER_TABLE, results: "none" })
 

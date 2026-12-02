@@ -37,6 +37,9 @@ The list `effectDiagnosticsBaseline` in `package.json` names diagnostics of the 
 | `no-boolean-parameter` | A parameter of a named function whose written type is `boolean`, `true`, `false` or a union with one of them, or whose default is `true` or `false`. | `src/`, `scripts/`, `tests/support/`. | `stop(run, true)` does not say what is true. A field of an object argument, or a union of two words, does. |
 | `no-focused-test` | `.only`. | `tests/`. | A focused test turns every other test of its file off, and the suite stays green. Bun refuses it only when `CI` is set. |
 | `no-unconditional-skip` | `.skip` and `.todo`, except as one side of a `condition ? a : b` whose condition reads `process`; `.skipIf` and `.todoIf`; `.if` of `test`, `it` and `describe`. | `tests/`. | A skipped test proves nothing and looks like a test. Only a property of the host may skip one: the switch of a live test, the user, the platform. |
+| `no-unused-export` | An export that no other file imports. | `src/`. | It is dead code, or a name that is public for no reader. |
+| `no-test-only-export` | A constant, a function or a class that only files outside `src/` import. | `src/`. | Nothing in the source exists for a test. A test goes through the entry that the program uses, so it still passes when the inside changes. |
+| `no-stale-exception` | An entry of the list of excepted exports that needs no exception any more. | `src/`. | The list must not grow old. |
 | `no-console` | The global `console`. | `src/`. | Output goes through the `Console` service, so that a stray line cannot break `--json` and a test can read what was printed. |
 
 **Comments.** Two kinds of comment are allowed. One is `// @ts-expect-error: <reason>` in `tests/`. The other is a block of comments in `plugins/` that holds a link to a GitHub issue or pull request; the header of `plugins/ultrafuzz-task-guard.js` is the only one. Such a block is refused in every other directory. A shebang line and a parser directive at the top of a Dockerfile (`# syntax=`, `# escape=`, `# check=`) are not comments.
@@ -44,6 +47,25 @@ The list `effectDiagnosticsBaseline` in `package.json` names diagnostics of the 
 **Named functions.** The two parameter rules read a function declaration, a constructor, a method of a class, a function that is the value of a constant or of a class field (also inside `Effect.fn`), a method of an interface, and a function type that is the whole type of a member or of a type alias. They do not read a function that is an argument of a call, or a function in an object literal: the interface that the object implements gives its shape, and the rules read that interface when it is in this repository. So the fake of the Modal client in `tests/support/fake-modal.ts` can have the three parameters of `sandboxes.create` of the Modal package. The rules read the type that is written. They do not follow a type alias, and they do not see a type that TypeScript infers.
 
 **Skipped tests.** A test may be skipped only by a property of the host, and only in this form: `const integration = process.env["ULTRAFUZZ_DOCKER_TEST"] === "1" ? it.live : it.live.skip`. The condition reads `process` itself, or it is a constant of the same file whose value does. The tree has five such switches: the two live tests, two tests that cannot fail as root, and one test that needs `/dev/full` of Linux. One file is excepted by name: `tests/support/effect.ts` makes the skipped form of each test function, so it must name `test.skip` of Bun without a condition.
+
+**Exports.** The three export rules need the whole tree, so they run only when no path is named. A file imports a name with an `import` or an `export ... from` line, through a namespace (`Module.name`), or through a dynamic `import()`; for a dynamic import, each member name that the importing file mentions counts. Three kinds of export may have importers in the tests only, because a test or the composition must name them:
+
+- a service or a reference (`Context.Service`, `Context.Reference`): it is the place where a test, or the program, puts another implementation or another limit;
+- a tagged error class (`Schema.TaggedError`, `Data.TaggedError`): the source handles it by its tag, without an import, and a fake must fail in the same way as the real part;
+- a type or an interface: it is erased, and a fake needs it to have the shape of the real part.
+
+Eleven other exports are excepted by name, in `scripts/lint-exports.ts`:
+
+| Export | Reason |
+|---|---|
+| `runWorker`, `workerEntry` in `src/worker.ts` | They are the entries of the program of the sandbox. No module of `src/` may import the entry module, so only tests start them: `runWorker` in the test process, `workerEntry` in a child process. |
+| `afterFailedPoll`, `afterStatus` in `src/engine.ts` | The decision tables of `wait` and `watch`. Each row is a rule about time (10 minutes, 2 hours, 5 attempts in a row). The tests give each row its input; through `wait` and `watch` each row needs a script of polls on the test clock, and some rows are already tested that way. |
+| `reconcile` in `src/reconciler.ts` | The step from a record and an observation to the next record, without input or output. The tests give it each pair of a state and an observation. `status` reaches it only through a registry and an executor. |
+| `contextFreeDockerInstructions` in `src/modal.ts` | The check of the worker Dockerfile for Modal. The tests run it on the real Dockerfile, on the Dockerfile of the Modal test image and on each refused instruction. Through a launch each case needs a package of its own. |
+| `boundRecord`, `deadlines`, `splitAtSafeCut` in `src/worker.ts` | Rules of the worker that a run reaches only at a limit: a completion record over its size limit, the shares of a time limit of hours, a secret that is cut by the end of a block of output. The tests give them the limit case. |
+| `nonemptyReport`, `removeHarnessAutoDiscoveryInputs` in `src/worker.ts` | Two file rules of the worker that a test checks on a directory that it prepares (a report that is a link or holds only spaces; the files that a harness would read as instructions). Through `runWorker` each case needs a staged run with a fake harness. |
+
+An entry that the tree does not need any more fails the lint.
 
 In a shell script a comment is a line whose first character after the indentation is `#`, and a `#` that starts a word outside quotes. The first form is also refused inside a quoted text that spans lines, because such a text is a script for another program (`sh -c '...'`, `bun -e '...'`). The body of a here-document is data and is not read. The lint reads three things as a shell script: a file without an extension whose first line is a shebang of `sh`, `bash` or `dash`; the block text of a `run:` key in a YAML file; and a here-document of a Dockerfile that starts with a shebang. In a Dockerfile a comment is a line that starts with `#`. In `.gitignore` and `.dockerignore` it is a line whose first character is `#`.
 
@@ -81,7 +103,7 @@ All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged err
 - `dist/worker.js` runs inside the sandbox. `src/worker.ts` imports no module of the host, such as the engine or an executor.
 - Only the layer `ModalSdk.layer` in `src/modal.ts` loads the `modal` package, and only the executor registry asks for it, when a command works on a Modal run.
 
-`tests/support/` holds the helpers of the tests: the Effect test functions and the test clock, fakes of the platforms, and the old call shapes that the 14 older test files use. No module in `src/` exists for a test.
+`tests/support/` holds the helpers of the tests: the Effect test functions and the test clock, and fakes of the platforms. Nothing in `src/` exists for a test; the export rules under [Rules](#rules) check it.
 
 ## Live tests
 

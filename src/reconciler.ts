@@ -11,7 +11,7 @@ import { type RunBusy, type RunNotFound, RunRegistry, type RunRegistryFailure } 
 import { defectAsFailure, sentenceOf, type Thrown } from "./thrown"
 import type { Collection, RunRecord } from "./types"
 
-export const LOST_AFTER_UNKNOWN_MS = 30 * 60_000
+const LOST_AFTER_UNKNOWN_MS = 30 * 60_000
 
 export const MILLIS_PER_MINUTE = 60_000
 

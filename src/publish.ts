@@ -18,7 +18,7 @@ const failed = (message: string): PublicationFailed => new PublicationFailed({ m
 
 type StepFailure = PublicationFailed | GitHubCliFailure | FileSystemFailure
 
-export const mergedResultsDiffer = (run: { readonly id: string; readonly pr_url?: string | undefined }): ResultsMerged =>
+const mergedResultsDiffer = (run: { readonly id: string; readonly pr_url?: string | undefined }): ResultsMerged =>
   new ResultsMerged({
     message: `Results for ${run.id} were already merged; these artifacts differ. Preserve the merged result and publish a new run.`,
     pr_url: run.pr_url

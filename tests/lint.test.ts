@@ -351,6 +351,64 @@ live("a focused test and a skip are reported in tests, and a skip that a switch 
     ])
   }))
 
+const EXPORTS: Files = {
+  "src/engine.ts": [
+    "import { Context, Schema } from \"effect\"",
+    "import * as Limits from \"./limits\"",
+    "export const usedBySource = Limits.usedThroughANamespace",
+    "export const usedByATest = 1",
+    "export const usedByNothing = 2",
+    "export const afterStatus = 3",
+    "export function calledByATest(): number { return 4 }",
+    "export class HandledByItsTag extends Schema.TaggedError<HandledByItsTag>()(\"HandledByItsTag\", {}) {}",
+    "export class ReplacedByATest extends Context.Service<ReplacedByATest, { readonly value: number }>()(\"ReplacedByATest\") {}",
+    "export const SetByATest = Context.Reference<number>(\"SetByATest\", { defaultValue: () => 5 })",
+    "export const SetByNothing = Context.Reference<number>(\"SetByNothing\", { defaultValue: () => 6 })",
+    "export interface ShapeForATest { readonly value: number }",
+    "export type ShapeForNothing = number",
+    "const listed = 7",
+    "const local = 8",
+    "export { listed, local as renamed }"
+  ],
+  "src/limits.ts": ["export const usedThroughANamespace = 1", "export const loadedLater = 2", "export const afterFailedPoll = 3"],
+  "src/cli.ts": ["import { usedBySource } from \"./engine\"", "void import(\"./limits\").then((limits) => limits.loadedLater + usedBySource)"],
+  "src/worker.ts": ["export const runWorker = 1", "export const helperOfTheWorker = 2"],
+  "tests/engine.test.ts": [
+    "import { afterStatus, calledByATest, HandledByItsTag, listed, ReplacedByATest, SetByATest, type ShapeForATest, usedByATest } from \"../src/engine\"",
+    "import * as Worker from \"../src/worker\"",
+    "import { afterFailedPoll } from \"../src/limits\"",
+    "export const all = [afterStatus, afterFailedPoll, calledByATest, HandledByItsTag, listed, ReplacedByATest, SetByATest, usedByATest, Worker.runWorker, Worker.helperOfTheWorker]",
+    "export type Shape = ShapeForATest"
+  ]
+}
+
+live("an export of src that only tests import is reported, and so is one that nothing imports and an exception that is not needed; a service, a reference, a tagged error and a type are for tests too", () =>
+  Effect.gen(function*() {
+    const checked = yield* lintIn(yield* gitWorkTreeWith(EXPORTS), [])
+    expect(checked.stderr.split("\n")).toEqual([
+      "src/engine.ts:4:14 no-test-only-export usedByATest",
+      "src/engine.ts:5:14 no-unused-export usedByNothing",
+      "src/engine.ts:7:17 no-test-only-export calledByATest",
+      "src/engine.ts:11:14 no-unused-export SetByNothing",
+      "src/engine.ts:13:13 no-unused-export ShapeForNothing",
+      "src/engine.ts:16:10 no-test-only-export listed",
+      "src/engine.ts:16:18 no-unused-export local as renamed",
+      "src/engine.ts:1:1 no-stale-exception afterFailedPoll is on the list of exceptions and needs none",
+      "src/limits.ts:3:14 no-test-only-export afterFailedPoll",
+      "src/worker.ts:2:14 no-test-only-export helperOfTheWorker",
+      "src/worker.ts:1:1 no-stale-exception boundRecord is on the list of exceptions and needs none",
+      "src/worker.ts:1:1 no-stale-exception deadlines is on the list of exceptions and needs none",
+      "src/worker.ts:1:1 no-stale-exception nonemptyReport is on the list of exceptions and needs none",
+      "src/worker.ts:1:1 no-stale-exception removeHarnessAutoDiscoveryInputs is on the list of exceptions and needs none",
+      "src/worker.ts:1:1 no-stale-exception splitAtSafeCut is on the list of exceptions and needs none",
+      "src/worker.ts:1:1 no-stale-exception workerEntry is on the list of exceptions and needs none",
+      "lint: 5 files, 16 violations no-test-only-export=5 no-unused-export=4 no-stale-exception=7",
+      ""
+    ])
+    const named = yield* lint(EXPORTS, ["src", "tests"])
+    expect(named.stderr).toBe("lint: 5 files, 0 violations\n")
+  }))
+
 live("the global console is reported in src in every form, and nowhere else", () =>
   Effect.gen(function*() {
     const lines = [
@@ -413,7 +471,7 @@ live("a directory is checked also in a file whose name starts with a dot and in 
       at({ rule: "no-type-assertion", file, line: 2, text: "loose!.deep as unknown" }),
       at({ rule: "no-non-null", file, line: 2, text: "loose!" })
     ]))
-    const known = yield* lintIn(yield* gitWorkTreeWith({ "src/.unseen.ts": dirty, "src/seen.ts": ["export const answer = 42"] }), [])
+    const known = yield* lintIn(yield* gitWorkTreeWith({ "src/.unseen.ts": dirty, "src/seen.ts": ["void 42"] }), [])
     expect(known.ending).toEqual({ _tag: "Exited", code: 1 })
     expect(known.summary).toBe("lint: 2 files, 5 violations no-comment=1 no-any=1 no-console=1 no-type-assertion=1 no-non-null=1")
   }))
@@ -440,25 +498,25 @@ live("without paths the lint reads the files that git knows: the tracked ones an
     const subprocess = yield* Subprocess
     const root = yield* gitWorkTreeWith({
       ".gitignore": ["ignored/", "*.log"],
-      "src/tracked.ts": ["export const tracked = 1 as unknown"],
+      "scripts/tracked.ts": ["export const tracked = 1 as unknown"],
       "tests/support/new.ts": ["export const added = 2 as unknown"],
       "ignored/out.ts": ["export const built = 3 as unknown"],
       "run.log": ["4 as unknown"],
       "target/real.ts": ["export const real = 5 as unknown"]
     })
-    yield* subprocess.run(["git", "add", ".gitignore", "src"], { cwd: root })
+    yield* subprocess.run(["git", "add", ".gitignore", "scripts"], { cwd: root })
     yield* fs.symlink(join(root, "target"), join(root, "node_modules"))
     yield* fs.symlink(join(root, "target/real.ts"), join(root, "link.ts"))
     const all = yield* lintIn(root, [])
     expect(all.ending).toEqual({ _tag: "Exited", code: 1 })
     expect(all.stderr.split("\n")).toEqual([
-      "src/tracked.ts:1:24 no-type-assertion 1 as unknown",
+      "scripts/tracked.ts:1:24 no-type-assertion 1 as unknown",
       "target/real.ts:1:21 no-type-assertion 5 as unknown",
       "tests/support/new.ts:1:22 no-type-assertion 2 as unknown",
       "lint: 4 files, 3 violations no-type-assertion=3",
       ""
     ])
-    yield* fs.remove(join(root, "src/tracked.ts"))
+    yield* fs.remove(join(root, "scripts/tracked.ts"))
     expect((yield* lintIn(root, [])).summary).toBe("lint: 3 files, 2 violations no-type-assertion=2")
     const named = yield* lintIn(root, ["ignored", "run.log"])
     expect(named.stderr.split("\n")).toEqual([

@@ -72,7 +72,7 @@ class EngineFailure extends Schema.TaggedError<EngineFailure>()("EngineFailure",
 
 const failed = (message: string): EngineFailure => new EngineFailure({ message })
 
-export const statusFailureSentence = (id: string, failure: { readonly _tag: string; readonly message: string }): string =>
+const statusFailureSentence = (id: string, failure: { readonly _tag: string; readonly message: string }): string =>
   `Run ${id}: ${failure._tag === "RunBusy" ? "another command is working on this run" : `the status check failed (${redactedSentence(failure)})`}.`
 
 export type WatchEvent =
