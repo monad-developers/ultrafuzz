@@ -10,6 +10,7 @@ import { RunBusy, RunRegistry } from "../src/store"
 import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
+import { withEnvironment } from "./support/host-tools"
 import { heldByAnotherProcess } from "./support/lock-holder"
 import { listedLastNameFirst } from "./support/listing"
 import { registryAt, temporaryDirectory } from "./support/workspace"
@@ -402,6 +403,18 @@ live("a record that is damaged is left out of the list with one line on standard
       ids: [ID],
       lines: [leftOut(other, `Invalid run record: ${other}`), leftOut(third, "JSON Parse error: Unexpected EOF")]
     })
+  }))
+
+live("the line for a record that cannot be read does not show a secret of the environment that the parser quotes from the file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const runs = yield* registryAt(home)
+    yield* runs.write(record())
+    yield* withEnvironment({ ULTRAFUZZ_LIST_TEST_TOKEN: "asecretofthelisttest123" })
+    yield* fs.writeFileString(join(runDirectory(home), "run.json"), "asecretofthelisttest123")
+    expect((yield* Effect.flip(runs.read(ID))).message).toBe('JSON Parse error: Unexpected identifier "asecretofthelisttest123"')
+    expect(yield* listedWithErrorLines(runs)).toEqual({ ids: [], lines: [leftOut(ID, 'JSON Parse error: Unexpected identifier "[REDACTED]"')] })
   }))
 
 live("a record that is a symbolic link is left out of the list with one line on standard error", () =>
