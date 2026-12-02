@@ -63,7 +63,7 @@ const config: Config = {
 }
 
 const launchOf = Effect.fn("launchOf")(function*(executor: Executor, record: RunRecord) {
-  return yield* executor.launch({ record, stagingDirectory: yield* stagedRun(record), apiKey: KEY })
+  return (yield* executor.launch({ record, stagingDirectory: yield* stagedRun(record), apiKey: KEY })).runtimeId
 })
 
 const argsOf = (calls: ReadonlyArray<DockerCall>): ReadonlyArray<ReadonlyArray<string>> => calls.map((call) => call.args)
@@ -123,6 +123,14 @@ live("a launch makes a labelled volume and a container that mounts only it, give
     }])
     expect(argsOf(docker.find("start"))).toEqual([["start", NAME]])
     expect(docker.containers.get(NAME)?.status).toBe("running")
+  }))
+
+live("a launch on Docker answers with the container ID alone, and the record in the store gets no Volume ID: Docker gives a volume no ID", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    expect(yield* executor.launch({ record: run, stagingDirectory: yield* stagedRun(run), apiKey: KEY })).toEqual({ runtimeId: CONTAINER_ID })
+    expect(docker.uploads.at(-1)?.run?.executor).toEqual(run.executor)
   }))
 
 live("a launch uploads the staged inputs and then the job with a new deadline, as archives owned by root, and leaves no archive on the host", () =>
@@ -507,7 +515,7 @@ live("an interruption before the container is created ends the launch at once al
     const handedBack: Array<string> = []
     const stagingDirectory = yield* stagedRun(dockerRun())
     const launch = executor.launch({ record: dockerRun(), stagingDirectory, apiKey: KEY })
-    const fiber = yield* Effect.forkChild(Effect.uninterruptible(Effect.tap(launch, (runtimeId) => Effect.sync(() => handedBack.push(runtimeId)))))
+    const fiber = yield* Effect.forkChild(Effect.uninterruptible(Effect.tap(launch, (launched) => Effect.sync(() => handedBack.push(launched.runtimeId)))))
     yield* volume.reached
     const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)))
     expect(Exit.hasInterrupts(exit)).toBe(true)
@@ -1322,6 +1330,7 @@ live("through the engine, launch, status, collection and recover use docker comm
     const run = yield* engine.launch({ repository: "example", label: "local" }).pipe(Effect.provideService(HostEnvironment, ENVIRONMENT))
     const name = `ultrafuzz-${run.id}`
     expect(run).toMatchObject({ state: "running", executor: { name: "docker", runtime_id: CONTAINER_ID, container_name: name, volume_name: name } })
+    expect(Object.keys(run.executor).at(-1)).toBe("runtime_id")
     expect((yield* engine.status(run.id)).state).toBe("running")
 
     const stored = docker.uploads.at(-1)?.run

@@ -12,6 +12,7 @@ import {
   ExecutorFailure,
   type ExecutorRefused,
   jobWithDeadlineFromNow,
+  type Launched,
   LaunchNotStarted,
   LaunchUnconfirmed,
   MODAL_MAX_RUN_SECONDS,
@@ -718,13 +719,14 @@ export const makeModalExecutor = Effect.gen(function*() {
       const helper = yield* helperSandbox({ client, app, store, mount: "read-write", lifetime: HELPER_SANDBOX_LIFETIME })
       yield* uploadAsOneArchive(helper, staging)
       const job = yield* withFiles(jobWithDeadlineFromNow({ stagingDirectory: staging, timeoutSeconds: runSeconds }))
+      if (job.record.executor.name === "modal") job.record.executor.volume_id = store.volumeId
       yield* asked(() => helper.filesystem.writeText(JSON.stringify(job), `${RUN_STORE_MOUNT}/job.json`))
       yield* asked(() => helper.filesystem.writeText(JSON.stringify(job.record), `${RUN_STORE_MOUNT}/run.json`))
       yield* commitStore(helper)
       return store
     }).pipe(Effect.scoped)
 
-    const submitted: Effect.Effect<string, FailedSubmission<Failure>> = Effect.gen(function*() {
+    const submitted: Effect.Effect<Launched, FailedSubmission<Failure>> = Effect.gen(function*() {
       const store = yield* Effect.mapError(Effect.interruptible(fillStore), stoppedBeforeWorkerRequest)
       return yield* Effect.uninterruptible(Effect.gen(function*() {
         const secret = yield* Effect.mapError(asked(() => client.secrets.fromObject({ OPENROUTER_API_KEY: submission.apiKey })), stoppedBeforeWorkerRequest)
@@ -745,7 +747,7 @@ export const makeModalExecutor = Effect.gen(function*() {
           ),
           workerRequestFailed
         )
-        return worker.sandboxId
+        return { runtimeId: worker.sandboxId, storeId: store.volumeId }
       }))
     })
 
@@ -960,6 +962,7 @@ export const makeModalExecutor = Effect.gen(function*() {
         const reader = yield* helperSandbox({ client, app: yield* app, store: store.value, mount: "read-only", lifetime: HELPER_SANDBOX_LIFETIME })
         const complete = yield* readStoredRecord(reader, "complete.json")
         const stored = Option.isSome(complete) ? complete : yield* readStoredRecord(reader, "run.json")
+        if (Option.isSome(stored) && stored.value.executor.name === "modal") stored.value.executor.volume_id ??= store.value.volumeId
         return Option.some(recordOfItsStore(stored, { run: name, executor: "modal", volume: name }))
       }).pipe(Effect.scoped)
       const found = yield* (named === undefined ? Effect.catch(read, (failure) => Effect.succeedSome(Result.fail(failure.message))) : read)

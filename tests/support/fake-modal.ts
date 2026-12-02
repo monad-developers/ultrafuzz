@@ -677,5 +677,7 @@ export const modalWorld = Effect.gen(function*() {
   const executor = yield* executorWith()
   const submission = (run: RunRecord = record()): Submission => ({ record: run, stagingDirectory: staged(run.id), apiKey: KEY })
 
-  return { modal, executor, executorWith, packageRoot, scratch, staged, submission, launch: (run?: RunRecord) => executor.launch(submission(run)) }
+  const launch = (run?: RunRecord) => Effect.map(executor.launch(submission(run)), (launched) => launched.runtimeId)
+
+  return { modal, executor, executorWith, packageRoot, scratch, staged, submission, launch }
 })

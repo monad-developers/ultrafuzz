@@ -912,7 +912,7 @@ live("launch --revision audits the named commit, and without it the head of the 
     expect(yield* auditedCommit("--revision", old)).toBe(old)
     expect(yield* auditedCommit()).toBe(head)
     expect((yield* cli(home, "launch", "example", "--label", "bad", "--revision=--upload-pack=x")).err).toContain("Invalid repository revision")
-  }).pipe(Effect.provide(executorThat({ launch: () => Effect.succeed("container-1") })), Effect.provideService(HostEnvironment, WITH_KEY)))
+  }).pipe(Effect.provide(executorThat({ launch: () => Effect.succeed({ runtimeId: "container-1" }) })), Effect.provideService(HostEnvironment, WITH_KEY)))
 
 live("each documented launch rule refuses the launch with its own text, before a run is recorded, and the same repository named twice is not a conflict", () =>
   Effect.gen(function*() {
@@ -923,7 +923,7 @@ live("each documented launch rule refuses the launch with its own text, before a
     const properties = join(home, "properties.md")
     yield* fs.writeFileString(properties, "P-001\n")
     const launches = { count: 0 }
-    const counted = executorThat({ launch: () => Effect.sync(() => `container-${++launches.count}`) })
+    const counted = executorThat({ launch: () => Effect.sync(() => ({ runtimeId: `container-${++launches.count}` })) })
     const refusedWith = (environment: Readonly<Record<string, string>>) =>
       Effect.fn("refused")(function*(sentence: string, ...args: ReadonlyArray<string>) {
         const outcome = yield* cli(home, "launch", ...args).pipe(Effect.provide(counted), Effect.provideService(HostEnvironment, environment))

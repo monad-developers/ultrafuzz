@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { join } from "node:path"
 import { Clock, Context, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema } from "effect"
 import { Engine, HostEnvironment } from "../src/engine"
-import { type CancelAnswer, ExecutorFailure, ExecutorRefused, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
+import { type CancelAnswer, ExecutorFailure, ExecutorRefused, ExecutorRegistry, type Launched, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
 import { GitHubCli } from "../src/github"
 import { CommandFailed } from "../src/host-command"
 import { Publisher } from "../src/publish"
@@ -1135,7 +1135,7 @@ live("an interruption after the executor accepted a run waits for the last write
   Effect.gen(function*() {
     const { home } = yield* dockerOnly
     const submitted = yield* Deferred.make<Submission>()
-    const runtime = yield* Deferred.make<string>()
+    const runtime = yield* Deferred.make<Launched>()
     const forwarding = yield* Deferred.make<void>()
     const forwarded = yield* Deferred.make<void>()
     const cancels = { asked: 0 }
@@ -1154,7 +1154,7 @@ live("an interruption after the executor accepted a run waits for the last write
       const accepted = yield* Effect.forkChild(engine.launch({ repository: "example", label: "accepted" }))
       const { record } = yield* Deferred.await(submitted)
       yield* engine.cancel(record.id)
-      yield* Deferred.succeed(runtime, "runtime-2")
+      yield* Deferred.succeed(runtime, { runtimeId: "runtime-2" })
       yield* Deferred.await(forwarding)
       const interruption = yield* Effect.forkChild(Fiber.interrupt(accepted))
       expect(yield* stillRunningAfterAMoment(accepted)).toBe(true)
@@ -1175,7 +1175,7 @@ live("an interruption while the executor is past the point where the platform ha
           yield* Deferred.succeed(asked, undefined)
           yield* Effect.sleep(300)
           platform.started = true
-          return "container-started"
+          return { runtimeId: "container-started" }
         }))
     })
     yield* Effect.gen(function*() {
@@ -1212,7 +1212,7 @@ live("an interruption while the executor is in the part that it marks as interru
           yield* Deferred.succeed(asked, undefined)
           yield* Effect.interruptible(Deferred.await(answerThatNeverComes))
           platform.started = true
-          return "container-started"
+          return { runtimeId: "container-started" }
         })
     })
     yield* Effect.gen(function*() {
@@ -1299,7 +1299,7 @@ live("a status call that read a running record without a runtime ID does not wri
   Effect.gen(function*() {
     const { home } = yield* dockerOnly
     const submitted = yield* Deferred.make<string>()
-    const runtime = yield* Deferred.make<string>()
+    const runtime = yield* Deferred.make<Launched>()
     const looking = yield* Deferred.make<void>()
     const looked = yield* Deferred.make<void>()
     const looks = { asked: 0 }
@@ -1320,7 +1320,7 @@ live("a status call that read a running record without a runtime ID does not wri
       expect(yield* engine.status(id)).toMatchObject({ state: "running", executor: { runtime_id: null } })
       const heldInItsLook = yield* Effect.forkChild(engine.status(id))
       yield* Deferred.await(looking)
-      yield* Deferred.succeed(runtime, "runtime-1")
+      yield* Deferred.succeed(runtime, { runtimeId: "runtime-1" })
       const launched = yield* Fiber.join(launch)
       expect(launched).toMatchObject({ state: "running", executor: { runtime_id: "runtime-1" } })
       yield* Deferred.succeed(looked, undefined)
@@ -1333,7 +1333,7 @@ live("the result of a launch drops the exit code that a status call wrote while 
   Effect.gen(function*() {
     const { home } = yield* dockerOnly
     const submitted = yield* Deferred.make<string>()
-    const runtime = yield* Deferred.make<string>()
+    const runtime = yield* Deferred.make<Launched>()
     const exited: Observation = { _tag: "Exited", code: 137 }
     const executor = executorWith({
       launch: ({ record }) => Effect.andThen(Deferred.succeed(submitted, record.id), Deferred.await(runtime)),
@@ -1346,7 +1346,7 @@ live("the result of a launch drops the exit code that a status call wrote while 
       const launch = yield* Effect.forkChild(engine.launch({ repository: "example", label: "accepted" }))
       const id = yield* Deferred.await(submitted)
       expect(yield* engine.status(id)).toMatchObject({ state: "finished", end: "error", exit_code: 137 })
-      yield* Deferred.succeed(runtime, "runtime-1")
+      yield* Deferred.succeed(runtime, { runtimeId: "runtime-1" })
       expect(yield* Fiber.join(launch)).toMatchObject({ state: "running", end: null, exit_code: null })
       expect((yield* registry.read(id)).exit_code).toBeNull()
     }).pipe(onExecutor({ home, executor }))
@@ -1360,7 +1360,7 @@ live("a cancel leaves a run as it is when the run finished between the read of t
     const stopping = yield* Deferred.make<void>()
     const stopped = yield* Deferred.make<void>()
     const executor = executorWith({
-      launch: () => Effect.succeed("runtime-1"),
+      launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
       observe: () => Effect.sync(() => platform.observation),
       downloadOutputs: ({ destination }) => outputs(destination),
       cancel: () => Deferred.succeed(stopping, undefined).pipe(Effect.andThen(Deferred.await(stopped)), Effect.as(STOP_REQUESTED))

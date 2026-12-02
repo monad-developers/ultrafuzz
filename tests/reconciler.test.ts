@@ -1346,7 +1346,7 @@ live("an interruption does not cut a collection in flight: the package and its r
     const entered = yield* Deferred.make<void>()
     const released = yield* Deferred.make<void>()
     const executor = executorWith({
-      launch: () => Effect.succeed("runtime-1"),
+      launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
       observe: () => Effect.succeed(EXITED_CLEANLY),
       downloadOutputs: ({ destination }) => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(released)), Effect.andThen(outputs(destination)))
     })
@@ -1373,7 +1373,7 @@ live("a collection that fails after an interruption was requested is not written
     const { home } = yield* dockerOnly
     const download = { entered: yield* Deferred.make<void>(), refusal: yield* Deferred.make<never, ExecutorFailure>() }
     const executor = executorWith({
-      launch: () => Effect.succeed("runtime-1"),
+      launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
       observe: () => Effect.succeed(EXITED_CLEANLY),
       downloadOutputs: () => Effect.suspend(() => Effect.andThen(Deferred.succeed(download.entered, undefined), Deferred.await(download.refusal)))
     })
@@ -1416,7 +1416,7 @@ live("a publication that fails after an interruption was requested is not writte
         })
     }))
     const executor = executorWith({
-      launch: () => Effect.succeed("runtime-1"),
+      launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
       observe: () => Effect.succeed(EXITED_CLEANLY),
       downloadOutputs: ({ destination }) => outputs(destination)
     })
@@ -1442,7 +1442,7 @@ const platformOfOneRun = Effect.gen(function*() {
   const outputs = yield* outputsOfAWorker
   const platform: { observation: Observation; downloads: number } = { observation: { _tag: "Alive" }, downloads: 0 }
   const executor = executorWith({
-    launch: () => Effect.succeed("runtime-1"),
+    launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
     observe: () => Effect.sync(() => platform.observation),
     downloadOutputs: ({ destination }) =>
       Effect.suspend(() => {
@@ -1520,7 +1520,7 @@ live("an executor that throws when it is asked again does not fail the status of
     const bug = new TypeError("the adapter has a bug")
     const adapter: { broken: boolean; observation: Observation } = { broken: false, observation: { _tag: "Alive" } }
     const executor = executorWith({
-      launch: () => Effect.succeed("runtime-1"),
+      launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
       observe: () => Effect.suspend(() => adapter.broken ? Effect.die(bug) : Effect.succeed(adapter.observation)),
       downloadOutputs: ({ destination }) => outputs(destination)
     })
@@ -1645,7 +1645,7 @@ live("a secret of the host is redacted in the sentence of a failed status check,
     yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
     const platform: { answers: boolean; packs: boolean } = { answers: false, packs: false }
     const executor = executorWith({
-      launch: () => Effect.succeed("runtime-1"),
+      launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
       observe: () => Effect.suspend(() => platform.answers ? Effect.succeed(EXITED_CLEANLY) : Effect.fail(unanswered(`the platform refused ${HOST_SECRET}`))),
       downloadOutputs: ({ destination }) =>
         Effect.suspend(() => platform.packs ? outputs(destination) : Effect.fail(unanswered(`the download was refused for ${HOST_SECRET}`)))

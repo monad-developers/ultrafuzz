@@ -52,6 +52,9 @@ const DOCKER_RECORD: RunRecord = {
 
 const isoAt = (millis: number): string => new Date(millis).toISOString()
 
+const withVolumeId = (run: RunRecord, volumeId = `vo-${run.id}`): RunRecord =>
+  run.executor.name === "modal" ? { ...run, executor: { ...run.executor, volume_id: volumeId } } : run
+
 const madeOlder = (path: string, age: { readonly now: number; readonly seconds: number }): void => {
   const written = age.now / 1000 - age.seconds
   utimesSync(path, written, written)
@@ -211,6 +214,18 @@ test("a launch starts one worker sandbox under the name of the run, with the lim
     expect(worker.mounts).toEqual({ "/run-data": `${ID}:rw` })
     expect(worker.execs).toEqual([])
     expect(worker.terminated).toEqual([])
+  }))
+
+test("a launch answers with the ID of its worker sandbox and the ID of its Volume, and the job and the record in the store end with that Volume ID", () =>
+  Effect.gen(function*() {
+    const { executor, modal, submission } = yield* modalWorld
+    const launched = yield* executor.launch(submission())
+    expect(launched).toEqual({ runtimeId: modal.workerAt(0).sandboxId, storeId: `vo-${ID}` })
+    const store = modal.directoryOf(ID)
+    const stored = jobIn(store).record.executor
+    expect(stored).toEqual(withVolumeId(record()).executor)
+    expect(Object.keys(stored).slice(-2)).toEqual(["runtime_id", "volume_id"])
+    expect(JSON.parse(readFileSync(join(store, "run.json"), "utf8")).executor).toEqual(stored)
   }))
 
 test("the API key of a launch travels as a secret and is in no request, no upload, no stored file and no notice", () =>
@@ -564,7 +579,7 @@ test("a removal of the local archive that never ends is given up after one minut
     const time = yield* TestTime.TestTime
     const submitted = submission()
     const executor = yield* executorWith({ files: filesWhoseRemovalNeverEnds(`${submitted.stagingDirectory}.tar`) })
-    const sandboxId = yield* time.pace(executor.launch(submitted), 60_000)
+    const sandboxId = yield* time.pace(Effect.map(executor.launch(submitted), (launched) => launched.runtimeId), 60_000)
     expect(existsSync(`${submitted.stagingDirectory}.tar`)).toBe(true)
     expect(modal.workers()).toHaveLength(1)
     expect(sandboxId).toBe(modal.workerAt(0).sandboxId)
@@ -1579,9 +1594,9 @@ const unpackThatNeverEnds = (modal: FakeModal): Promise<void> => {
   return unpacking.passed
 }
 
-const asTheEngineCalls = <E, R>(launch: Effect.Effect<string, E, R>) => {
-  const handedBack: Array<string> = []
-  return { handedBack, launch: Effect.uninterruptible(Effect.tap(launch, (sandboxId) => Effect.sync(() => handedBack.push(sandboxId)))) }
+const asTheEngineCalls = <A, E, R>(launch: Effect.Effect<A, E, R>) => {
+  const handedBack: Array<A> = []
+  return { handedBack, launch: Effect.uninterruptible(Effect.tap(launch, (launched) => Effect.sync(() => handedBack.push(launched)))) }
 }
 
 test("an interruption during the worker request waits for the answer of Modal, and nothing of the run is removed", () =>
@@ -1699,7 +1714,7 @@ test("recover of a named run reads its completion record through one reader, wit
   Effect.gen(function*() {
     const { executor, modal } = yield* modalWorld
     modal.store(ID, { "complete.json": finished(), "run.json": record() })
-    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual({ records: [finished()], failures: [] })
+    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual({ records: [withVolumeId(finished())], failures: [] })
     expect(modal.listRequests).toEqual([])
     expect(modal.helpers()).toHaveLength(1)
     expectReader(modal.helperAt(0))
@@ -1710,7 +1725,20 @@ test("recover of a named run that has not finished reads run.json", () =>
   Effect.gen(function*() {
     const { executor, modal } = yield* modalWorld
     modal.store(ID, { "run.json": record({ state: "running" }) })
-    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual({ records: [record({ state: "running" })], failures: [] })
+    expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual({ records: [withVolumeId(record({ state: "running" }))], failures: [] })
+  }))
+
+test("recover writes the ID of the Volume into a record that names none, and leaves a Volume ID that the record names as it is", () =>
+  Effect.gen(function*() {
+    const before = yield* modalWorld
+    before.modal.store(ID, { "complete.json": finished() })
+    const [rebuilt] = (yield* before.executor.recoverRecords({ config: SETTINGS, id: ID })).records
+    expect(rebuilt?.executor).toEqual(withVolumeId(finished()).executor)
+    expect(Object.keys(rebuilt?.executor ?? {}).at(-1)).toBe("volume_id")
+    const after = yield* modalWorld
+    after.modal.store(ID, { "complete.json": withVolumeId(finished(), "vo-of-the-launch") })
+    after.modal.listed.push({ name: ID, createdAt: 1_800_000_000 })
+    expect(yield* after.executor.recoverRecords({ config: SETTINGS })).toEqual({ records: [withVolumeId(finished(), "vo-of-the-launch")], failures: [] })
   }))
 
 test("recover of a named run without a Volume gives nothing and makes no sandbox", () =>
@@ -1787,7 +1815,7 @@ test("a listing skips a store with a record that cannot be used, with one line f
   Effect.gen(function*() {
     const { executor, modal } = yield* storesOfThreeRuns
     expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual({
-      records: [finished(GOOD_RUN)],
+      records: [withVolumeId(finished(GOOD_RUN))],
       failures: [{ store: GARBLED_RUN, reason: "JSON Parse error: Expected '}'" }, { store: OLD_RUN, reason: "Invalid v0.2 run record" }]
     })
     const printed = (yield* it.printed).err
@@ -1927,6 +1955,20 @@ live("a run goes through launch, status, cancel, collection and recover of the e
       expect(modal.secretEntries).toEqual([{ OPENROUTER_API_KEY: KEY }])
       expect(JSON.stringify([modal.boxes.map((box) => [box.options, box.mounts, box.execs]), modal.log, modal.volumeRequests, modal.builds])).not.toContain(KEY)
       expect(contents(store)).not.toContain(KEY)
+    }))
+  }), 30_000)
+
+live("the engine writes the Volume ID of a launch on Modal as the last handle of the local record, and the record in the store names the same Volume", () =>
+  Effect.gen(function*() {
+    const { executor, modal } = yield* modalWorld
+    const home = yield* workspaceWith(configOfLocalSource)
+    yield* engineOver(home, executor)(Effect.gen(function*() {
+      const run = yield* (yield* Engine).launch({ repository: "example", label: "identity" })
+      const local: unknown = JSON.parse(readFileSync(join(home, "runs", run.id, "run.json"), "utf8"))
+      expect(run.executor).toMatchObject({ name: "modal", volume_name: run.id, volume_id: `vo-${run.id}` })
+      expect(at(local, "executor")).toEqual(run.executor)
+      expect(Object.keys(run.executor).slice(-3)).toEqual(["volume_name", "runtime_id", "volume_id"])
+      expect(jobIn(modal.directoryOf(run.id)).record.executor).toMatchObject({ volume_name: run.id, volume_id: `vo-${run.id}` })
     }))
   }), 30_000)
 

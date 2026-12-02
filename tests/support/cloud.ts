@@ -173,7 +173,7 @@ const makeCloud = Effect.gen(function*() {
           cloud.submissions.push(submission)
           records.set(submission.record.id, structuredClone(submission.record))
           cloud.launches++
-          return Effect.as(cloud.onLaunch(submission.record), `sb-${submission.record.id}`)
+          return Effect.as(cloud.onLaunch(submission.record), { runtimeId: `sb-${submission.record.id}` })
         }),
       observe: (record) => Effect.suspend(() => cloud.observe(record)),
       downloadOutputs: ({ record, destination }) =>

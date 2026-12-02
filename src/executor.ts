@@ -77,9 +77,14 @@ export interface RecoveredRecords {
   readonly failures: Array<StoreFailure>
 }
 
+export interface Launched {
+  readonly runtimeId: string
+  readonly storeId?: string | undefined
+}
+
 export interface Executor {
   readonly prepare: (record: RunRecord) => Effect.Effect<void, ExecutorFailure>
-  readonly launch: (submission: Submission) => Effect.Effect<string, LaunchNotStarted | LaunchUnconfirmed>
+  readonly launch: (submission: Submission) => Effect.Effect<Launched, LaunchNotStarted | LaunchUnconfirmed>
   readonly observe: (record: RunRecord) => Effect.Effect<Observation, ExecutorFailure>
   readonly downloadOutputs: (request: { readonly record: RunRecord; readonly destination: string }) => Effect.Effect<Array<OmittedOutput>, ExecutorFailure>
   readonly cancel: (record: RunRecord) => Effect.Effect<CancelAnswer, ExecutorFailure>
@@ -140,6 +145,11 @@ export const executorRecord = (plan: {
     runtime_id: null
   }
 }
+
+export const withHandlesOf = (executor: ExecutorRecord, launched: Launched): ExecutorRecord =>
+  executor.name === "modal" && launched.storeId !== undefined
+    ? { ...executor, runtime_id: launched.runtimeId, volume_id: launched.storeId }
+    : { ...executor, runtime_id: launched.runtimeId }
 
 export const stageRuntime = Effect.fn("Executor.stageRuntime")(function*(place: {
   readonly stagingDirectory: string

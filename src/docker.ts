@@ -10,6 +10,7 @@ import {
   type Executor,
   ExecutorFailure,
   jobWithDeadlineFromNow,
+  type Launched,
   LaunchNotStarted,
   LaunchUnconfirmed,
   notConfigured,
@@ -453,7 +454,8 @@ export const dockerExecutor = Effect.gen(function*() {
         clientEnvironment: { OPENROUTER_API_KEY: apiKey }
       })
       yield* fillStoreThenStart({ docker, stagingDirectory, privateStartDirectory })
-      return runtimeIdOf({ answer, containerName: docker.container_name })
+      const launched: Launched = { runtimeId: runtimeIdOf({ answer, containerName: docker.container_name }) }
+      return launched
     })
     return yield* Effect.uninterruptible(Effect.catch(createFillAndStart, nothingLeftOrUnconfirmed(docker)))
   }, Effect.scoped)
