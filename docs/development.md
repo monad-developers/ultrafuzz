@@ -142,6 +142,7 @@ All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged err
 | Retention | `retention.ts` | [Retention](internals/retention.md) |
 | Automatic cleanup | `automatic-cleanup.ts`, `host-timer.ts`, `operator.ts` | [Automatic cleanup](internals/automatic-cleanup.md), [Platform modules](internals/platform-modules.md) |
 | Run record and registry | `types.ts`, `store.ts`, `lock.ts` | [Run record](internals/run-record.md), [Run registry](internals/run-registry.md) |
+| Model routes | `routes.ts` | [Model routes](internals/model-routes.md) |
 | Workspace and profiles | `home.ts`, `config.ts`, `profiles.ts` | [Workspace and configuration](internals/configuration.md), [Profile catalog](internals/profiles.md) |
 | Docker executor | `docker.ts`, `docker-cli.ts`, `docker-archive.ts` | [Docker executor](internals/docker-executor.md) |
 | Modal executor | `modal.ts` | [Modal executor](internals/modal-executor.md) |

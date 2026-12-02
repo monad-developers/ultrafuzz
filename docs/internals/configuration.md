@@ -27,14 +27,14 @@ A workspace is one directory with the configuration file, the profile catalog an
 - Of several faults, one is reported, and which one is frozen. Scripts and stored run records hold these sentences, so a file with two faults must keep its sentence. The Schema reports the faults of the whole file in its own order, and `FROZEN_CHECK_ORDER` in `src/config.ts` puts them in the frozen order.
 - The order is:
   1. The unknown keys of the root.
-  2. `defaults` is a table, then `openrouter` is a table.
-  3. The unknown keys of `defaults`, then the unknown keys of `openrouter`.
-  4. `defaults.harness`, then `defaults.executor`.
+  2. `defaults` is a table. Then `openrouter`, `openai` and `anthropic`, in this order: each one that is present is a table.
+  3. The unknown keys of `defaults`, then those of `openrouter`, of `openai` and of `anthropic`.
+  4. `defaults.harness`, then `defaults.auth`, then `defaults.executor`.
   5. `[docker]`, then `[modal]`. For each: it is a table, its unknown keys, `timeout_seconds` is a positive integer, `timeout_seconds` is in its range, `cpu`, `memory_mib`, `image`.
   6. The selected executor has a table.
   7. `repositories` is a table.
   8. Each repository, in the order of the file. For each: its alias, it is a table, its unknown keys, `results_repository`, `url`, `scope`, `revision`, then its `results_repository` is no audited repository.
-  9. `openrouter.key_env`.
+  9. `openrouter.key_env`, then `openai.key_env`, then `anthropic.key_env`.
   10. The profile catalog is a real directory.
   11. `defaults.model`, `defaults.effort`, `defaults.audit_profile`, `modal.app`, `modal.environment`.
   12. `[retention]`: it is a table, its unknown keys, `days`.
@@ -42,12 +42,17 @@ A workspace is one directory with the configuration file, the profile catalog an
 - The retention table came after the order was frozen, so it is the last step: a file that had a fault before still gives the sentence that it gave.
 - Every rule of the file is a check of the text as it is in the file. The Schema does not report a rule on a changed value when another key of the file has a fault. So the `owner/name` rule of `results_repository` tests the text without the address parts, and the change that removes them comes after it.
 - A table that is present is always checked, also the table of the executor that is not selected. Only the table of the selected executor must be present. A launch can name the other executor when its table is present.
+- The three provider tables `[openrouter]`, `[openai]` and `[anthropic]` are optional, and a file without any of them loads. A value of another type at one of these names is refused with `Config <table> must be a TOML table.` Each table that is present must have `key_env`, and each is checked, also the table of a provider that no launch uses. A launch needs the table of the provider of its harness only, and no table when `--key-env` is given. The launch reports a missing table, not the load ([Model routes](model-routes.md)).
+- `key_env` is the name of an environment variable: a letter or an underscore, then letters, digits and underscores. A missing, empty or non-string value gives `Config <table>.key_env must be a non-empty string.` Another text gives `Config <table>.key_env must name an environment variable.` So a key that was pasted into the file is refused, because the forms of the provider keys have a hyphen. A key under another name, such as `api_key`, is refused as an unknown key of the table.
+- `defaults.auth` is optional and is `api-key` or `subscription`. Another value gives `Config defaults.auth must be one of api-key, subscription.` The file accepts both words for every harness. Whether the harness offers the mode is a check of the launch.
 - Docker is the default executor. A file that has a `[modal]` table, no `[docker]` table and no `executor` key selects Modal.
 - A string value must have a character that is not white space. `defaults.model` is the exception: it can be empty, because a launch can name the model.
 - A number must be finite and greater than zero. TOML can write `inf` and `nan`, and both are refused.
 - `timeout_seconds` is between 3600 and 86400. It covers the continuation and the export of the results.
+- An omitted `defaults.auth` is not filled in: the loaded value has no `auth` key, and the route lookup of a launch reads an absent mode as `api-key`.
 - An omitted `defaults.audit_profile` selects `v2/pareto`. The template of `init` names `v2/pareto` too, so a new workspace and a file without the key use the same profile.
 - The template has the resources of the completed Pareto runs: 8 CPUs and 65536 MiB in both executor tables, and 86100 seconds in the `[modal]` table, which is the longest run that Modal gives. The `[docker]` table has 21600 seconds. All of them are inside the ranges of the checks above.
+- The template has the three provider tables, each with the conventional variable of its provider: `OPENROUTER_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`. Its comments say which harness uses which table, that the model ID has the form of the provider of the harness, and that Ultrafuzz sets no spending limit, so the key should have one at the provider. `auth` is a comment line there.
 - `results_repository` can be a GitHub address. The prefix `https://github.com/`, then the final slashes, then a final `.git`, then the slashes before it are removed, and the rest must be `owner/name`. The final slashes go first, so an address that ends in `.git/` gives the name without `.git`. An address that ends in `/.git` gives the same name.
 - The `results_repository` of a table must not be the repository of the `url` of any table, its own or another. Of several such tables, the first in the order of the file is named. The fault is found in the parsed document and not in the decoded value, so it keeps its place in the order when a key that is checked later has a fault too.
 - Two addresses are the same repository when both have a GitHub identity and the identities are equal. `gitHubIdentity` in `src/config.ts` gives the identity: the owner and the name in lower case. It reads a plain `owner/name`, an `https`, `http` or `ssh` address of `github.com`, `www.github.com` or `ssh.github.com` with any port, any user information and a final dot of the host, and the form `git@github.com:owner/name`, each with or without a final `.git` and final slashes, in any letter case. Every other text has no identity: a local path, a `file:` address, an address on another host. The reading is wide on purpose, because an identity is only ever used to refuse. A plain `owner/name` is a GitHub repository here because the source staging reads it as one before it reads anything as a path.
@@ -57,7 +62,7 @@ A workspace is one directory with the configuration file, the profile catalog an
 
 ## The loaded value
 
-- The keys of the loaded value have a fixed order, whatever the order in the file: `executor`, `harness`, `model`, `effort`, `audit_profile` in the defaults, and `cpu`, `memory_mib`, `timeout_seconds`, `image`, `app`, `environment` in an executor table. The executor table is copied into the `executor` block of each new run record, so this order is the key order in `run.json`. The repositories keep the order of the file. `retention` is the last key of the loaded value, and it is always there.
+- The keys of the loaded value have a fixed order, whatever the order in the file: `executor`, `harness`, `model`, `effort`, `audit_profile`, `auth` in the defaults, and `cpu`, `memory_mib`, `timeout_seconds`, `image`, `app`, `environment` in an executor table. The executor table is copied into the `executor` block of each new run record, so this order is the key order in `run.json`. The tables of the root are in the order `defaults`, `docker`, `modal`, `openrouter`, `openai`, `anthropic`, `repositories`. The repositories keep the order of the file. `retention` is the last key of the loaded value, and it is always there.
 - An optional key that the file does not have is absent from the loaded value.
 - The table of the repositories has no inherited keys. A lookup of an alias such as `toString` or `constructor` finds nothing unless the file has that alias, so a launch for such a name is an unknown repository.
 
