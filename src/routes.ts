@@ -2,7 +2,7 @@ import { Result } from "effect"
 import type { Harness } from "./types"
 
 export const PROVIDERS = ["openrouter", "openai", "anthropic"] as const
-export type Provider = (typeof PROVIDERS)[number]
+type Provider = (typeof PROVIDERS)[number]
 
 export const AUTH_MODES = ["api-key", "subscription"] as const
 export type AuthMode = (typeof AUTH_MODES)[number]
