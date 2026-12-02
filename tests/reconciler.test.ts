@@ -306,7 +306,17 @@ timed("two status calls of one ended run at the same time collect and publish it
     const { cloud, engine, launch, publications } = yield* publishing
     const run = yield* launch({ repository: "example", label: "baseline", publish: true })
     cloud.finish(run.id, { report: "# Report" })
-    const records = yield* time.pace(Effect.all([engine.status(run.id), engine.status(run.id)], { concurrency: 2 }), 250)
+    const entered = yield* Deferred.make<void>()
+    const released = yield* Deferred.make<void>()
+    cloud.onDownload = () => Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(released))
+    const first = yield* Effect.forkChild(engine.status(run.id))
+    yield* Deferred.await(entered)
+    const second = yield* Effect.forkChild(engine.status(run.id))
+    yield* time.asleep(250)
+    yield* Deferred.succeed(released, undefined)
+    const collected = yield* Fiber.join(first)
+    yield* time.advance(250)
+    const records = [collected, yield* Fiber.join(second)]
     expect(records.map((record) => [record.publication.state, record.publication.error])).toEqual([["published", undefined], ["published", undefined]])
     expect([publications.attempts, cloud.downloads]).toEqual([1, 1])
   }))
