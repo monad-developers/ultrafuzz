@@ -403,11 +403,11 @@ export class FakeModal {
   }
 
   workerAt(index: number): FakeSandbox {
-    return this.oneOf(this.workers(), `worker sandbox ${index}`, index)
+    return this.oneOf("worker", index)
   }
 
   helperAt(index: number): FakeSandbox {
-    return this.oneOf(this.helpers(), `helper sandbox ${index}`, index)
+    return this.oneOf("helper", index)
   }
 
   directoryOf(name: string): string {
@@ -452,14 +452,14 @@ export class FakeModal {
     return { box, run: record({ run, state: "running", modal: { runtime_id: box.sandboxId } }) }
   }
 
-  private oneOf(boxes: ReadonlyArray<FakeSandbox>, what: string, index: number): FakeSandbox {
-    const box = boxes[index]
-    if (box === undefined) throw new Error(`The fake has no ${what}`)
+  private oneOf(kind: "worker" | "helper", index: number): FakeSandbox {
+    const box = (kind === "worker" ? this.workers() : this.helpers())[index]
+    if (box === undefined) throw new Error(`The fake has no ${kind} sandbox ${index}`)
     return box
   }
 
-  private volume(name: string, readOnly: boolean): FakeVolume {
-    const made: FakeVolume = { volumeId: `vo-${name}`, name, readOnly, withMountOptions: (options) => this.volume(name, Boolean(options.readOnly)) }
+  private volume({ name, readOnly }: Pick<FakeVolume, "name" | "readOnly">): FakeVolume {
+    const made: FakeVolume = { volumeId: `vo-${name}`, name, readOnly, withMountOptions: (options) => this.volume({ name, readOnly: Boolean(options.readOnly) }) }
     this.volumesMade.push(made)
     return made
   }
@@ -523,7 +523,7 @@ export class FakeModal {
         if (!params?.createIfMissing) throw new sdk.NotFoundError(`Volume '${name}' not found`)
         this.store(name)
       }
-      return this.volume(name, false)
+      return this.volume({ name, readOnly: false })
     },
     delete: async (name: string, params?: unknown) => {
       if (this.deleteFailure) throw this.deleteFailure

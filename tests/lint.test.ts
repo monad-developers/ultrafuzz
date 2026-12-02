@@ -259,6 +259,57 @@ live("a name of more than 40 characters is reported where it is declared and whe
     ]))
   }))
 
+const SIGNATURES = [
+  "import { Effect } from \"effect\"",
+  "export function declared(a: string, b: string, c: string): string { return a + b + c }",
+  "export const arrow = (a: string, b: string, c?: string) => a + b + (c ?? \"\")",
+  "export const traced = Effect.fn(\"traced\")(function*(a: string, b: string, ...rest: Array<string>) { return a + b + rest.join(\"\") })",
+  "export const untraced = Effect.fn(function*(this: void, a: string, b: string, c: string) { return a + b + c })",
+  "export class Holder {",
+  "  constructor(a: string, b: string, c: string) { this.field(a + b + c, false) }",
+  "  field = (a: string, visible: boolean) => visible ? a : \"\"",
+  "  method(a: string, b: string, c: string, d: string): string { return a + b + c + d }",
+  "}",
+  "export interface Service {",
+  "  readonly member: (a: string, b: string, c: string) => string",
+  "  call(a: string, b: string, c: string): string",
+  "  readonly flag: (visible?: boolean) => string",
+  "}",
+  "export type Shape = (a: string, exact: true | undefined, c: string) => string",
+  "export const withDefault = (a: string, visible = false) => visible ? a : \"\"",
+  "export const two = (a: string, b: { readonly visible: boolean; readonly c: string }) => b.visible ? a : b.c",
+  "export const none = Effect.fn(\"none\")(function*(this: void, a: string, b: string) { return a + b })",
+  "export const dictated = [1, 2].reduce((sum, item, index) => sum + item + index, 0)",
+  "export const sorted = [true].filter((visible: boolean) => visible)",
+  "export const fake = { create: (app: string, image: string, wait: boolean) => app + image + String(wait) }",
+  "export const method = { create(app: string, image: string, wait: boolean) { return app + image + String(wait) } }",
+  "export const union: ((a: string, b: string, c: string) => string) | undefined = undefined"
+]
+
+live("a third positional parameter and a boolean parameter of a named function are reported, and a callback whose shape another interface gives is not", () =>
+  Effect.gen(function*() {
+    const roots = ["scripts", "src", "tests/support"]
+    const violations = yield* found(Object.fromEntries([...roots, "tests", "plugins"].map((root) => [`${root}/signatures.ts`, SIGNATURES])), ["."])
+    expect(violations).toEqual(roots.flatMap((root) => {
+      const file = `${root}/signatures.ts`
+      return [
+        at({ rule: "no-third-parameter", file, line: 2, text: "c: string" }),
+        at({ rule: "no-third-parameter", file, line: 3, text: "c?: string" }),
+        at({ rule: "no-third-parameter", file, line: 4, text: "...rest: Array<string>" }),
+        at({ rule: "no-third-parameter", file, line: 5, text: "c: string" }),
+        at({ rule: "no-third-parameter", file, line: 7, text: "c: string" }),
+        at({ rule: "no-boolean-parameter", file, line: 8, text: "visible: boolean" }),
+        at({ rule: "no-third-parameter", file, line: 9, text: "c: string" }),
+        at({ rule: "no-third-parameter", file, line: 12, text: "c: string" }),
+        at({ rule: "no-third-parameter", file, line: 13, text: "c: string" }),
+        at({ rule: "no-boolean-parameter", file, line: 14, text: "visible?: boolean" }),
+        at({ rule: "no-third-parameter", file, line: 16, text: "c: string" }),
+        at({ rule: "no-boolean-parameter", file, line: 16, text: "exact: true | undefined" }),
+        at({ rule: "no-boolean-parameter", file, line: 17, text: "visible = false" })
+      ]
+    }))
+  }))
+
 live("the global console is reported in src in every form, and nowhere else", () =>
   Effect.gen(function*() {
     const lines = [

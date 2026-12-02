@@ -3,7 +3,7 @@ import { basename, extname, relative, resolve } from "node:path"
 import * as ts from "typescript"
 import { commentsIn, type Span, type TextSyntax } from "./lint-comments"
 
-type Rule = "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name"
+type Rule = "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name" | "no-third-parameter" | "no-boolean-parameter"
 
 interface Violation {
   readonly rule: Rule
@@ -24,6 +24,10 @@ const rootsWhereAnIssueLinkAllowsAComment: ReadonlyArray<string> = ["plugins"]
 const consoleFreeRoots: ReadonlyArray<string> = ["src"]
 
 const LONGEST_NAME = 40
+
+const rootsWithTheParameterRules: ReadonlyArray<string> = ["src", "scripts", "tests/support"]
+
+const MOST_POSITIONAL_PARAMETERS = 2
 
 const globalObjects: ReadonlyArray<string> = ["globalThis", "global", "window", "self"]
 
@@ -108,18 +112,64 @@ const namesTheGlobalConsole = (node: ts.Node): boolean =>
   ts.isStringLiteralLike(node.argumentExpression) &&
   node.argumentExpression.text === "console"
 
-const violationAt = (place: { readonly file: string; readonly text: string }, rule: Rule, { start, end }: Span): Violation => {
-  const before = place.text.slice(0, start).split("\n")
+interface Finding {
+  readonly rule: Rule
+  readonly file: string
+  readonly text: string
+  readonly span: Span
+}
+
+const violationAt = ({ rule, file, text, span: { start, end } }: Finding): Violation => {
+  const before = text.slice(0, start).split("\n")
   return {
     rule,
-    file: relative(root, place.file),
+    file: relative(root, file),
     line: before.length,
     column: (before.at(-1) ?? "").length + 1,
-    text: place.text.slice(start, Math.min(end, start + 80)).split("\n")[0] ?? ""
+    text: text.slice(start, Math.min(end, start + 80)).split("\n")[0] ?? ""
   }
 }
 
 const unknownFileType = (file: string): Violation => ({ rule: "no-unknown-file-type", file: relative(root, file), line: 1, column: 1, text: "the lint knows no comment form for this file" })
+
+const makesANamedEffectFunction = (call: ts.CallExpression): boolean => {
+  const maker = ts.isCallExpression(call.expression) ? call.expression.expression : call.expression
+  return ts.isPropertyAccessExpression(maker) && ts.isIdentifier(maker.expression) && maker.expression.text === "Effect" && maker.name.text.startsWith("fn")
+}
+
+const isTheValueOfADeclaredName = (value: ts.Expression): boolean => {
+  const holder = value.parent
+  if (ts.isParenthesizedExpression(holder)) return isTheValueOfADeclaredName(holder)
+  if (ts.isCallExpression(holder)) return holder.arguments[0] === value && makesANamedEffectFunction(holder) && isTheValueOfADeclaredName(holder)
+  return (ts.isVariableDeclaration(holder) || ts.isPropertyDeclaration(holder)) && holder.initializer === value
+}
+
+const isTheTypeOfADeclaredName = (type: ts.TypeNode): boolean => {
+  const holder = type.parent
+  if (ts.isParenthesizedTypeNode(holder)) return isTheTypeOfADeclaredName(holder)
+  return (ts.isPropertySignature(holder) || ts.isPropertyDeclaration(holder) || ts.isTypeAliasDeclaration(holder)) && holder.type === type
+}
+
+const isNamedFunction = (node: ts.Node): node is ts.SignatureDeclaration => {
+  if (ts.isFunctionDeclaration(node) || ts.isConstructorDeclaration(node) || ts.isMethodSignature(node)) return true
+  if (ts.isMethodDeclaration(node)) return ts.isClassLike(node.parent)
+  if (ts.isFunctionTypeNode(node)) return isTheTypeOfADeclaredName(node)
+  return (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && isTheValueOfADeclaredName(node)
+}
+
+const isBooleanType = (type: ts.TypeNode | undefined): boolean => {
+  if (type === undefined) return false
+  if (ts.isParenthesizedTypeNode(type)) return isBooleanType(type.type)
+  if (ts.isUnionTypeNode(type)) return type.types.some(isBooleanType)
+  if (ts.isLiteralTypeNode(type)) return type.literal.kind === ts.SyntaxKind.TrueKeyword || type.literal.kind === ts.SyntaxKind.FalseKeyword
+  return type.kind === ts.SyntaxKind.BooleanKeyword
+}
+
+const isBooleanParameter = (parameter: ts.ParameterDeclaration): boolean =>
+  isBooleanType(parameter.type) || parameter.initializer?.kind === ts.SyntaxKind.TrueKeyword || parameter.initializer?.kind === ts.SyntaxKind.FalseKeyword
+
+const positionalParameters = (declared: ts.SignatureDeclaration): ReadonlyArray<ts.ParameterDeclaration> =>
+  declared.parameters.filter((parameter) => !(ts.isIdentifier(parameter.name) && parameter.name.text === "this"))
 
 const startsAnHtmlComment = (token: ts.Node, text: string): boolean => {
   const start = token.getStart()
@@ -132,12 +182,13 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
   const name = relative(root, file)
   const inRoot = (prefix: string): boolean => name.startsWith(`${prefix}/`)
   const consoleFree = consoleFreeRoots.some(inRoot)
+  const parametersAreChecked = rootsWithTheParameterRules.some(inRoot)
   const mayHoldHtmlComments = javaScriptExtensions.includes(extname(file))
   const found: Array<Violation> = []
   const seenComments = new Set<number>()
 
   const report = (rule: Rule, span: Span): void => {
-    found.push(violationAt({ file, text }, rule, span))
+    found.push(violationAt({ rule, file, text, span }))
   }
 
   const span = (node: ts.Node): Span => ({ start: node.getStart(source), end: node.end })
@@ -177,6 +228,11 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
     }
     if (consoleFree && namesTheGlobalConsole(node)) report("no-console", span(node))
     if (ts.isNonNullExpression(node)) report("no-non-null", span(node))
+    if (parametersAreChecked && isNamedFunction(node)) {
+      const parameters = positionalParameters(node)
+      for (const parameter of parameters.slice(MOST_POSITIONAL_PARAMETERS, MOST_POSITIONAL_PARAMETERS + 1)) report("no-third-parameter", span(parameter))
+      for (const parameter of parameters.filter(isBooleanParameter)) report("no-boolean-parameter", span(parameter))
+    }
     if ((ts.isPropertyDeclaration(node) || ts.isVariableDeclaration(node)) && node.exclamationToken !== undefined) {
       report("no-non-null", span(node))
     }
@@ -195,7 +251,7 @@ const check = (file: string): ReadonlyArray<Violation> => {
   if ([...typeScriptExtensions, ...javaScriptExtensions].includes(extname(file))) return checkTypeScript(file, text)
   const syntax = textSyntaxOf(file, text)
   if (syntax === undefined) return [unknownFileType(file)]
-  return commentsIn(syntax, text).map((span) => violationAt({ file, text }, "no-comment", span))
+  return commentsIn(syntax, text).map((span) => violationAt({ rule: "no-comment", file, text, span }))
 }
 
 const violations = readFiles.flatMap(check)
