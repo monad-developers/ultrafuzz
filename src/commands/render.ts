@@ -36,6 +36,11 @@ const notPublishedAgainReason = (publication: RunRecord["publication"]): string 
   publication.state === "published" && publication.error ? publication.error : undefined
 
 export const runDetailLines = (run: RunRecord): string => {
+const cleanupLine = (cleanup: RunRecord["cleanup"]): ReadonlyArray<string> => {
+  if (cleanup === undefined) return []
+  return [cleanup.state === "deleted" ? `Store removed by cleanup: ${cleanup.deleted_at ?? cleanup.attempted_at}` : `Cleanup failed: ${cleanup.error ?? "unknown error"}`]
+}
+
   const mergedBefore = notPublishedAgainReason(run.publication)
   return [
     summaryLine(run),
@@ -45,7 +50,8 @@ export const runDetailLines = (run: RunRecord): string => {
     ...(run.collection.state === "failed" ? [`Collection failed: ${run.collection.error ?? "unknown error"}`] : []),
     ...(run.publication.pr_url ? [`Results PR: ${run.publication.pr_url}`] : []),
     ...(run.publication.state === "failed" ? [`Publication failed: ${run.publication.error ?? "unknown error"}`] : []),
-    ...(mergedBefore === undefined ? [] : [`Not published again: ${mergedBefore}`])
+    ...(mergedBefore === undefined ? [] : [`Not published again: ${mergedBefore}`]),
+    ...cleanupLine(run.cleanup)
   ].join("\n")
 }
 
