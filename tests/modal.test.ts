@@ -1502,7 +1502,9 @@ test("the stop script marks the store and fails without a signal when worker.pid
   Effect.gen(function*() {
     const { directory, script } = yield* stopScriptFor((modal) => modal.store(ID))
     writeFileSync(join(directory, "worker.pid"), "12x4\n")
-    expect(Bun.spawnSync(["sh", "-c", script], { stdout: "ignore", stderr: "ignore" }).exitCode).toBe(1)
+    const stopped = Bun.spawnSync(["sh", "-c", script], { stdout: "ignore", stderr: "pipe" })
+    expect(stopped.exitCode).toBe(1)
+    expect(stopped.stderr.toString()).toBe("")
     expect(existsSync(join(directory, "cancelled"))).toBe(true)
   }))
 
