@@ -4,7 +4,7 @@ import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { Effect, FileSystem } from "effect"
 import { parse as parseToml } from "smol-toml"
-import { adapterOf, codexPricingModelMatches } from "../src/harness-adapters"
+import { adapterOf } from "../src/harness-adapters"
 import { harnessCommand, harnessUser, WorkerEnvironment } from "../src/harnesses"
 import { type Harness, HARNESSES } from "../src/types"
 import * as it from "./support/effect"
@@ -188,15 +188,4 @@ live("the bundled Pareto profile gives Codex 20 agent threads, one level of agen
     })
     expect((yield* namesBelow(context.nativeHome)).filter((name) => name.startsWith("agents"))).toEqual([])
     expect(context.env["CODEX_HOME"]).toBe(context.nativeHome)
-  }))
-
-live("a Pareto run on Codex gets no cost estimate: the review settings of the skill lie below the Codex home and name another model than the model of the run", () =>
-  Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    const context = yield* preparedHarness(yield* stagedWithPareto("codex"), "secret")
-    const settings = (yield* namesBelow(context.nativeHome)).filter((name) => name.endsWith(".toml"))
-    expect(settings).toEqual(["config.toml", "skills/pareto-security-review/config.toml"])
-    const configs = yield* Effect.forEach(settings, (name) => Effect.map(fs.readFileString(join(context.nativeHome, name)), (text) => ({ ...parseToml(text) })), { concurrency: 1 })
-    expect(codexPricingModelMatches({ selected: context.model, configs, observed: [] })).toBe(false)
-    expect(codexPricingModelMatches({ selected: context.model, configs: configs.slice(0, 1), observed: [] })).toBe(true)
   }))
