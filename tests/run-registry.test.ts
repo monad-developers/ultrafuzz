@@ -10,6 +10,7 @@ import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
 import { heldByAnotherProcess } from "./support/lock-holder"
+import { listedLastNameFirst } from "./support/listing"
 import { registryAt, temporaryDirectory } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
@@ -359,6 +360,19 @@ live("a file with the name of a run fails the list", () =>
     yield* runs.write(record())
     yield* fs.writeFileString(join(home, "runs", "20261103-130000-00000000"), "")
     expect((yield* Effect.flip(runs.list)).message).toBe("Invalid run registry directory: 20261103-130000-00000000")
+  }))
+
+live("of two entries of the registry that are wrong, the list fails with the one whose name is first, not with the one that the file system lists first", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const first = "20261103-130000-00000000"
+    const second = "20261103-140000-00000000"
+    yield* (yield* registryAt(home)).write(record(second))
+    yield* fs.writeFileString(join(runDirectory(home, second), "run.json"), JSON.stringify({ ...record(second), state: "paused" }))
+    yield* fs.writeFileString(join(home, "runs", first), "")
+    const listed = Effect.provide(RunRegistry.use((runs) => runs.list), Layer.provide(RunRegistry.layer, Layer.mergeAll(listedLastNameFirst, WorkspaceHome.at(home))))
+    expect((yield* Effect.flip(listed)).message).toBe(`Invalid run registry directory: ${first}`)
   }))
 
 live("one record that is damaged fails the list of the whole workspace", () =>

@@ -68,6 +68,7 @@ The walk knows whether it copies a fresh clone or a directory of the host.
 - Without a revision, the default branch is cloned with its submodules.
 - With a revision, the clone checks out nothing. The revision is fetched and checked out into the empty tree, and only then are its own submodules fetched. A clone of the default branch first would leave the submodules of that branch in the snapshot and would need each of them to be reachable.
 - Git LFS is used only when a tracked path of the commit has the `lfs` filter. Then `git lfs` must be installed, the files are pulled, and a path that is still a pointer afterwards fails the launch.
+- The repository and its submodules are checked for LFS files one after another: the repository first, then the submodules in the order of their paths, where the names of one directory are compared as JavaScript compares strings (by UTF-16 code unit, without a locale). The order in which the file system lists a directory plays no part, so of two submodules with a file that stays a pointer, the launch fails with the path of the one that is first in that order.
 
 ### Where the result goes
 

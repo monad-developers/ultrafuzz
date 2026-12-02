@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { Context, Effect, FileSystem, Layer, Option, Schema, type Scope } from "effect"
 import {
+  byName,
   failInSystemWords,
   type FileSystemFailure,
   ifPresent,
@@ -136,7 +137,7 @@ export class RunRegistry extends Context.Service<RunRegistry, {
         if (root.value.type !== "Directory") return yield* notARealDirectory(registry)
         const entries = yield* ifPresent(fs.readDirectoryEntries(registry))
         const records: Array<RunRecord> = []
-        for (const entry of Option.getOrElse(entries, () => [])) {
+        for (const entry of [...Option.getOrElse(entries, () => [])].sort(byName)) {
           if (!isRunId(entry.name)) continue
           if (entry.type !== "Directory") return yield* failed(`Invalid run registry directory: ${entry.name}`)
           const directory = join(registry, entry.name)

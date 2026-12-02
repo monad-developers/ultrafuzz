@@ -9,6 +9,7 @@ import { stagingOperations } from "../src/source"
 import { KillGrace, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
 import { fakeTool, isAlive, withEnvironment } from "./support/host-tools"
+import { listedLastNameFirst } from "./support/listing"
 import { temporaryDirectory } from "./support/workspace"
 
 const hostTools = Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), Subprocess.layer, BunFileSystem.layer)
@@ -532,6 +533,24 @@ live("a source with files of Git LFS is refused when git has no LFS or when a fi
     yield* gitWhoseLfs(`if [ "$argument" = pull ]; then printf '${payload.trim()}\\n' > payload.txt; fi; exit 0`)
     yield* snapshotInto("materialized")
     expect(yield* fs.readFileString(join(root, "materialized/workspace/payload.txt"))).toBe(payload)
+  }))
+
+live("of two submodules whose files of Git LFS stay pointers, the refusal names the file of the submodule whose path is first, not of the one that the file system lists first", () =>
+  Effect.gen(function*() {
+    const staging = yield* Effect.provide(stagingOperations, listedLastNameFirst)
+    const root = yield* temporaryDirectory
+    const repository = yield* repositoryIn(root, "repository")
+    yield* committed(repository, { files: { "version.txt": "1\n" } })
+    for (const name of ["a", "b"]) {
+      const library = yield* repositoryIn(root, name)
+      const pointer = `version https://git-lfs.github.com/spec/v1\noid sha256:${"0".repeat(64)}\nsize 1\n`
+      yield* committed(library, { files: { ".gitattributes": `${name}.bin filter=lfs diff=lfs merge=lfs -text\n`, [`${name}.bin`]: pointer } })
+      yield* fixtureGit(["submodule", "add", library, `lib/${name}`], repository)
+    }
+    yield* committed(repository)
+    yield* withEnvironment({ GIT_ALLOW_PROTOCOL: "file" })
+    yield* gitWhoseLfs("exit 0")
+    expect(yield* refusalOf(staging.prepareSource({ repository, revision: undefined, destination: join(root, "refused") }))).toBe("Git LFS did not materialize a.bin")
   }))
 
 live("a pinned revision is checked out by itself: submodules that the default branch got later are not in the snapshot and are not needed", () =>

@@ -652,7 +652,7 @@ export class Engine extends Context.Service<Engine, {
         const selected = (run: RunRecord): boolean => selection._tag === "Label" ? run.label === selection.label : !settled(run)
 
         const selectedRunsOldestFirst = Effect.gen(function*() {
-          const names = Option.getOrElse(yield* ifPresent(fs.readDirectory(runsDirectory)), () => [])
+          const names = [...Option.getOrElse(yield* ifPresent(fs.readDirectory(runsDirectory)), () => [])].sort()
           const runs: Array<RunRecord> = []
           for (const name of names) {
             const run = isRunId(name) ? yield* usableRecord(name) : null

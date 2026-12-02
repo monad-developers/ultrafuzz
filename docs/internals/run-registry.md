@@ -12,6 +12,7 @@ The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` h
 - `list` skips a run directory that has no record. A launch or a `recover` is then between the making of the directory and the first write.
 - `list` returns the newest run first, by `created_at`. Of two runs with the same time, the one with the larger ID is first.
 - One record that cannot be read as a record fails `list` for the whole workspace.
+- `list` goes through the entries of the registry in the order of their names, compared as JavaScript compares strings (by UTF-16 code unit, without a locale), and not in the order in which the file system lists the directory. Of two entries that are wrong, the list fails with the sentence of the one whose name is first, on every file system.
 
 ## The check of a record
 
