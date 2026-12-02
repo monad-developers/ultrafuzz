@@ -1,9 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
-import { DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
+import { DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Result } from "effect"
 import { Engine, FirstRetryDelayMs, WaitLimits, type WatchEvent, WatchLimits, type WatchLimitValues, type WatchRow, type WatchSelection } from "../src/engine"
-import type { Observation } from "../src/executor"
+import { CredentialsNotFound, type Executor, ExecutorFailure, type Observation, type StoreIdentity } from "../src/executor"
 import { settled } from "../src/reconciler"
 import type { StopSignal } from "../src/runtime"
 import { RunBusy } from "../src/store"
@@ -11,6 +11,7 @@ import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
 import {
   acceptedByAnAdapter,
+  type Cloud,
   completionRecordOf,
   DOCKER_TABLE,
   END_OF_A_WORKER,
@@ -27,6 +28,7 @@ import {
   unpublished,
   workspaceWithSource
 } from "./support/cloud"
+import { dockerRun } from "./support/docker"
 import * as it from "./support/effect"
 import { withWaitLimits, withWatchLimits } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
@@ -989,4 +991,153 @@ unlessRoot(live)("a watch redacts a secret of the host in the line of a run list
       `The run list could not be read (EACCES: permission denied, lstat '${root}/[REDACTED]/runs/20200101-000000-0badbad1/run.json'). The watch continues with the runs that it has.`,
       ""
     ])
+  }))
+
+const DAY = 24 * 60 * MINUTE
+
+const OLD_ON_DOCKER = "20261001-120000-00000001"
+const OLD_ON_MODAL = "20261001-120000-00000002"
+const ENDED_LATER = "20261001-120000-00000003"
+
+const decided = (home: string, decision: "accepted" | "declined") =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.writeFileString(
+      join(home, "automatic-cleanup.json"),
+      JSON.stringify({ schema: "ultrafuzz.automatic-cleanup.v2", decision, decided_at: "2026-11-01T00:00:00.000Z", timer: null })
+    ))
+
+const endedBefore = (ms: number, changes: Partial<RunRecord> & { readonly id: string }): RunRecord =>
+  dockerRun({
+    state: "finished",
+    status: "succeeded",
+    end: "completed",
+    exit_code: 0,
+    finished_at: new Date(Date.now() - ms).toISOString(),
+    collection: { state: "collected", path: "/packages/run", report: "/packages/run/raw/report.md" },
+    ...changes
+  })
+
+const onModal = (record: RunRecord): RunRecord => ({
+  ...record,
+  executor: { name: "modal", app: "ultrafuzz", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, volume_name: record.id, runtime_id: `sb-${record.id}`, volume_id: `vo-${record.id}` }
+})
+
+const storeOf = (record: RunRecord): StoreIdentity => ({ kind: record.executor.name === "modal" ? "modal-volume" : "docker-volume", name: record.executor.volume_name, id: `store-${record.id}`, createdAt: null })
+
+const storesOn = (platform: Cloud, answers: Partial<Pick<Executor, "inspectStore" | "removeStore">> = {}): Array<string> => {
+  const asked: Array<string> = []
+  platform.inspectStore = (record) =>
+    Effect.suspend(() => {
+      asked.push(`inspect ${record.id}`)
+      return answers.inspectStore?.(record) ?? Effect.succeed(Option.some(storeOf(record)))
+    })
+  platform.removeStore = (removal) =>
+    Effect.suspend(() => {
+      asked.push(`remove ${removal.record.id}`)
+      const { kind, name, id } = removal.expected
+      return answers.removeStore?.(removal) ?? Effect.succeed([{ kind, name, id, outcome: "deleted" }])
+    })
+  return asked
+}
+
+const CREDENTIALS_LINE = "The credentials of the modal executor were not found. Cleanup leaves the runs of that executor as they are."
+
+timed("with automatic cleanup accepted, a watch removes the store of an old ended Docker run and of an old ended Modal run in its first cycle, with one event for each, and leaves a run that is not old enough", () =>
+  Effect.gen(function*() {
+    const { home, cloud, modal, engine, registry } = yield* local
+    yield* decided(home, "accepted")
+    yield* registry.write(endedBefore(8 * DAY, { id: OLD_ON_DOCKER, label: "old-docker" }))
+    yield* registry.write(onModal(endedBefore(8 * DAY, { id: OLD_ON_MODAL, label: "old-modal" })))
+    yield* registry.write(endedBefore(6 * DAY, { id: ENDED_LATER, label: "young" }))
+    const asked = { docker: storesOn(cloud), modal: storesOn(modal) }
+    const { rows, events, lines, cycles } = yield* watched(engine, { once: true })
+    expect(events).toEqual(["old-docker StoreRemoved", "old-modal StoreRemoved"])
+    expect(asked).toEqual({ docker: [`inspect ${OLD_ON_DOCKER}`, `remove ${OLD_ON_DOCKER}`], modal: [`inspect ${OLD_ON_MODAL}`, `remove ${OLD_ON_MODAL}`] })
+    expect([rows, lines, cycles]).toEqual([[], [], 0])
+    const states = yield* Effect.forEach([OLD_ON_DOCKER, OLD_ON_MODAL, ENDED_LATER], (id) => Effect.map(registry.read(id), (run) => run.cleanup?.state), { concurrency: 1 })
+    expect(states).toEqual(["deleted", "deleted", undefined])
+    const again = yield* watched(engine, { once: true })
+    expect([again.events, asked.docker.length, asked.modal.length]).toEqual([[], 2, 2])
+  }))
+
+timed("without a decision about automatic cleanup and with a declined one, a watch loads no executor for a removal and removes nothing, on either executor", () =>
+  Effect.gen(function*() {
+    const { home, cloud, modal, engine, registry, requested } = yield* local
+    yield* registry.write(endedBefore(8 * DAY, { id: OLD_ON_DOCKER, label: "old-docker" }))
+    yield* registry.write(onModal(endedBefore(8 * DAY, { id: OLD_ON_MODAL, label: "old-modal" })))
+    const asked = { docker: storesOn(cloud), modal: storesOn(modal) }
+    const undecided = yield* watched(engine, { once: true })
+    yield* decided(home, "declined")
+    const declined = yield* watched(engine, { once: true })
+    expect([undecided.events, undecided.lines, declined.events, declined.lines]).toEqual([[], [], [], []])
+    expect([asked, requested]).toEqual([{ docker: [], modal: [] }, []])
+    expect([(yield* registry.read(OLD_ON_DOCKER)).cleanup, (yield* registry.read(OLD_ON_MODAL)).cleanup]).toEqual([undefined, undefined])
+  }))
+
+timed("a watch reads the decision about automatic cleanup in each cycle, and attempts the store of one run once: a failed removal and a run without credentials are not tried again in a later cycle, and a run that becomes old enough is removed then", () =>
+  Effect.gen(function*() {
+    const { home, cloud, modal, engine, launch, registry } = yield* local
+    yield* registry.write(endedBefore(8 * DAY, { id: OLD_ON_DOCKER, label: "refused" }))
+    yield* registry.write(onModal(endedBefore(8 * DAY, { id: OLD_ON_MODAL, label: "without-credentials" })))
+    yield* registry.write(endedBefore(7 * DAY - MINUTE / 2, { id: ENDED_LATER, label: "young" }))
+    const active = yield* launch({ repository: "example", label: "active" })
+    const asked = {
+      docker: storesOn(cloud, {
+        removeStore: ({ record, expected: { kind, name, id } }) =>
+          Effect.succeed([{ kind, name, id, ...(record.id === OLD_ON_DOCKER ? { outcome: "retained", error: "volume is in use" } as const : { outcome: "deleted" } as const) }])
+      }),
+      modal: storesOn(modal, { inspectStore: () => Effect.fail(new ExecutorFailure({ cause: new CredentialsNotFound({ message: "Modal credentials were not found." }) })) })
+    }
+    const seen: Array<ReadonlyArray<string>> = []
+    const accepted = Effect.orDie(Effect.provideService(decided(home, "accepted"), FileSystem.FileSystem, yield* FileSystem.FileSystem))
+    const { rows, events, lines, cycles } = yield* watched(engine, {
+      between: (cycle, soFar) =>
+        Effect.gen(function*() {
+          seen.push([...soFar])
+          if (cycle === 1) yield* accepted
+          if (cycle === 2) yield* timePasses(MINUTE)
+          if (cycle === 4) cloud.finish(active.id, { report: "# Report" })
+        })
+    })
+    expect(seen).toEqual([[], ["refused StoreRemovalFailed"], ["refused StoreRemovalFailed", "young StoreRemoved"], ["refused StoreRemovalFailed", "young StoreRemoved"]])
+    expect(events).toEqual(["refused StoreRemovalFailed", "young StoreRemoved", "active Ended", "active Collected"])
+    expect(asked).toEqual({
+      docker: [`inspect ${OLD_ON_DOCKER}`, `remove ${OLD_ON_DOCKER}`, `inspect ${ENDED_LATER}`, `remove ${ENDED_LATER}`],
+      modal: [`inspect ${OLD_ON_MODAL}`]
+    })
+    expect(lines).toEqual([progress("1. Not settled: 1."), CREDENTIALS_LINE])
+    expect([cycles, idsOf(rows), runsOf(rows).map(settled)]).toEqual([4, [active.id], [true]])
+    expect([(yield* registry.read(OLD_ON_DOCKER)).cleanup, (yield* registry.read(OLD_ON_MODAL)).cleanup]).toMatchObject([{ state: "failed", error: "volume is in use" }, undefined])
+  }))
+
+unlessRoot(timed)("a cleanup pass that fails as a whole is told once and does not end the watch: the run in work is collected in a later cycle", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, engine, launch } = yield* local
+    yield* decided(home, "accepted")
+    const run = yield* launch({ repository: "example", label: "watched" })
+    const asked = storesOn(cloud)
+    const runs = join(home, "runs")
+    yield* Effect.addFinalizer(() => Effect.ignore(fs.chmod(runs, 0o700)))
+    yield* fs.chmod(runs, 0o300)
+    const { rows, events, lines, cycles } = yield* watched(engine, {
+      selection: { _tag: "Ids", ids: [run.id] },
+      between: (cycle) => Effect.sync(() => cycle === 2 ? cloud.finish(run.id, { report: "# Report" }) : undefined)
+    })
+    expect(events).toEqual(["watched Ended", "watched Collected"])
+    expect(lines.map(withoutDetail)).toEqual(["The cleanup pass of this watch failed (...). The watch goes on.", progress("1. Not settled: 1.")])
+    expect([cycles, runsOf(rows).map(settled), asked]).toEqual([2, [true], []])
+  }))
+
+timed("a stop request that came before the cleanup pass of a cycle leaves the pass out", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, registry } = yield* local
+    yield* decided(home, "accepted")
+    yield* registry.write(endedBefore(8 * DAY, { id: OLD_ON_DOCKER, label: "old-docker" }))
+    const asked = storesOn(cloud)
+    const stop = yield* Deferred.make<StopSignal>()
+    yield* Deferred.succeed(stop, "SIGTERM")
+    const stopped = yield* watched(engine, { stop })
+    expect([stopped.events, stopped.lines, asked]).toEqual([[], [], []])
+    expect((yield* watched(engine, { once: true })).events).toEqual(["old-docker StoreRemoved"])
   }))

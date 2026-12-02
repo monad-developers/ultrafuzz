@@ -119,6 +119,8 @@ export interface Cloud {
   storeFailures: ReadonlyArray<StoreFailure>
   omitted: ReadonlyArray<OmittedOutput>
   observe: Executor["observe"]
+  inspectStore: Executor["inspectStore"]
+  removeStore: Executor["removeStore"]
   onPrepare: (record: RunRecord) => Effect.Effect<void, ExecutorFailure>
   onLaunch: (record: RunRecord) => Effect.Effect<void, LaunchNotStarted | LaunchUnconfirmed>
   onDownload: (record: RunRecord) => Effect.Effect<void, ExecutorFailure>
@@ -198,8 +200,8 @@ const makeCloud = Effect.gen(function*() {
             failures: [...cloud.storeFailures]
           })
         ),
-      inspectStore: neverAsked("inspectStore"),
-      removeStore: neverAsked("removeStore")
+      inspectStore: (record) => Effect.suspend(() => cloud.inspectStore(record)),
+      removeStore: (removal) => Effect.suspend(() => cloud.removeStore(removal))
     },
     records,
     reports,
@@ -220,6 +222,8 @@ const makeCloud = Effect.gen(function*() {
         cloud.observations++
         return cloud.observation ?? answerOfThePlatform(record)
       }),
+    inspectStore: neverAsked("inspectStore"),
+    removeStore: neverAsked("removeStore"),
     onPrepare: () => Effect.void,
     onLaunch: () => Effect.void,
     onDownload: () => Effect.void,

@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto"
 import { join, resolve } from "node:path"
 import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema } from "effect"
+import { remembered } from "./automatic-cleanup"
 import { redactText } from "./redaction"
 import { gitHubIdentity, Workspace } from "./config"
 import {
@@ -32,6 +33,7 @@ import {
   settled,
   type StatusFailure
 } from "./reconciler"
+import { type CleanedRun, Retention } from "./retention"
 import type { StopSignal } from "./runtime"
 import { type InputToStage, stagingOperations } from "./source"
 import { RunRegistry, type RunRegistryFailure } from "./store"
@@ -84,6 +86,7 @@ export type WatchEvent =
   | { readonly _tag: "CollectionFailed" | "PublicationFailed"; readonly run: RunRecord; readonly attempt: number; readonly attempts: number }
   | { readonly _tag: "GaveUpAfterFailedAttempts"; readonly run: RunRecord; readonly attempt: number; readonly attempts: number }
   | { readonly _tag: "GaveUpAfterFailedStatusChecks"; readonly run: RunRecord; readonly error: string }
+  | { readonly _tag: "StoreRemoved" | "StoreRemovalFailed"; readonly run: RunRecord; readonly cleaned: CleanedRun }
 
 export type WatchRow =
   | { readonly _tag: "Watched"; readonly id: string; readonly run: RunRecord; readonly gaveUp: boolean }
@@ -246,6 +249,7 @@ export class Engine extends Context.Service<Engine, {
       const catalog = yield* ProfileCatalog
       const executors = yield* ExecutorRegistry
       const reconciler = yield* RunReconciler
+      const retention = yield* Retention
       const sources = yield* stagingOperations
       const runsDirectory = join(absoluteHome, "runs")
       const files = Effect.provideService(FileSystem.FileSystem, fs)
@@ -581,7 +585,8 @@ export class Engine extends Context.Service<Engine, {
           options.onEvent === undefined ? Effect.void : Effect.forEach(events, options.onEvent, { concurrency: 1, discard: true })
         const rows = new Map<string, WatchedRun>()
         const reportedAsDamaged = new Set<string>()
-        const cycle = { first: true, listFailureReported: false, progressLineAt: 0 }
+        const attemptedByThisWatch = new Set<string>()
+        const cycle = { first: true, listFailureReported: false, passFailureReported: false, progressLineAt: 0 }
 
         const watchUnlessWatched = (found: { readonly id: string; readonly run: RunRecord | null; readonly startedBeforeTheWatch: boolean }): void => {
           const { id, run } = found
@@ -664,6 +669,29 @@ export class Engine extends Context.Service<Engine, {
           yield* tell(events)
         })
 
+        const storeEvents = Effect.fn("Engine.storeEvents")(function*(cleaned: CleanedRun) {
+          if (cleaned.outcome !== "deleted" && cleaned.outcome !== "failed") return
+          const removed = cleaned.outcome === "deleted"
+          const run = yield* Effect.orElseSucceed(usableRecord(cleaned.id), () => null)
+          if (run !== null) return yield* tell([{ _tag: removed ? "StoreRemoved" : "StoreRemovalFailed", run, cleaned }])
+          yield* Console.error(`Run ${cleaned.id}: cleanup ${removed ? "removed the store" : "could not remove the store"}, and the record cannot be read now.`)
+        })
+
+        const automaticCleanup = Effect.gen(function*() {
+          const decision = yield* remembered.pipe(files, Effect.provideService(WorkspaceHome, absoluteHome))
+          if (!Option.exists(decision, (known) => known.decision === "accepted")) return
+          const pass = yield* retention.cleanup({ dryRun: false, attempted: attemptedByThisWatch, stopRequested })
+          yield* Effect.forEach(pass.selected, storeEvents, { concurrency: 1, discard: true })
+          cycle.passFailureReported = false
+        })
+
+        const cleanupPass = Effect.catch(defectAsFailure(automaticCleanup), (failure) =>
+          Effect.suspend(() => {
+            const told = cycle.passFailureReported
+            cycle.passFailureReported = true
+            return told ? Effect.void : Console.error(`The cleanup pass of this watch failed (${redactedSentence(failure)}). The watch goes on.`)
+          }))
+
         if (selection._tag === "Ids") {
           for (const id of selection.ids) {
             if (!isRunId(id)) return yield* failed(RUN_ID_REFUSED)
@@ -678,6 +706,7 @@ export class Engine extends Context.Service<Engine, {
             if (yield* stopRequested) break
             yield* refresh(row)
           }
+          if (!(yield* stopRequested)) yield* cleanupPass
           for (const row of rows.values()) yield* adoptRegistryChanges(row)
           const left = [...rows.values()].filter(isOpen)
           if (options.once || (yield* stopRequested) || left.length === 0) break
@@ -698,5 +727,5 @@ export class Engine extends Context.Service<Engine, {
     })
   )
 
-  static readonly layer = Layer.provide(Engine.layerOverReconciler, RunReconciler.layer)
+  static readonly layer = Layer.provide(Engine.layerOverReconciler, Layer.merge(RunReconciler.layer, Retention.layer))
 }

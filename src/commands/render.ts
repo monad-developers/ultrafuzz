@@ -81,45 +81,66 @@ const collectedText = (run: RunRecord): string => {
 }
 
 interface WatchChange {
-  readonly type: "started" | "ended" | "collected" | "collection_failed" | "published" | "publication_failed" | "gave_up"
+  readonly type: "started" | "ended" | "collected" | "collection_failed" | "published" | "publication_failed" | "gave_up" | "store_removed" | "store_removal_failed"
   readonly text: string
-  readonly failure: { readonly attempt: number; readonly attempts: number; readonly error: string | null } | { readonly error: string } | Record<never, never>
+  readonly detail:
+    | { readonly attempt: number; readonly attempts: number; readonly error: string | null }
+    | { readonly error: string }
+    | { readonly store: CleanedRun["store"]; readonly report_lost: boolean }
+    | { readonly store: CleanedRun["store"]; readonly error: string | null }
+    | Record<never, never>
 }
+
+const storeText = (run: CleanedRun): string => run.store === null ? "the store" : `${run.store.kind} ${run.store.name}`
+
+const REPORT_IS_LOST = "NOT COLLECTED: the report is lost"
 
 const watchChange = (event: WatchEvent): WatchChange => {
   const { run } = event
   switch (event._tag) {
     case "Started":
-      return { type: "started", text: "started", failure: {} }
+      return { type: "started", text: "started", detail: {} }
     case "Ended":
-      return { type: "ended", text: `ended (${run.end})`, failure: {} }
+      return { type: "ended", text: `ended (${run.end})`, detail: {} }
     case "Collected":
-      return { type: "collected", text: collectedText(run), failure: {} }
+      return { type: "collected", text: collectedText(run), detail: {} }
     case "Published":
-      return { type: "published", text: `published: ${run.publication.pr_url}`, failure: {} }
+      return { type: "published", text: `published: ${run.publication.pr_url}`, detail: {} }
     case "CollectionFailed":
       return {
         type: "collection_failed",
         text: `collection failed (attempt ${event.attempt} of ${event.attempts}): ${run.collection.error ?? "unknown error"}`,
-        failure: { attempt: event.attempt, attempts: event.attempts, error: failedStepError(run) }
+        detail: { attempt: event.attempt, attempts: event.attempts, error: failedStepError(run) }
       }
     case "PublicationFailed":
       return {
         type: "publication_failed",
         text: `publication failed (attempt ${event.attempt} of ${event.attempts}): ${run.publication.error ?? "unknown error"}`,
-        failure: { attempt: event.attempt, attempts: event.attempts, error: failedStepError(run) }
+        detail: { attempt: event.attempt, attempts: event.attempts, error: failedStepError(run) }
       }
     case "GaveUpAfterFailedAttempts":
       return {
         type: "gave_up",
         text: `gave up after ${event.attempt} failed attempts; use collect to try again`,
-        failure: { attempt: event.attempt, attempts: event.attempts, error: failedStepError(run) }
+        detail: { attempt: event.attempt, attempts: event.attempts, error: failedStepError(run) }
       }
     case "GaveUpAfterFailedStatusChecks":
       return {
         type: "gave_up",
         text: `gave up, the status check failed for too long: ${event.error}`,
-        failure: event.error ? { error: event.error } : {}
+        detail: event.error ? { error: event.error } : {}
+      }
+    case "StoreRemoved":
+      return {
+        type: "store_removed",
+        text: `store removed: ${storeText(event.cleaned)}${event.cleaned.report_lost ? `${COLUMN_GAP}${REPORT_IS_LOST}` : ""}`,
+        detail: { store: event.cleaned.store, report_lost: event.cleaned.report_lost }
+      }
+    case "StoreRemovalFailed":
+      return {
+        type: "store_removal_failed",
+        text: `store removal failed: ${event.cleaned.error ?? "unknown error"}`,
+        detail: { store: event.cleaned.store, error: event.cleaned.error ?? null }
       }
     default:
       return event satisfies never
@@ -130,7 +151,7 @@ export const watchEventResult = (event: WatchEvent, at: string) => {
   const change = watchChange(event)
   return {
     command: "watch",
-    fields: { type: change.type, at, ...watchRunFields(event.run), ...change.failure },
+    fields: { type: change.type, at, ...watchRunFields(event.run), ...change.detail },
     text: `${runIdentity(event.run)}${COLUMN_GAP}${change.text}`
   }
 }
@@ -182,14 +203,12 @@ export const watchSummary = (rows: ReadonlyArray<WatchRow>, at: string) => {
   }
 }
 
-const storeText = (run: CleanedRun): string => run.store === null ? "the store" : `${run.store.kind} ${run.store.name}`
-
 const cleanedText = (run: CleanedRun): string => {
   switch (run.outcome) {
     case "would-delete":
       return `would delete ${storeText(run)}${run.report_lost ? `${COLUMN_GAP}NOT COLLECTED: the report will be lost` : ""}`
     case "deleted":
-      return `deleted ${storeText(run)}${run.report_lost ? `${COLUMN_GAP}NOT COLLECTED: the report is lost` : ""}`
+      return `deleted ${storeText(run)}${run.report_lost ? `${COLUMN_GAP}${REPORT_IS_LOST}` : ""}`
     case "absent":
       return "absent: the executor has no store of this run"
     case "kept":
