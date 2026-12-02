@@ -23,12 +23,18 @@ const live = it.liveLayer(Layer.mergeAll(Layer.provide(Git.layer, Subprocess.lay
 
 const SOURCE = "https://github.com/owner/source"
 
-const recordOfRun = (repository: string | null, source: string): RunRecord => {
+const recordOfRun = (script: Script): RunRecord => {
   const record = {
     id: ID,
     label: "baseline",
-    source: { repository: source, commit: "a".repeat(40) },
-    publication: { state: "pending", repository, branch: BRANCH, path: RUN_DIRECTORY, pr_url: null }
+    source: { repository: script.source ?? SOURCE, commit: "a".repeat(40) },
+    publication: {
+      state: "pending",
+      repository: script.repository === undefined ? "owner/results" : script.repository,
+      branch: script.branch ?? BRANCH,
+      path: RUN_DIRECTORY,
+      pr_url: null
+    }
   }
   if (!isTrustedAsRecordToPublish(record)) throw new TypeError("The record of the test lacks what the publisher reads.")
   return record
@@ -51,6 +57,7 @@ const pull = (number: number, status: PullRequest["status"] = "open", baseBranch
 interface Script {
   readonly repository?: string | null
   readonly source?: string
+  readonly branch?: string
   readonly nameOnGitHub?: string
   readonly isPrivate?: boolean
   readonly defaultBranch?: string
@@ -127,7 +134,7 @@ const resultsRepository = Effect.gen(function*() {
           })
       })
     )
-    const record = recordOfRun(script.repository === undefined ? "owner/results" : script.repository, script.source ?? SOURCE)
+    const record = recordOfRun(script)
     return Effect.flatMap(Publisher, (publisher) => publisher.publish({ record, packageDirectory })).pipe(
       Effect.provide(Layer.provide(
         Publisher.layer,
@@ -398,6 +405,20 @@ live("a record whose results repository is the audited repository of its run, in
     }
     expect(yield* fixtureGit(["ls-remote", "--heads", results.remote], results.root)).not.toContain(BRANCH)
     expect(yield* results.leftInTemporary).toEqual([])
+  }))
+
+live("a record of the audited repository that fails a check of the record itself is refused with the sentence of that check, before GitHub is asked anything", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const rows: ReadonlyArray<readonly [script: Script, sentence: string]> = [
+      [{ source: "owner/results", repository: null }, "No results repository is recorded for this run. Set results_repository in ultrafuzz.toml and launch with --publish."],
+      [{ source: "owner/results", repository: "https://github.com/owner/results" }, "Results repository must be owner/name"],
+      [{ source: "owner/results", branch: "ultrafuzz/another-run" }, "Publication branch or directory does not match the run identity"]
+    ]
+    for (const [script, sentence] of rows) {
+      const refused = yield* results.publishWith(script)
+      expect([refused.answer, refused.calls]).toEqual([`PublicationFailed: ${sentence}`, []])
+    }
   }))
 
 live("a results repository that GitHub answers under the name of the audited repository of the run is refused after the view, before the privacy check and the clone", () =>
