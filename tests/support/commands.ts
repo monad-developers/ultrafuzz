@@ -1,14 +1,12 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { join } from "node:path"
 import { Cause, Console, Effect, Exit, FileSystem, Layer } from "effect"
-import { CliOutput, Command, type HelpDoc } from "effect/cli"
 import { TestConsole } from "effect/testing"
-import { commandLine, commandTree, parserServices } from "../../src/command-line"
+import { commandLine } from "../../src/command-line"
 import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchUnconfirmed } from "../../src/executor"
-import { OutputFormatInUse } from "../../src/output"
 import { PublicationFailed, Publisher } from "../../src/publish"
 import { ProcessExit } from "../../src/runtime"
-import { type RunRecord, VERSION } from "../../src/types"
+import type { RunRecord } from "../../src/types"
 import { printed } from "./effect"
 import { gitOfThisMachine } from "./platform-fakes"
 import { neverStopped } from "./stop"
@@ -94,30 +92,27 @@ export const writeRecord = Effect.fn("writeRecord")(function*(home: string, reco
   yield* (yield* registryAt(home)).write(record)
 })
 
-const helpOf = Effect.fn("helpOf")(function*(path: ReadonlyArray<string>) {
-  const shown: Array<HelpDoc.HelpDoc> = []
-  const recorder = CliOutput.layerPresenter({
-    present: (event) =>
-      Effect.sync(() => {
-        if (event._tag === "Help") shown.push(event.helpDoc)
-      })
-  })
-  const services = Layer.mergeAll(recorder, parserServices, OutputFormatInUse.guessedFromRawArguments([]))
-  yield* Effect.provide(Command.runWith(commandTree, { version: VERSION })([...path, "--help"]), services)
-  const [doc] = shown
-  return doc === undefined ? yield* Effect.die(new Error(`The command tree showed no help for ${path.join(" ")}.`)) : doc
-})
+const helpOf = (path: ReadonlyArray<string>) => Effect.map(commandLineRun([...path, "--help"]), (shown) => shown.out)
+
+const sectionOf = (help: string, title: string): ReadonlyArray<string> => {
+  const lines = help.split("\n")
+  const start = lines.indexOf(title)
+  return start < 0 ? [] : lines.slice(start + 1, lines.indexOf("", start))
+}
 
 export interface DocumentedFlag {
   readonly name: string
   readonly takesValue: boolean
 }
 
-const documented = (flags: ReadonlyArray<HelpDoc.FlagDoc>): Array<DocumentedFlag> =>
-  flags.map((flag) => ({ name: `--${flag.name}`, takesValue: flag.type !== "[=boolean]" }))
+const documented = (line: string): DocumentedFlag => {
+  const [signature = ""] = line.trim().split(/ {2,}/)
+  const [name = ""] = signature.split(/[, ]/)
+  return { name, takesValue: !signature.endsWith("[=boolean]") }
+}
 
-export const commandsOfTheTree: ReadonlyArray<string> = commandTree.subcommands.flatMap((group) => group.commands.map((command) => command.name))
+export const commandsOfTheTree = Effect.map(helpOf([]), (help) => sectionOf(help, "SUBCOMMANDS").map((line) => line.trim().split(" ")[0] ?? ""))
 
-export const flagsOfCommand = (command: string) => Effect.map(helpOf([command]), (doc) => documented(doc.flags))
+export const flagsOfCommand = (command: string) => Effect.map(helpOf([command]), (help) => sectionOf(help, "FLAGS").map(documented))
 
-export const globalFlagsOfTheTree = Effect.map(helpOf([]), (doc) => documented(doc.globalFlags ?? []))
+export const globalFlagsOfTheTree = Effect.map(helpOf([]), (help) => sectionOf(help, "GLOBAL FLAGS").map(documented))

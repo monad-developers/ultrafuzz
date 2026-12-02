@@ -260,9 +260,10 @@ live("docs/cli.md has a table row for every command and, for every flag of the c
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const reference = yield* fs.readFileString(join(ROOT, "docs/cli.md"))
-    expect(commandsOfTheTree).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "cancel", "recover", "profiles"])
-    for (const command of commandsOfTheTree) expect(reference).toContain(`| \`${command}`)
-    const ofCommands = yield* Effect.forEach(commandsOfTheTree, flagsOfCommand, { concurrency: 1 })
+    const commands = yield* commandsOfTheTree
+    expect(commands).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "cancel", "recover", "profiles"])
+    for (const command of commands) expect(reference).toContain(`| \`${command}`)
+    const ofCommands = yield* Effect.forEach(commands, flagsOfCommand, { concurrency: 1 })
     const flags = new Set([...(yield* globalFlagsOfTheTree), ...ofCommands.flat()].map((flag) => flag.name))
     expect(flags.size).toBeGreaterThan(15)
     for (const flag of flags) expect(new RegExp(`(\\| |^Global options:.*)\`${flag}(?![a-z-])`, "m").test(reference) ? "" : flag).toBe("")
