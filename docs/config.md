@@ -60,10 +60,11 @@ The harness selects the provider of the model. Each provider has one harness, an
 | `opencode` | OpenRouter | `api-key` | `openrouter.key_env` | `OPENROUTER_API_KEY` |
 | `codex` | OpenAI API | `api-key` | `openai.key_env` | `CODEX_API_KEY` |
 | `claude-code` | Anthropic API | `api-key` | `anthropic.key_env` | `ANTHROPIC_API_KEY` |
+| `claude-code` | Claude subscription | `subscription` | `anthropic.token_env` | `CLAUDE_CODE_OAUTH_TOKEN` |
 
 Codex and Claude Code do not run through OpenRouter. A file or a command line that pairs `codex` or `claude-code` with an OpenRouter model ID is refused at launch. Either set `harness = "opencode"` and keep the model and the key, or give the model ID as the OpenAI API or the Anthropic API names it and add the `[openai]` or the `[anthropic]` table.
 
-**Provider tables.** `[openrouter]`, `[openai]` and `[anthropic]` are optional. Each has one key, `key_env`, the name of the environment variable on the host that holds the API key of that provider. The file holds the name and never the key: a value that is not a variable name is refused. The template of `init` has the three tables with `OPENROUTER_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`.
+**Provider tables.** `[openrouter]`, `[openai]` and `[anthropic]` are optional. Each has the key `key_env`, the name of the environment variable on the host that holds the API key of that provider. `[anthropic]` also takes `token_env`, the name of the variable that holds the token of a Claude subscription, and it needs at least one of the two keys. The other two tables do not take `token_env`. The file holds the name and never the key or the token: a value that is not a variable name is refused. The template of `init` has the three tables with `OPENROUTER_API_KEY`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`, and `token_env` as a line that is switched off.
 
 ```toml
 [openrouter]
@@ -74,9 +75,10 @@ key_env = "OPENAI_API_KEY" # Used by the harness "codex".
 
 [anthropic]
 key_env = "ANTHROPIC_API_KEY" # Used by the harness "claude-code".
+# token_env = "CLAUDE_CODE_OAUTH_TOKEN" # For the auth mode "subscription".
 ```
 
-A launch reads only the variable of the route of its harness, and only that key reaches the worker, under the variable name of the last column. So a launch with `codex` needs the `[openai]` table and not the other two. `--key-env <name>` at launch names the variable for that run and is used instead of the table, so a launch with `--key-env` needs no provider table.
+A launch reads only the variable of its route, and only that credential reaches the worker, under the variable name of the last column. So a launch with `codex` needs the `[openai]` table and not the other two, and a launch of `claude-code` with a subscription reads `token_env` and not `key_env`. `--key-env <name>` at launch names the variable for that run and is used instead of the key of the table, so a launch with `--key-env` needs no provider table. With the auth mode `subscription` the variable that `--key-env` names holds the token.
 
 **Model ID.** `model` and `--model` take the ID in the form of the provider of the harness. The text is recorded as it was written. The check looks at the form only, and no model catalog is asked.
 
@@ -84,7 +86,16 @@ A launch reads only the variable of the route of its harness, and only that key 
 - `codex`: the ID as the OpenAI API names the model. It has no `/`.
 - `claude-code`: the ID as the Anthropic API names the model, for example `claude-sonnet-5-5`, or an alias of Claude Code. It has no `/`.
 
-**Auth mode.** `auth` under `[defaults]`, or `--auth` at launch, is `api-key` or `subscription`. Without it the mode is `api-key`. Each harness offers `api-key` only, so `subscription` is refused at launch.
+**Auth mode.** `auth` under `[defaults]`, or `--auth` at launch, is `api-key` or `subscription`. Without it the mode is `api-key`. `claude-code` offers both modes. `opencode` and `codex` offer `api-key` only, so `subscription` is refused at launch for them.
+
+**Claude subscription.** Claude Code can run on a Claude subscription in place of an API key. Ultrafuzz has no login for it: it takes a token that exists and gives it to the run.
+
+1. Run `claude setup-token` on a machine with a browser. The command needs a paid Claude plan. It prints a token and stores it nowhere.
+2. Put the token into an environment variable of the host, for example `CLAUDE_CODE_OAUTH_TOKEN`.
+3. Name that variable as `token_env` in the `[anthropic]` table, or with `--key-env` at launch.
+4. Launch with `--harness claude-code --auth subscription`, or set `harness = "claude-code"` and `auth = "subscription"` under `[defaults]`.
+
+The token is long-lived: Anthropic documents a life of one year. Ultrafuzz does not make, renew or refresh it, and a run does not get a new one when it ends early or is refused. When the token has ended or was revoked, the run fails in Claude Code and its evidence is collected: make a new token and launch a new run. Ultrafuzz never reads `~/.claude/.credentials.json`, the file of an interactive login, and gives the worker no such file. The run gets the token as `CLAUDE_CODE_OAUTH_TOKEN` and gets no `ANTHROPIC_API_KEY`, also when `key_env` is set, because Claude Code would use the API key first. The bare mode of Claude Code (`--bare`) does not read `CLAUDE_CODE_OAUTH_TOKEN`; the worker starts Claude Code without that mode. The cost of such a run is an estimate and no charge: see [Result package](results.md).
 
 **Effort.** `effort` and `--effort` are given to the harness as written. Codex gets the value as `model_reasoning_effort` in its configuration, and Claude Code gets it as its `--effort` argument.
 
@@ -95,6 +106,8 @@ A launch reads only the variable of the route of its harness, and only that key 
 | The harness does not offer the auth mode. | `The harness codex does not offer the auth mode subscription. It offers: api-key.` |
 | The provider table is absent and `--key-env` is not given. | `Credential source openai.key_env is not configured. Add an [openai] table with key_env to ultrafuzz.toml, or pass --key-env at launch.` |
 | The variable is unset or empty. | `Set OPENAI_API_KEY to an OpenAI API key.` |
+| `claude-code` with `subscription`, without `token_env` and without `--key-env`. | `Credential source anthropic.token_env is not configured. Add an [anthropic] table with token_env to ultrafuzz.toml, or pass --key-env at launch.` |
+| `claude-code` with `subscription`, and the token variable is unset or empty. | `Set CLAUDE_CODE_OAUTH_TOKEN to a token from claude setup-token.` |
 | `codex` or `claude-code` with an ID that has a `/`. | `Model openai/example is an OpenRouter model ID. OpenRouter models run with the harness opencode. The harness codex runs OpenAI models: give the model ID as the OpenAI API names it.` |
 | `opencode` with an ID that is not a vendor, a `/` and a model, after an optional prefix `openrouter/`: `example`, `vendor/` or `openrouter/example`. | `Model example is not an OpenRouter model ID: OpenRouter IDs have the form vendor/model. OpenAI models run with the harness codex, and Anthropic models run with the harness claude-code.` |
 | `opencode` with an ID that has only the prefix `openrouter/` before its model: `openrouter/auto`. | The sentence above, and then: `The prefix openrouter/ is not counted as the vendor: a model of the vendor openrouter is written openrouter/openrouter/auto.` |

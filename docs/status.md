@@ -21,6 +21,7 @@ Not done:
 
 - Real runs have completed only with OpenCode on Modal: three of `v2/pareto`, one of `v2/property-specification-collaborative` and one of `v2/stateful-fuzzing`. No real run has completed on Docker, or with Claude Code or Codex.
 - No real run of `v2/pareto` has completed on Codex or on Claude Code. Not shown by a run: that Codex offers its agent tools in `codex exec` and accepts the agent settings of the profile, that a Claude Code lead session waits for 20 foreground subagents, and that a coordinating session follows the delegation reference of the skill. See [Pareto v2](profiles.md#pareto-v2-work-in-progress).
+- The Claude subscription route is unproven by a real run. No run has used a token of `claude setup-token`, and no test calls Anthropic. Not shown by a run: that the pinned Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` in the new home that the worker makes, that the continuation works with the same token, whether Claude Code reports a cost for such a session, and what it prints for a token that has ended.
 - No real run of Codex on the OpenAI API or of Claude Code on the Anthropic API has completed, and no test calls either API. Not shown by a run: that the pinned Codex signs in with the key in `CODEX_API_KEY` under the configuration that the worker writes, that the pinned Claude Code signs in with `ANTHROPIC_API_KEY`, that the continuation (`codex exec resume`, `claude --resume`) works with the same key, and what each harness prints for a wrong key.
 - No real run has used the Recon fuzzer. The build of the worker image and the Worker image workflow start `recon` and `recon-generate` with `--help`. The base of the image moved to Debian 13 for this, and no build on the new base is recorded here yet. The workflow step that fuzzes a small project fails until its three commit values are set. See [Tools in the worker image](worker-image.md).
 - No real run has reached its time limit. The collection of such a run is not tested.
@@ -35,7 +36,7 @@ Each provider has one harness: OpenCode runs OpenRouter models, Codex runs OpenA
 
 - `harness = "opencode"`, with the model and the `[openrouter]` table as they are.
 - `harness = "codex"`, the model ID as the OpenAI API names it, and an `[openai]` table with `key_env`.
-- `harness = "claude-code"`, the model ID as the Anthropic API names it, and an `[anthropic]` table with `key_env`.
+- `harness = "claude-code"`, the model ID as the Anthropic API names it, and an `[anthropic]` table with `key_env`, or with `token_env` and `auth = "subscription"` for a Claude subscription.
 
 A file without an `[openrouter]` table loads. A launch needs only the table of the provider of its harness. A Codex run records its tokens and no cost: see [Result package](results.md). [Model routes](config.md#model-routes) has the details.
 
@@ -44,7 +45,7 @@ A file without an `[openrouter]` table loads. A launch needs only the table of t
 The specification describes these items. This release does not have them:
 
 - Installable plugin packages and the plugin commands. The executors and the publisher are part of this package.
-- ChatGPT and Claude subscription routes. The configuration and the command line accept the auth mode `subscription`, and a launch refuses it for every harness.
+- The ChatGPT subscription route. The configuration and the command line accept the auth mode `subscription`, and a launch refuses it for `codex` and for `opencode`.
 - Launch retry with a request ID.
 - The `config`, `show` and `logs` commands.
 - The extra outcome states. A run has `state`, `status` and `end` only.
