@@ -1823,6 +1823,14 @@ test("a sandbox or a Volume that Modal cannot be asked for fails the removal and
     noSandboxAnswer.modal.pollFailure = grpcFailure(14, "UNAVAILABLE: connection refused")
     expect((yield* Effect.flip(noSandboxAnswer.executor.removeStore({ record: noSandboxAnswer.run, expected: VOLUME }))).message).toContain("UNAVAILABLE")
     expect([noSandboxAnswer.modal.volumeRequests, noSandboxAnswer.modal.deletesById]).toEqual([[], []])
+    const noVolumeAnswer = yield* endedRunWithStore
+    noVolumeAnswer.modal.volumeFailure = grpcFailure(7, "PERMISSION_DENIED: the Volume cannot be read")
+    const unanswered = [
+      yield* Effect.flip(noVolumeAnswer.executor.inspectStore(noVolumeAnswer.run)),
+      yield* Effect.flip(noVolumeAnswer.executor.removeStore({ record: noVolumeAnswer.run, expected: VOLUME }))
+    ]
+    expect(unanswered.map((failure) => [failure._tag, failure.message.includes("PERMISSION_DENIED")])).toEqual([["ExecutorFailure", true], ["ExecutorFailure", true]])
+    expect([noVolumeAnswer.modal.volumeRequests.length, noVolumeAnswer.modal.deletesById, noVolumeAnswer.modal.stores.has(ID)]).toEqual([2, [], true])
     const { executor, modal } = yield* modalWorld
     for (const failure of [yield* Effect.flip(executor.inspectStore(DOCKER_RECORD)), yield* Effect.flip(executor.removeStore({ record: DOCKER_RECORD, expected: VOLUME }))]) {
       expect(failure.message).toBe(`Run ${ID} belongs to the docker executor, not Modal.`)

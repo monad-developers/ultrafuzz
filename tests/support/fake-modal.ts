@@ -367,6 +367,7 @@ export class FakeModal {
   terminateFailure: Error | undefined
   secretFailure: Error | undefined
   deleteFailure: Error | undefined
+  volumeFailure: Error | undefined
   createFailure: ((params: SandboxCreateParams) => Error | undefined) | undefined
   copyWait: Promise<void> | undefined
   helperStop: Promise<void> | undefined
@@ -525,6 +526,7 @@ export class FakeModal {
   readonly volumes = {
     fromName: async (name: string, params?: { readonly createIfMissing?: boolean }) => {
       this.volumeRequests.push({ name, params })
+      if (this.volumeFailure) throw this.volumeFailure
       if (!this.stores.has(name)) {
         if (!params?.createIfMissing) throw new sdk.NotFoundError(`Volume '${name}' not found`)
         this.store(name)
