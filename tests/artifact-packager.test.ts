@@ -7,6 +7,7 @@ import { Clock, Effect, FileSystem, PlatformError } from "effect"
 import { parse } from "yaml"
 import { collectedOutputs, finishedRecord, packaged, redactedInPlace } from "./support/artifacts"
 import * as it from "./support/effect"
+import { listedLastNameFirst } from "./support/listing"
 import { TestTime } from "./support/time"
 
 const live = it.liveLayer(BunFileSystem.layer)
@@ -76,6 +77,16 @@ live("a credential store at a place whose files the package must hold is left ou
     expect(result.omitted).toEqual(stores.map((path) => ({ path, reason: "credential store excluded" })).sort((a, b) => a.path.localeCompare(b.path)))
     expect(yield* filesBelow(destination)).toEqual([...kept, "prompt.txt", "raw/report.md", "raw/transcript.jsonl", "run.yml", "usage.yml"].sort())
     expect(parse(yield* (yield* FileSystem.FileSystem).readFileString(join(destination, "run.yml"))).omitted).toEqual(result.omitted)
+  }))
+
+live("two files whose names are equal for the collation are listed in omitted in the order of their code units, not in the order in which the file system lists them", () =>
+  Effect.gen(function*() {
+    const { source, destination } = yield* collectedOutputs
+    const equalForTheCollation = ["raw/notes/a.bin", "raw/notes/a\u200b.bin"]
+    expect(equalForTheCollation[0]?.localeCompare(equalForTheCollation[1] ?? "")).toBe(0)
+    for (const path of equalForTheCollation) yield* put(join(source, path), new Uint8Array([0, 1, 2]))
+    const result = yield* Effect.provide(packaged({ source, destination }), listedLastNameFirst)
+    expect(result.omitted.map((item) => item.path)).toEqual(equalForTheCollation)
   }))
 
 live("a mandatory artifact that cannot be packaged refuses the whole package, each in its own words", () =>
