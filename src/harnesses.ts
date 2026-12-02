@@ -6,7 +6,17 @@ import { absurd, Clock, Context, Effect, FileSystem, Option, Predicate, Result, 
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
 import { LOGIN_FILE, LOGIN_FILE_LIMIT_BYTES, tokenValuesOf } from "./codex-login"
 import type { ExportChildFailure, FileStep } from "./export-child"
-import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, notRegularFile, OWNER_ONLY_FILE, readSmallRegularFile, textWithByteOrderMarkKept } from "./files"
+import {
+  copyOneFileOrLink,
+  failInSystemWords,
+  FileSystemFailure,
+  ifPresent,
+  notRegularFile,
+  OWNER_ONLY_FILE,
+  readSmallRegularFile,
+  TEMPORARY_FILE_REMOVAL_LIMIT,
+  textWithByteOrderMarkKept
+} from "./files"
 import {
   adapterOf,
   fieldOf,
@@ -290,14 +300,51 @@ interface SessionExportRun {
   readonly write: (steps: ReadonlyArray<FileStep>) => Effect.Effect<void, FileSystemFailure | ExportChildFailure>
 }
 
-const readSessionStore = (databasePath: string, snapshotPath: string) =>
+const COPY_CHUNK_BYTES = 1024 * 1024
+
+const copiedFromRegularFile = Effect.fn("Harnesses.copiedFromRegularFile")(
+  function*(from: string, to: string) {
+    const fs = yield* FileSystem.FileSystem
+    const seen = yield* ifPresent(fs.lstat(from))
+    if (Option.isNone(seen)) return false
+    if (seen.value.type !== "File") return yield* notRegularFile(from)
+    const source = yield* fs.open(from, { flag: "r+", noFollow: true })
+    if ((yield* source.stat).type !== "File") return yield* notRegularFile(from)
+    const copy = yield* fs.open(to, { flag: "wx", mode: OWNER_ONLY_FILE })
+    for (;;) {
+      const chunk = yield* source.readAlloc(COPY_CHUNK_BYTES)
+      if (Option.isNone(chunk)) return true
+      yield* copy.writeAll(chunk.value)
+    }
+  },
+  Effect.scoped,
+  failInSystemWords
+)
+
+const DATABASE_FILE = "opencode.db"
+const FILES_THAT_HOLD_THE_SESSIONS = ["", "-journal", "-wal"]
+
+const privateCopyOfSessionStore = Effect.fn("Harnesses.privateCopyOfSessionStore")(function*(databasePath: string, besideSnapshot: string) {
+  const fs = yield* FileSystem.FileSystem
+  const directory = yield* Effect.acquireRelease(
+    failInSystemWords(fs.makeTempDirectory({ directory: besideSnapshot, prefix: "opencode-store-" })),
+    (made) => fs.remove(made, { recursive: true, force: true }).pipe(Effect.timeoutOption(TEMPORARY_FILE_REMOVAL_LIMIT), Effect.ignore)
+  )
+  const copy = join(directory, DATABASE_FILE)
+  for (const suffix of FILES_THAT_HOLD_THE_SESSIONS) {
+    const copied = yield* copiedFromRegularFile(`${databasePath}${suffix}`, `${copy}${suffix}`)
+    if (!copied && suffix === "") return Option.none<string>()
+  }
+  return Option.some(copy)
+})
+
+const readSessionStore = (copyPath: string, snapshotPath: string) =>
   Effect.acquireUseRelease(
-    Effect.try({ try: () => new Database(databasePath, { readonly: true }), catch: (cause) => new Thrown({ cause }) }),
+    Effect.try({ try: () => new Database(copyPath), catch: (cause) => new Thrown({ cause }) }),
     (database) =>
       Effect.gen(function*() {
         const fs = yield* FileSystem.FileSystem
         const asked = <A>(question: () => A) => Effect.try({ try: question, catch: (cause) => new Thrown({ cause }) })
-        yield* asked(() => database.exec("PRAGMA busy_timeout = 3000"))
         yield* failInSystemWords(fs.writeFile(snapshotPath, yield* asked(() => database.serialize())))
         const sessions = yield* asked(() => database.query<unknown, []>("SELECT id FROM session").all())
         const parts = yield* asked(() =>
@@ -311,24 +358,17 @@ const readSessionStore = (databasePath: string, snapshotPath: string) =>
     (database) => Effect.sync(() => database.close())
   )
 
-const FILES_THAT_SQLITE_OPENS = ["", "-journal", "-wal", "-shm"]
-
-const sessionStoreIsThere = Effect.fn("Harnesses.sessionStoreIsThere")(function*(databasePath: string) {
-  const fs = yield* FileSystem.FileSystem
-  if (Option.isNone(yield* ifPresent(fs.lstat(databasePath)))) return false
-  for (const suffix of FILES_THAT_SQLITE_OPENS) {
-    const path = `${databasePath}${suffix}`
-    const seen = yield* ifPresent(fs.lstat(path))
-    if (Option.isSome(seen) && seen.value.type !== "File") return yield* notRegularFile(path)
-  }
-  return true
-}, failInSystemWords)
+const sessionStoreOf = Effect.fn("Harnesses.sessionStoreOf")(function*(databasePath: string, storeOfWorker: string) {
+  const copy = yield* privateCopyOfSessionStore(databasePath, storeOfWorker)
+  if (Option.isNone(copy)) return Option.none()
+  return Option.some(yield* readSessionStore(copy.value, join(storeOfWorker, "opencode.snapshot.sqlite")))
+}, Effect.scoped)
 
 const exportOpenCodeSessions = Effect.fn("Harnesses.exportOpenCodeSessions")(function*(run: SessionExportRun, destination: string) {
   const { context } = run
-  const databasePath = join(context.dataHome, "opencode", "opencode.db")
-  if (!(yield* sessionStoreIsThere(databasePath))) return Option.none<Usage>()
-  const store = yield* readSessionStore(databasePath, join(dirname(context.home), "opencode.snapshot.sqlite"))
+  const found = yield* sessionStoreOf(join(context.dataHome, "opencode", DATABASE_FILE), dirname(context.home))
+  if (Option.isNone(found)) return Option.none<Usage>()
+  const store = found.value
   for (const id of store.ids) {
     const exported = `raw/sessions/${id}.json`
     const limit = yield* run.currentDeadline

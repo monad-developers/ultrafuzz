@@ -22,6 +22,7 @@ const timed = it.layer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
 
 const WORKER_ENTRY = resolve(import.meta.dir, "../src/worker.ts")
 const ENTRY_WITH_A_READ_THAT_NEVER_ENDS = resolve(import.meta.dir, "fixtures/worker/entry-with-a-read-that-never-ends.ts")
+const ENTRY_WHERE_ONE_PATH_LOOKS_REGULAR = resolve(import.meta.dir, "fixtures/worker/entry-where-one-path-looks-regular.ts")
 
 const SESSION = `echo '{"type":"text","sessionID":"ses_test"}'`
 
@@ -2026,11 +2027,11 @@ const holderIsStoppedAtTheEnd = (root: string) =>
 
 const WORKER_PROCESS_LIMIT_MS = 15_000
 
-const workerProcessOn = Effect.fn("workerProcessOn")(function*(staged: StagedRun) {
+const workerProcessOn = Effect.fn("workerProcessOn")(function*(staged: StagedRun, entry: ReadonlyArray<string> = [WORKER_ENTRY]) {
   const subprocess = yield* Subprocess
   yield* holderIsStoppedAtTheEnd(staged.root)
   const env = { PATH: `${staged.bin}:${dirname(process.execPath)}:/usr/bin:/bin`, OPENROUTER_API_KEY: FIXTURE_KEY }
-  const done = yield* subprocess.run([process.execPath, WORKER_ENTRY, "--root", staged.root], { env, cwd: staged.root, timeout: WORKER_PROCESS_LIMIT_MS })
+  const done = yield* subprocess.run([process.execPath, ...entry, "--root", staged.root], { env, cwd: staged.root, timeout: WORKER_PROCESS_LIMIT_MS })
   return { cutoff: done.cutoff, code: exitCode(done.ending), stderr: done.stderr }
 })
 
@@ -2211,6 +2212,71 @@ for (const beside of BESIDE_THE_DATABASE) {
       expect(yield* isThere(join(staged.root, "state/opencode.snapshot.sqlite"))).toBe(false)
     }), 30_000)
 }
+
+const SESSION_DATABASE = "state/home/.local/share/opencode/opencode.db"
+
+const openCodeRunThatExports = (behaviour: (place: { readonly root: string; readonly raw: string }) => string) =>
+  stagedRun({ afterVersion: (place) => `if [ "$1" = "export" ]; then echo "{\\"id\\":\\"$2\\"}"; exit 0; fi\ncat >/dev/null\n${SESSION}\n${behaviour(place)}` })
+
+for (const end of PIPE_ENDS) {
+  live(`a named pipe that takes the place of the session database of OpenCode after the worker looked at the path (${end}) is not waited for: the sessions are not exported, and the worker completes`, () =>
+    Effect.gen(function*() {
+      const staged = yield* openCodeRunThatExports(({ root, raw }) =>
+        `mv '${root}/${SESSION_DATABASE}' '${root}/moved.db'; ${pipeAt(`${root}/${SESSION_DATABASE}`, root, end)}; ${reportIn(raw)}`
+      )
+      yield* openCodeSessions(staged.root, ["ses_test"])
+      const database = join(staged.root, SESSION_DATABASE)
+      yield* openersAreReleasedAtTheEnd(database)
+      const entry = [ENTRY_WHERE_ONE_PATH_LOOKS_REGULAR, "--looked-at", database, "--seen-as", join(staged.root, "moved.db")]
+      expect(yield* workerProcessOn(staged, entry)).toEqual(ENDED_BY_ITSELF)
+      const completion = yield* completionOf(staged)
+      expect(completion).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+      expect(completion.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+      expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+        `Session export incomplete; native state retained in the run store: Error: ${notOpened(database)}\n`
+      )
+      expect(yield* isThere(join(staged.root, "state/opencode.snapshot.sqlite"))).toBe(false)
+      if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+    }), 30_000)
+}
+
+live("a named pipe at the shared memory file beside the session database of OpenCode is never opened: the sessions are exported, and the worker completes", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRunThatExports(({ root, raw }) => `${pipeAt(`${root}/${SESSION_DATABASE}-shm`, root, "no-other-end")}; ${reportIn(raw)}`)
+    yield* openCodeSessions(staged.root, ["ses_test"])
+    expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+    const completion = yield* completionOf(staged)
+    expect(completion).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(completion.omitted).toEqual([])
+    expect(yield* textOf(join(staged.raw, "sessions/ses_test.json"))).toBe('{"id":"ses_test"}\n')
+    expect((yield* fs.lstat(join(staged.root, `${SESSION_DATABASE}-shm`))).type).toBe("FIFO")
+  }), 30_000)
+
+live("the sessions of OpenCode are read from a copy that only the worker can reach: a session that is still in the write-ahead log is exported, the snapshot holds it, and the copy is removed", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRunThatExports(({ raw }) => reportIn(raw))
+    const database = join(staged.root, SESSION_DATABASE)
+    const writing = join(staged.root, "writing.db")
+    yield* fs.makeDirectory(dirname(database), { recursive: true })
+    const open = new Database(writing)
+    yield* Effect.addFinalizer(() => Effect.sync(() => open.close()))
+    open.exec("PRAGMA journal_mode = WAL; CREATE TABLE session (id TEXT); CREATE TABLE part (data TEXT); INSERT INTO session (id) VALUES ('ses_in_the_log')")
+    yield* fs.copyFile(writing, database)
+    yield* fs.copyFile(`${writing}-wal`, `${database}-wal`)
+    const before = yield* fs.readFile(database)
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toEqual([])
+    expect(yield* textOf(join(staged.raw, "sessions/ses_in_the_log.json"))).toBe('{"id":"ses_in_the_log"}\n')
+    expect((yield* fs.readDirectory(join(staged.root, "state"))).sort()).toEqual(["home", "opencode.snapshot.sqlite"])
+    expect(yield* fs.readFile(database)).toEqual(before)
+    expect((yield* fs.readDirectory(dirname(database))).sort()).toEqual(["opencode.db", "opencode.db-wal"])
+    const snapshot = new Database(join(staged.root, "state/opencode.snapshot.sqlite"), { readonly: true })
+    yield* Effect.addFinalizer(() => Effect.sync(() => snapshot.close()))
+    expect(snapshot.query("SELECT id FROM session").all()).toEqual([{ id: "ses_in_the_log" }])
+  }), 20_000)
 
 const whereOnePathLooksLikeAFile = (path: string, regular: string): Layer.Layer<FileSystem.FileSystem> =>
   Layer.provide(
