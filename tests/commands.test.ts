@@ -1,9 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join, resolve } from "node:path"
-import { Clock, Deferred, Effect, FileSystem, Layer } from "effect"
+import { Clock, Deferred, Effect, FileSystem, Layer, Option } from "effect"
 import { FirstRetryDelayMs, HostEnvironment } from "../src/engine"
-import { ExecutorFailure, ExecutorRegistry, type Observation } from "../src/executor"
+import { type Executor, ExecutorFailure, ExecutorRegistry, type Observation, type StoreIdentity } from "../src/executor"
 import { signalExitCode, type StopSignal } from "../src/runtime"
 import { exitCode, Subprocess } from "../src/subprocess"
 import type { ExecutorName, RunRecord } from "../src/types"
@@ -1140,4 +1140,242 @@ live("profiles prints each profile with its harnesses and its description", () =
       expect(profile.description.length).toBeGreaterThan(20)
       expect(text).toContain(`${profile.name}  ${profile.harnesses.join(", ")}\n  ${profile.description}\n`)
     }
+  }))
+
+const fourth = "20261103-150000-99aabbcc"
+
+const volumeOf = (run: string): StoreIdentity => ({ kind: "docker-volume", name: `ultrafuzz-${run}`, id: `ultrafuzz-${run}@2026-11-03T12:00:00Z`, createdAt: "2026-11-03T12:00:00Z" })
+
+const oldRun = (home: string, changes: Partial<RunRecord> & { readonly id: string }): RunRecord => ({
+  ...finished(home),
+  executor: { name: "docker", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, container_name: `ultrafuzz-${changes.id}`, volume_name: `ultrafuzz-${changes.id}`, runtime_id: "container-1" },
+  ...changes
+})
+
+const NOT_COLLECTED = { state: "pending", path: null, report: null } as const
+
+const storesThat = (answers: Partial<Pick<Executor, "inspectStore" | "removeStore">> = {}) => {
+  const asked: Array<string> = []
+  const usual: Pick<Executor, "inspectStore" | "removeStore"> = {
+    inspectStore: (record) => Effect.succeed(Option.some(volumeOf(record.id))),
+    removeStore: ({ expected, record }) =>
+      Effect.succeed([
+        { kind: "docker-container", name: expected.name, id: record.executor.runtime_id, outcome: "deleted" },
+        { kind: expected.kind, name: expected.name, id: expected.id, outcome: "deleted" }
+      ])
+  }
+  const answering = { ...usual, ...answers }
+  return {
+    asked,
+    layer: executorThat({
+      inspectStore: (record) => Effect.suspend(() => {
+        asked.push(`inspect ${record.id}`)
+        return answering.inspectStore(record)
+      }),
+      removeStore: (removal) => Effect.suspend(() => {
+        asked.push(`remove ${removal.record.id}`)
+        return answering.removeStore(removal)
+      })
+    })
+  }
+}
+
+const ISO_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
+
+const endedJustNow = Effect.map(Clock.currentTimeMillis, (now) => new Date(now).toISOString())
+
+live("cleanup prints one line for each run that is old enough and then the counts, and it marks a run whose report is lost", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, oldRun(home, { id }))
+    yield* writeRecord(home, oldRun(home, { id: second, label: "nightly", collection: NOT_COLLECTED }))
+    yield* writeRecord(home, oldRun(home, { id: third, finished_at: yield* endedJustNow }))
+    yield* writeRecord(home, oldRun(home, { id: fourth, ...NOT_ENDED, state: "running" }))
+    const stores = storesThat()
+    const dry = yield* Effect.provide(cli(home, "cleanup", "--dry-run"), stores.layer)
+    expect(dry).toEqual({
+      code: 0,
+      err: "",
+      out: [
+        `${id}  baseline  would delete docker-volume ultrafuzz-${id}`,
+        `${second}  nightly  would delete docker-volume ultrafuzz-${second}  NOT COLLECTED: the report will be lost`,
+        "Dry run: nothing was removed. Retention period in days: 7. Selected: 2. Would delete: 2. Absent: 0. Kept: 0. Failed: 0. Not old enough: 1.",
+        ""
+      ].join("\n")
+    })
+    expect(stores.asked).toEqual([`inspect ${id}`, `inspect ${second}`])
+    const registry = yield* registryAt(home)
+    expect([(yield* registry.read(id)).cleanup, (yield* registry.read(second)).cleanup]).toEqual([undefined, undefined])
+    const pass = yield* Effect.provide(cli(home, "cleanup"), stores.layer)
+    expect(pass).toEqual({
+      code: 0,
+      err: "",
+      out: [
+        `${id}  baseline  deleted docker-volume ultrafuzz-${id}`,
+        `${second}  nightly  deleted docker-volume ultrafuzz-${second}  NOT COLLECTED: the report is lost`,
+        "Cleanup. Retention period in days: 7. Selected: 2. Deleted: 2. Absent: 0. Kept: 0. Failed: 0. Not old enough: 1.",
+        ""
+      ].join("\n")
+    })
+    expect([(yield* registry.read(id)).cleanup?.state, (yield* registry.read(second)).cleanup?.state, (yield* registry.read(third)).cleanup]).toEqual(["deleted", "deleted", undefined])
+    expect(yield* Effect.provide(cli(home, "cleanup"), stores.layer)).toEqual({
+      code: 0,
+      err: "",
+      out: "Cleanup. Retention period in days: 7. Selected: 0. Deleted: 0. Absent: 0. Kept: 0. Failed: 0. Not old enough: 1.\n"
+    })
+  }))
+
+live("with --json, cleanup prints one line with the schema ultrafuzz.cleanup.v2, the period, the cutoff and each selected run with its store, its outcome and its resources", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), `${yield* fs.readFileString(join(home, "ultrafuzz.toml"))}[retention]\ndays = 2.5\n`)
+    yield* writeRecord(home, oldRun(home, { id, collection: NOT_COLLECTED }))
+    yield* writeRecord(home, oldRun(home, { id: third, finished_at: yield* endedJustNow }))
+    const store = { kind: "docker-volume", name: `ultrafuzz-${id}`, id: `ultrafuzz-${id}@2026-11-03T12:00:00Z` }
+    const run = { id, label: "baseline", executor: "docker", finished_at: "2026-11-03T13:00:00Z", collection: "pending", publication: "disabled", report_lost: true }
+    const dry = yield* Effect.provide(cli(home, "cleanup", "--dry-run", "--json"), storesThat().layer)
+    expect([dry.code, dry.err, dry.out.trimEnd().split("\n").length]).toEqual([0, "", 1])
+    const looked = JSON.parse(dry.out)
+    expect(Object.keys(looked)).toEqual(["schema", "dry_run", "executor", "retention_days", "cutoff", "selected", "not_old_enough"])
+    expect(looked).toEqual({
+      schema: "ultrafuzz.cleanup.v2",
+      dry_run: true,
+      executor: null,
+      retention_days: 2.5,
+      cutoff: expect.stringMatching(ISO_TIME),
+      selected: [{ ...run, age_days: expect.any(Number), store, outcome: "would-delete", resources: [] }],
+      not_old_enough: 1
+    })
+    expect(Object.keys(looked.selected[0])).toEqual(["id", "label", "executor", "finished_at", "age_days", "collection", "publication", "report_lost", "store", "outcome", "resources"])
+    expect(looked.selected[0].age_days).toBeGreaterThan(28)
+    const removed = JSON.parse((yield* Effect.provide(cli(home, "cleanup", "--executor", "docker", "--json"), storesThat().layer)).out)
+    expect(removed).toMatchObject({
+      schema: "ultrafuzz.cleanup.v2",
+      dry_run: false,
+      executor: "docker",
+      selected: [{
+        ...run,
+        store,
+        outcome: "deleted",
+        resources: [{ kind: "docker-container", name: store.name, id: "container-1", outcome: "deleted" }, { ...store, outcome: "deleted" }]
+      }]
+    })
+  }))
+
+live("cleanup --executor works only on the runs of that executor, also for an executor that the configuration has no table for, and an unknown executor name is refused", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, oldRun(home, { id }))
+    yield* writeRecord(home, {
+      ...oldRun(home, { id: second }),
+      executor: { name: "modal", app: "ultrafuzz", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, volume_name: second, runtime_id: "sb-1", volume_id: "vo-1" }
+    })
+    const stores = storesThat()
+    expect(yield* Effect.provide(cli(home, "cleanup", "--executor", "kubernetes"), stores.layer)).toEqual(refusal("--executor must be one of docker, modal."))
+    expect(yield* Effect.provide(cli(home, "cleanup", "--executor", "kubernetes", "--json"), stores.layer)).toEqual(refusalAsJson("--executor must be one of docker, modal."))
+    expect(stores.asked).toEqual([])
+    const onModal = yield* Effect.provide(cli(home, "cleanup", "--executor", "modal"), stores.layer)
+    expect(onModal.out).toStartWith(`${second}  baseline  deleted docker-volume ultrafuzz-${second}\nCleanup. Retention period in days: 7. Selected: 1. Deleted: 1.`)
+    expect(stores.asked).toEqual([`inspect ${second}`, `remove ${second}`])
+    const onDocker = yield* Effect.provide(cli(home, "cleanup", "--executor=docker", "--dry-run"), stores.layer)
+    expect(onDocker.out).toStartWith(`${id}  baseline  would delete docker-volume ultrafuzz-${id}\nDry run: nothing was removed.`)
+  }))
+
+live("cleanup ends with code 1 only when the removal of a selected run failed: a store that is gone and a run that is kept do not fail it", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home)
+    yield* writeRecord(home, oldRun(home, { id: second, finished_at: null }))
+    yield* writeRecord(home, oldRun(home, { id: third }))
+    const lastIsGone: Executor["inspectStore"] = (record) => Effect.succeed(record.id === third ? Option.none() : Option.some(volumeOf(record.id)))
+    expect(yield* Effect.provide(cli(home, "cleanup", "--dry-run"), storesThat({ inspectStore: lastIsGone }).layer)).toEqual({
+      code: 0,
+      err: "",
+      out: [
+        `${id}  baseline  would delete docker-volume ultrafuzz-${id}`,
+        `${second}  baseline  kept: no end time`,
+        `${third}  baseline  absent: the executor has no store of this run`,
+        "Dry run: nothing was removed. Retention period in days: 7. Selected: 3. Would delete: 1. Absent: 1. Kept: 1. Failed: 0. Not old enough: 0.",
+        ""
+      ].join("\n")
+    })
+    const refusing = storesThat({
+      inspectStore: lastIsGone,
+      removeStore: ({ expected }) => Effect.succeed([{ kind: expected.kind, name: expected.name, id: expected.id, outcome: "retained", error: "volume is in use" }])
+    })
+    expect(yield* Effect.provide(cli(home, "cleanup"), refusing.layer)).toEqual({
+      code: 1,
+      err: "",
+      out: [
+        `${id}  baseline  failed: volume is in use`,
+        `${second}  baseline  kept: no end time`,
+        `${third}  baseline  absent: the executor has no store of this run`,
+        "Cleanup. Retention period in days: 7. Selected: 3. Deleted: 0. Absent: 1. Kept: 1. Failed: 1. Not old enough: 0.",
+        ""
+      ].join("\n")
+    })
+    const asJson = yield* Effect.provide(cli(home, "cleanup", "--json"), refusing.layer)
+    expect([asJson.code, JSON.parse(asJson.out).selected.map((run: { readonly outcome: string }) => run.outcome)]).toEqual([1, ["failed", "kept", "absent"]])
+    expect(yield* cli(home, "status", id)).toEqual({
+      code: 0,
+      err: "",
+      out: `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\nCleanup failed: volume is in use\n`
+    })
+    const unreachable = yield* cli(home, "cleanup", "--dry-run")
+    expect([unreachable.code, unreachable.out.split("\n")[0]]).toEqual([1, `${id}  baseline  failed: ${STORE_FAILURE}`])
+    expect((yield* Effect.provide(cli(home, "cleanup"), storesThat({ inspectStore: lastIsGone }).layer)).code).toBe(0)
+  }))
+
+const ENVELOPE_OF_A_RUN = ["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"]
+
+live("after cleanup removed the store of a run that was not collected, status says so once and asks no executor, collect and wait fail, and watch and recover leave the run alone", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    yield* writeRecord(home, oldRun(home, { id, collection: NOT_COLLECTED }))
+    expect((yield* Effect.provide(cli(home, "cleanup"), storesThat().layer)).code).toBe(0)
+    const removedAt = (yield* (yield* registryAt(home)).read(id)).cleanup?.deleted_at ?? ""
+    expect(removedAt).toMatch(ISO_TIME)
+    const text = [
+      `${id}  baseline  succeeded (completed)`,
+      `Collection failed: The store of this run was removed by cleanup at ${removedAt}. Nothing can be collected.`,
+      `Store removed by cleanup: ${removedAt}`,
+      ""
+    ].join("\n")
+    const asked: Array<string> = []
+    const noted = (operation: string) => Effect.andThen(Effect.sync(() => asked.push(operation)), connectionLost)
+    const executor = executorThat({ observe: () => noted("observe"), downloadOutputs: () => noted("download"), recoverRecords: () => Effect.as(Effect.sync(() => asked.push("recover")), []) })
+    const run = (...args: ReadonlyArray<string>) => Effect.provide(cli(home, ...args), executor)
+    expect(yield* run("status", id)).toEqual({ code: 0, err: "", out: text })
+    const record = yield* fs.readFileString(join(home, "runs", id, "run.json"))
+    expect(yield* run("status", id)).toEqual({ code: 0, err: "", out: text })
+    expect(yield* run("collect", id)).toEqual({ code: 1, err: "", out: text })
+    expect(yield* run("collect", id, "--force")).toEqual({ code: 1, err: "", out: text })
+    expect(yield* run("wait", id)).toEqual({ code: 1, err: "", out: text })
+    expect(yield* run("watch", "--once")).toEqual({ code: 0, err: "", out: "No runs to watch.\n" })
+    expect((yield* run("list")).out).toBe(`${id}  baseline  succeeded (completed)  collection failed\n`)
+    expect(asked).toEqual([])
+    expect(yield* run("recover", id)).toEqual({ code: 0, err: "", out: "No recoverable runs found.\n" })
+    expect(yield* fs.readFileString(join(home, "runs", id, "run.json"))).toBe(record)
+    const json = JSON.parse((yield* run("status", id, "--json")).out)
+    expect(Object.keys(json)).toEqual(ENVELOPE_OF_A_RUN)
+    expect(json).toMatchObject({ schema: "ultrafuzz.status.v2", state: "finished", status: "succeeded", end: "completed", collection: "failed", run: { cleanup: { state: "deleted", deleted_at: removedAt } } })
+  }))
+
+live("after cleanup removed the store of a collected run, the report stays where it was, status and collect show the removal, and a forced collection is refused with a sentence that names the cleanup", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    yield* settledRun(home)
+    expect((yield* Effect.provide(cli(home, "cleanup"), storesThat().layer)).out).toStartWith(`${id}  baseline  deleted docker-volume ultrafuzz-${id}\n`)
+    const removedAt = (yield* (yield* registryAt(home)).read(id)).cleanup?.deleted_at ?? ""
+    const text = `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\nStore removed by cleanup: ${removedAt}\n`
+    for (const command of ["status", "collect", "wait"]) expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: text })
+    expect(yield* cli(home, "collect", id, "--force")).toEqual(
+      refusal(`Run ${id}: the store was removed by cleanup at ${removedAt}. The earlier package is kept, and the record is not changed.`)
+    )
+    expect(yield* fs.readFileString(reportOf(home))).toBe("# Report\n")
+    expect(yield* cli(home, "watch", "--once")).toEqual({ code: 0, err: "", out: "No runs to watch.\n" })
+    expect(Object.keys(JSON.parse((yield* cli(home, "collect", id, "--json")).out))).toEqual(ENVELOPE_OF_A_RUN)
   }))

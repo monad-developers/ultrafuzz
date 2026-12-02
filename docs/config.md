@@ -38,6 +38,15 @@ Other pages describe these parts of the file:
 - Three `[repositories.<alias>]` entries with `revision`: [Example launches](examples.md).
 - `results_repository`: [Optional GitHub publication](publication.md). It must not be the repository of any `url` in the file; such a file is refused.
 
+## The retention period
+
+```toml
+[retention]
+days = 7
+```
+
+`days` is the retention period: `cleanup` removes the store of a run at the executor when the run ended at least this many days ago ([Cleanup](executors.md#cleanup)). The table is optional, and without it the period is 7 days. The value is a number above zero, and it can be a part of a day: `0.5` is 12 hours. The period is read from the file at each `cleanup`, so a change also holds for the runs that exist. The table has no other key.
+
 ## The workspace
 
 `--home <directory>` or the `ULTRAFUZZ_HOME` variable selects another workspace. The default layout is:

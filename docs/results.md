@@ -31,3 +31,29 @@ No link is made on your machine. A symbolic link and a special file in the outpu
 If one file of the workspace cannot be copied, the worker copies the others and the run record says that the export is incomplete.
 
 Redaction replaces the known secret values and some credential patterns that it can identify, such as valid BIP39 mnemonics, labelled private keys and JWTs. The known secret values are the key of the run and, on the host, the value of each environment variable with `TOKEN`, `KEY`, `PASSWORD` or `SECRET` in its name. A value of fewer than 8 characters is not used: such a value, for example `1` or `false`, is an ordinary word, and its replacement would change the report. So a host secret that is shorter than 8 characters is not replaced. Common development mnemonics and the default Anvil keys are kept. This is not a general protection against data leaks.
+
+## The outcome of a cleanup
+
+`cleanup` removes the store of an old run at the executor ([Cleanup](executors.md#cleanup)). It never changes the package: the files under `runs/<run-id>/artifacts/` and `runs/<run-id>/collected/` stay as they are, and so do published results. A run that was not collected when its store was removed has no package and no report, and none can be made.
+
+The record `runs/<run-id>/run.json` gets the block `cleanup` when a removal was done or failed:
+
+```json
+"cleanup": {
+  "state": "deleted",
+  "attempted_at": "2026-12-10T12:00:00.000Z",
+  "deleted_at": "2026-12-10T12:00:00.000Z",
+  "retention_days": 7,
+  "resources": [
+    { "kind": "docker-container", "name": "ultrafuzz-RUN_ID", "id": "CONTAINER_ID", "outcome": "deleted" },
+    { "kind": "docker-volume", "name": "ultrafuzz-RUN_ID", "id": "ultrafuzz-RUN_ID@2026-12-01T08:00:00Z", "outcome": "deleted" }
+  ]
+}
+```
+
+- `state` is `deleted` when the store is gone, and `failed` when the last attempt did not remove it. A failed block also has `error`, and `deleted_at` is `null`. The next `cleanup` tries such a run again and writes a new block.
+- `retention_days` is the period that the pass used.
+- `resources` lists what the executor answered for each resource: `deleted`, `absent` or `retained` with its `error`. A Docker run has its container and its volume, a Modal run its Volume. The `id` of a Docker volume is its name and its creation time, because Docker gives a volume no ID.
+- A run that `cleanup` kept, and a run whose store was already absent, get no block.
+
+The block is in the local record only. `run.yml` of a package that was written before the cleanup does not have it.

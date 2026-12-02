@@ -1,5 +1,5 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { Effect, Layer } from "effect"
+import { Effect, type FileSystem, Layer } from "effect"
 import { Workspace } from "../../src/config"
 import { ProcessConsole } from "../../src/console"
 import { Engine, FirstRetryDelayMs, WaitLimits, type WaitLimitValues, WatchLimits, type WatchLimitValues } from "../../src/engine"
@@ -10,6 +10,7 @@ import { WorkspaceHome } from "../../src/home"
 import { ProfileCatalog } from "../../src/profiles"
 import { Publisher } from "../../src/publish"
 import { RunReconciler } from "../../src/reconciler"
+import { Retention } from "../../src/retention"
 import { RunRegistry } from "../../src/store"
 import { Subprocess } from "../../src/subprocess"
 
@@ -55,4 +56,19 @@ export const engineWith = ({ home, executors, publisher }: Platforms) =>
       )
     ),
     Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home), ProcessConsole)
+  )
+
+interface Stores {
+  readonly home: string
+  readonly executors: Layer.Layer<ExecutorRegistry>
+  readonly registry?: Layer.Layer<RunRegistry, never, FileSystem.FileSystem | WorkspaceHome> | undefined
+}
+
+export const retentionAt = ({ home, executors, registry }: Stores) =>
+  Effect.provide(
+    Effect.map(Retention, (retention) => retention),
+    Layer.provide(
+      Retention.layer,
+      Layer.provideMerge(Layer.mergeAll(registry ?? RunRegistry.layer, Workspace.layer, executors), Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home)))
+    )
   )
