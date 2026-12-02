@@ -124,7 +124,7 @@ const attemptOf = (store: StoreIdentity, removed: ReadonlyArray<RemovedResource>
   const resources = removed.map(asRecorded)
   const retained = removed.flatMap((resource) => resource.outcome === "retained" ? [resource] : [])
   const alive = retained.find((resource) => resource.runtime === "alive")
-  if (alive !== undefined) return { store: identity, outcome: "kept", reason: alive.error, resources }
+  if (alive !== undefined) return { store: identity, outcome: "kept", reason: redactedSentence(alive.error), resources }
   const refused = retained[0]
   if (refused !== undefined) return { store: identity, outcome: "failed", resources, error: redactedSentence(refused.error) }
   return { store: identity, outcome: removed.some((resource) => resource.outcome === "deleted") ? "deleted" : "absent", resources }

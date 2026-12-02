@@ -14,6 +14,7 @@ import { CONTAINER_ID, dockerHost, dockerRun, NAME as DOCKER_NAME, RUN as DOCKER
 import * as it from "./support/effect"
 import { retentionAt } from "./support/engine"
 import { ID as MODAL_RUN, modalWorld, record as modalRecord } from "./support/fake-modal"
+import { withEnvironment } from "./support/host-tools"
 import { heldByAnotherProcess } from "./support/lock-holder"
 import { TestTime } from "./support/time"
 import { registryAt } from "./support/workspace"
@@ -506,6 +507,41 @@ timed("an executor that fails or throws when it is asked for a look fails that r
     ])
     expect((yield* registry.read(first)).cleanup).toMatchObject({ state: "failed", error: "docker volume inspect failed (exit 1): driver failed", resources: [] })
     expect((yield* registry.read(second)).cleanup).toMatchObject({ state: "failed", error: "the client threw" })
+  }))
+
+const NAME_OF_A_HOST_CREDENTIAL = "ULTRAFUZZ_RETENTION_TEST_HOST_TOKEN"
+
+const HOST_SECRET = "host-secret-of-the-redaction-test"
+
+timed("a secret of the host is redacted in the error of a look, of a removal and of each resource, and in the reason of a kept run, before it is returned and stored", () =>
+  Effect.gen(function*() {
+    yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+    const { docker, home, registry, retention } = yield* workspaceWith([ended(first), ended(second), ended(third), ended(fourth)])
+    const look = docker.executor.inspectStore
+    docker.executor = { ...docker.executor, inspectStore: (record) => record.id === first ? unanswered(`the daemon refused ${HOST_SECRET}`) : look(record) }
+    const { id, kind, name } = storeOf(ended(second))
+    docker.removal = (record) => {
+      if (record.id === second) return Effect.succeed([{ kind, name, id, outcome: "retained", error: `the volume is held by ${HOST_SECRET}` }])
+      if (record.id === third) return unanswered(`the removal was refused for ${HOST_SECRET}`)
+      const store = storeOf(record)
+      return Effect.succeed([{ kind: store.kind, name: store.name, id: store.id, outcome: "retained", error: `the runtime of ${HOST_SECRET} runs`, runtime: "alive" }])
+    }
+    const pass = yield* retention.cleanup({ dryRun: false })
+    expect(pass.selected.map((run) => [run.id, run.outcome, run.error ?? run.reason, run.resources.map((resource) => resource.error)])).toEqual([
+      [first, "failed", "the daemon refused [REDACTED]", []],
+      [second, "failed", "the volume is held by [REDACTED]", ["the volume is held by [REDACTED]"]],
+      [third, "failed", "the removal was refused for [REDACTED]", []],
+      [fourth, "kept", "the runtime of [REDACTED] runs", ["the runtime of [REDACTED] runs"]]
+    ])
+    expect(JSON.stringify(pass)).not.toContain(HOST_SECRET)
+    expect((yield* registry.read(second)).cleanup).toMatchObject({
+      state: "failed",
+      resources: [{ outcome: "retained", error: "the volume is held by [REDACTED]" }],
+      error: "the volume is held by [REDACTED]"
+    })
+    for (const run of [first, second, third, fourth]) expect(yield* textOfRecord(home, run)).not.toContain(HOST_SECRET)
+    const dry = yield* retention.cleanup({ dryRun: true })
+    expect([dry.selected[0]?.outcome, dry.selected[0]?.error]).toEqual(["failed", "the daemon refused [REDACTED]"])
   }))
 
 timed("a run whose operation lock another process holds is kept with that reason, nothing is asked about it, and the pass goes on with the next run", () =>
