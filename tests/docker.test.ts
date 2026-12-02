@@ -133,10 +133,12 @@ live("a launch uploads the staged inputs and then the job with a new deadline, a
     const before = yield* Clock.currentTimeMillis
     yield* executor.launch({ record: run, stagingDirectory, apiKey: KEY })
     const [inputs, start] = docker.uploads
-    const [copyOfInputs, copyOfStart] = docker.find("cp")
+    const [, copyOfStart] = docker.find("cp")
     const startArchive = fileOfStdin(copyOfStart)
-    expect(argsOf(docker.find("cp"))).toEqual([["cp", "-", `${NAME}:/run-data`], ["cp", "-", `${NAME}:/run-data`]])
-    expect(copyOfInputs?.stdin).toEqual({ file: `${stagingDirectory}.tar` })
+    expect(docker.find("cp")).toEqual([
+      { args: ["cp", "-", `${NAME}:/run-data`], stdin: { file: `${stagingDirectory}.tar` } },
+      { args: ["cp", "-", `${NAME}:/run-data`], stdin: { file: startArchive } }
+    ])
     expect(dirname(dirname(startArchive))).toBe(tmpdir())
     expect(basename(dirname(startArchive))).toMatch(/^ultrafuzz-start-.{6}$/)
     expect([yield* fs.exists(`${stagingDirectory}.tar`), yield* fs.exists(startArchive), yield* fs.exists(dirname(startArchive))]).toEqual([false, false, false])
