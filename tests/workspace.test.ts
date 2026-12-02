@@ -34,7 +34,8 @@ const loaded: ReadonlyArray<readonly [toml: string, config: string]> = [
     everyKey,
     `{"defaults":{"executor":"modal","harness":"codex","model":"m","effort":"high","audit_profile":"v2/stateful-fuzzing"},"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600,"image":"example/worker:1"},"modal":{"cpu":0.5,"memory_mib":2048,"timeout_seconds":86400,"image":"registry/worker:2","app":"ultrafuzz","environment":"main"},${key},"repositories":{"zeta":{"url":"https://github.com/example/zeta","results_repository":"example/results","scope":"contracts/","revision":"v1.2.3"},"alpha":{"url":"https://github.com/example/alpha"}}}`
   ],
-  [base + docker + repository + `results_repository = "https://github.com/o/n.git/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n.git"}}}`],
+  [base + docker + repository + `results_repository = "https://github.com/o/n.git/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
+  [base + docker + repository + `results_repository = "https://github.com/o/n/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
   [base.replace('audit_profile = "v2/pareto"\n', "") + docker, `{${dockerDefaults},${dockerTable},${key},"repositories":{}}`],
   [base + docker.replace("cpu = 2", "cpu = 0.5"), `{${dockerDefaults},"docker":{"cpu":0.5,"memory_mib":4096,"timeout_seconds":3600},${key},"repositories":{}}`],
   [base + docker + `[repositories.constructor]\nurl = "https://github.com/example/source"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"constructor":{"url":"https://github.com/example/source"}}}`],

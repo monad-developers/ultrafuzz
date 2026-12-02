@@ -89,8 +89,9 @@ const resources = {
   image: Schema.optionalKey(text())
 }
 
-const withoutGitHubAddress = (repository: string): string =>
-  repository.replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "")
+const withoutGitSuffix = (path: string): string => path.replace(/\/+$/, "").replace(/\.git$/, "")
+
+const withoutGitHubAddress = (repository: string): string => withoutGitSuffix(repository.replace(/^https:\/\/github\.com\//, ""))
 
 const isGitHubOwnerAndName = (repository: string): boolean =>
   GITHUB_OWNER_AND_NAME.test(withoutGitHubAddress(repository))
