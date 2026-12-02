@@ -126,8 +126,7 @@ live("two files whose names are the same after redaction refuse the package, so 
     yield* put(join(source, "raw/notes/first-secret.txt"), "one\n")
     yield* put(join(source, "raw/notes/other-secret.txt"), "two\n")
     const failure = yield* Effect.flip(packaged({ source, destination, secrets: ["first-secret", "other-secret"] }))
-    expect(failure.message).toStartWith("Cannot package mandatory artifact ")
-    expect(failure.message).toEndWith(": packaged path collides with raw/notes/[REDACTED].txt. Original outputs remain in the run store.")
+    expect(failure.message).toBe("Cannot package mandatory artifact raw/notes/other-secret.txt: compressed path collides with raw/notes/[REDACTED].txt. Original outputs remain in the run store.")
     expect(yield* fs.exists(destination)).toBe(false)
   }))
 

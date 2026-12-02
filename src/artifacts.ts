@@ -105,7 +105,7 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
     if (entry.path === PROMPT_FILE) inline.prompt = Option.some(sanitized)
     const text = Buffer.from(sanitized.text)
     const output = safeName.text
-    if (packagedPaths.has(output)) return yield* refusedArtifact(entry.path, `packaged path collides with ${output}`)
+    if (packagedPaths.has(output)) return yield* refusedArtifact(entry.path, `compressed path collides with ${output}`)
     packagedPaths.add(output)
     yield* fs.makeDirectory(dirname(join(stage, output)), { recursive: true })
     yield* fs.writeFile(join(stage, output), arrivedCompressed ? gzipSync(text) : text, { mode: 0o600 })
