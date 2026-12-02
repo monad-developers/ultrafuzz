@@ -36,7 +36,8 @@ const config: Config = {
   docker: { cpu: 2, memory_mib: 4096, timeout_seconds: 21600, image: "example/worker:1" },
   modal: modalTable,
   openrouter: { key_env: "EXAMPLE_KEY" },
-  repositories: {}
+  repositories: {},
+  retention: { days: 7 }
 }
 
 const recordOn = (settings: Config, request: { readonly name: ExecutorName; readonly seconds: number }) => {

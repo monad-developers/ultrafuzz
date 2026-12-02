@@ -1842,7 +1842,8 @@ const SETTINGS: Config = {
   defaults: { executor: "modal", harness: "opencode", model: "example/model", audit_profile: "v2/pareto" },
   modal: { app: "ultrafuzz", environment: "main", cpu: 4, memory_mib: 8192, timeout_seconds: 3600 },
   openrouter: { key_env: "EXAMPLE_KEY" },
-  repositories: {}
+  repositories: {},
+  retention: { days: 7 }
 }
 
 test("recover of a named run reads its completion record through one reader, without a listing, and looks its Volume up without creating it", () =>

@@ -60,7 +60,8 @@ const config: Config = {
   defaults: { executor: "docker", harness: "opencode", model: "example/model", audit_profile: "v2/pareto" },
   docker: { cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "example/worker:1" },
   openrouter: { key_env: "EXAMPLE_KEY" },
-  repositories: {}
+  repositories: {},
+  retention: { days: 7 }
 }
 
 const launchOf = Effect.fn("launchOf")(function*(executor: Executor, record: RunRecord) {
