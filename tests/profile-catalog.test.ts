@@ -5,6 +5,7 @@ import { join } from "node:path"
 import { Effect, FileSystem, Layer } from "effect"
 import { WorkspaceHome } from "../src/home"
 import { ProfileCatalog, ProfileError } from "../src/profiles"
+import { HARNESSES } from "../src/types"
 import * as it from "./support/effect"
 import { bundledProfiles, catalogAt, temporaryDirectory } from "./support/workspace"
 
@@ -231,4 +232,219 @@ live("the catalog of a workspace is its prompts directory", () =>
     const ofWorkspace = Layer.provide(ProfileCatalog.layer, WorkspaceHome.at(home))
     const profiles = yield* Effect.provide(ProfileCatalog.use((catalog) => catalog.list), ofWorkspace)
     expect(profiles.map((profile) => profile.directory)).toEqual([directory])
+  }))
+
+const textFilesBelow = Effect.fn("textFilesBelow")(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  const files = new Map<string, string>()
+  for (const name of (yield* fs.readDirectory(directory, { recursive: true })).sort()) {
+    if ((yield* fs.stat(join(directory, name))).type === "File") files.set(name, yield* fs.readFileString(join(directory, name)))
+  }
+  return files
+})
+
+const BUNDLED = ["v2/pareto", "v2/property-specification-collaborative", "v2/stateful-fuzzing"]
+
+live("the bundled catalog has the three profiles, and a name that it does not have is an unknown profile", () =>
+  Effect.gen(function*() {
+    const catalog = yield* catalogAt(bundledProfiles)
+    expect((yield* catalog.list).map((profile) => profile.name).sort()).toEqual(BUNDLED)
+    const unknown = yield* Effect.flip(catalog.load("v2/property-specification"))
+    expect(unknown.message).toBe("Unknown profile v2/property-specification. Run ultrafuzz profiles to list the installed profiles.")
+  }))
+
+live("of the bundled profiles, Pareto is for OpenCode only, and only stateful fuzzing requires properties", () =>
+  Effect.gen(function*() {
+    const catalog = yield* catalogAt(bundledProfiles)
+    expect((yield* catalog.load("v2/pareto", "opencode")).harnesses).toEqual(["opencode"])
+    expect((yield* Effect.flip(catalog.load("v2/pareto", "codex"))).message).toBe("Profile v2/pareto does not support codex. Supported: opencode")
+    expect((yield* catalog.load("v2/property-specification-collaborative", "codex")).requires_properties).toBe(false)
+    expect((yield* catalog.load("v2/stateful-fuzzing", "claude-code")).requires_properties).toBe(true)
+  }))
+
+const COLLABORATIVE = "v2/property-specification-collaborative"
+
+const SKILL = "property-specification-collaborative"
+
+const FAN_IN = "property-specification-fanin.md"
+
+const LENSES: ReadonlyArray<readonly [file: string, prefix: string]> = [
+  ["0kn0t-lens.md", "0kn0t"],
+  ["aviggiano-lens.md", "aviggiano"],
+  ["certora-thinking-lens.md", "certora"],
+  ["josselin-feist-lens.md", "josselin-feist"],
+  ["property-specification-a16z.md", "a16z"],
+  ["property-specification-crytic.md", "crytic"],
+  ["property-specification-runtime-verification.md", "runtime-verification"],
+  ["recon-lens.md", "recon"]
+]
+
+const UNFILLED_PLACEHOLDER = /\{\{|\$\{/
+
+live("the collaborative profile is for each harness and stages one set of files for all of them: every lens, the fan-in and a plain shared log, with no placeholder and no schema file", () =>
+  Effect.gen(function*() {
+    const catalog = yield* catalogAt(bundledProfiles)
+    const root = yield* temporaryDirectory
+    expect([...(yield* catalog.load(COLLABORATIVE)).harnesses].sort()).toEqual([...HARNESSES].sort())
+    const digests = new Set<string>()
+    for (const harness of HARNESSES) {
+      const staged = join(root, harness)
+      digests.add(yield* catalog.stage(yield* catalog.load(COLLABORATIVE, harness), staged))
+      const text = yield* textFilesBelow(staged)
+      const read = (path: string): string => text.get(path) ?? ""
+      const prompts = `skills/${SKILL}/prompts/`
+      expect([...text.keys()].filter((path) => path.startsWith(prompts)).map((path) => path.slice(prompts.length))).toEqual([...LENSES.map(([file]) => file), FAN_IN].sort())
+      expect([...text].filter(([, content]) => UNFILLED_PLACEHOLDER.test(content)).map(([path]) => path)).toEqual([])
+      expect([...text.keys()].filter((path) => /(^|\/)properties\.(md|json)$|\.schema\.json$/.test(path))).toEqual([])
+      const environment: unknown = JSON.parse(read("config/claude-code.env.json"))
+      expect(environment).toEqual({ CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1" })
+      const manual = read(`skills/${SKILL}/SKILL.md`)
+      const references = read(`skills/${SKILL}/references.md`)
+      expect(manual).toMatch(new RegExp(`^---\\nname: ${SKILL}\\n`))
+      for (const [file, prefix] of LENSES) {
+        const lens = read(`${prompts}${file}`)
+        expect(lens).toContain(`id: property-specification-${prefix}\n`)
+        expect(lens).toContain(`<output_directory>/collaborative/properties/${prefix}.md`)
+        expect(lens).toContain("<output_directory>/collaborative/shared-log.md")
+        expect(lens).toContain(`## property-specification-${prefix} at `)
+        expect(lens).toContain("## Final reply")
+        const cited = lens.match(/`reference-properties-[a-z0-9-]+`/g) ?? []
+        expect(cited.length).toBeGreaterThan(0)
+        for (const reference of cited) expect(references).toContain(`| ${reference} | \`property-specification-${prefix}\` |`)
+        expect(manual).toContain(`| \`property-specification-${prefix}\` | \`prompts/${file}\` | \`properties/${prefix}.md\` |`)
+      }
+      const merge = read(`${prompts}${FAN_IN}`)
+      expect(merge).toContain("<output_directory>/collaborative/report-draft.md")
+      expect(merge).toContain("P-001")
+      expect(merge).toContain("Do not write `report.md`")
+      expect(manual).toContain(`prompts/${FAN_IN}`)
+    }
+    expect(digests.size).toBe(1)
+  }))
+
+live("the prompt of the collaborative profile names the skill, the shared log and the rule of the fan-in, for each harness and with no placeholder", () =>
+  Effect.gen(function*() {
+    const catalog = yield* catalogAt(bundledProfiles)
+    for (const harness of HARNESSES) {
+      const rendered = yield* catalog.renderPrompt(yield* catalog.load(COLLABORATIVE, harness), { ...context, inputs: [] })
+      expect(rendered).toContain('"skill_directory": "/run-data/profile/skills"')
+      expect(rendered).toContain(`${SKILL}/SKILL.md`)
+      expect(rendered).toContain("collaborative/shared-log.md")
+      expect(rendered).toContain("Do not write `report.md` before the fan-in")
+      expect(rendered).not.toMatch(UNFILLED_PLACEHOLDER)
+    }
+  }))
+
+live("a profile that is marked as not available is refused, and so is a name that the catalog does not have", () =>
+  Effect.gen(function*() {
+    const { catalog } = yield* catalogWith({ "profile.json": JSON.stringify({ ...manifest, available: false }) })
+    expect((yield* Effect.flip(catalog.load("test/profile", "opencode"))).message).toBe("Profile test/profile is unavailable: its prompt is still TBD.")
+    expect((yield* Effect.flip(catalog.load("test/missing", "opencode"))).message).toBe("Unknown profile test/missing. Run ultrafuzz profiles to list the installed profiles.")
+  }))
+
+live("a profile is refused for a harness that it does not list, by a name that leaves the catalog, and through a link in its path", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, catalog } = yield* catalogWith({})
+    expect((yield* Effect.flip(catalog.load("test/profile", "codex"))).message).toBe("Profile test/profile does not support codex. Supported: opencode")
+    expect((yield* Effect.flip(catalog.load("../profile"))).message).toBe("Invalid profile name: ../profile")
+    yield* fs.symlink(join(root, ".."), join(root, "escape"))
+    expect((yield* Effect.flip(catalog.load("escape/profile"))).message).toBe("Profile symlinks are unsupported: escape/profile")
+  }))
+
+live("a profile is staged with the bytes of each file, and its digest is the same at each staging and another one after a change", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const fragment = '{"agent":{"reviewer":{"description":"Native reviewer","model":"provider/model"}}}\n'
+    const { root, directory, catalog } = yield* catalogWith({ "config/opencode.json": fragment })
+    const profile = yield* catalog.load("test/profile", "opencode")
+    const first = yield* catalog.stage(profile, join(root, "..", "first"))
+    expect(first).toMatch(/^[a-f0-9]{64}$/)
+    expect(yield* catalog.stage(profile, join(root, "..", "second"))).toBe(first)
+    expect(yield* fs.readFileString(join(root, "..", "first", "config", "opencode.json"))).toBe(fragment)
+    yield* fs.writeFileString(join(directory, "prompt.mdx"), "Changed prompt")
+    expect(yield* catalog.stage(profile, join(root, "..", "third"))).not.toBe(first)
+  }))
+
+live("a profile is not staged into its own directory, and not into a directory that is not empty", () =>
+  Effect.gen(function*() {
+    const { root, directory, catalog } = yield* catalogWith({})
+    const profile = yield* catalog.load("test/profile", "opencode")
+    expect((yield* Effect.flip(catalog.stage(profile, directory))).message).toBe("A staged profile must be outside its source directory.")
+    expect((yield* Effect.flip(catalog.stage(profile, join(directory, "staged")))).message).toBe("A staged profile must be outside its source directory.")
+    const taken = join(root, "..", "taken")
+    yield* catalog.stage(profile, taken)
+    expect((yield* Effect.flip(catalog.stage(profile, taken))).message).toBe(`Profile destination is not empty: ${taken}`)
+  }))
+
+live("files that tools leave in a profile are no part of it: the profile loads, is listed once, and is staged without them and with the same digest", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, directory, catalog } = yield* catalogWith({ "scripts/render.py": "print('ok')\n" })
+    const profile = yield* catalog.load("test/profile", "opencode")
+    const clean = yield* catalog.stage(profile, join(root, "..", "clean"))
+    yield* fs.makeDirectory(join(directory, "scripts", "__pycache__"))
+    yield* fs.writeFile(join(directory, "scripts", "__pycache__", "render.cpython-311.pyc"), Uint8Array.from([0x6f, 0x0d, 0x0d, 0x0a, 0, 0, 0, 0]))
+    yield* fs.writeFile(join(directory, "scripts", "stray.pyc"), Uint8Array.from([0, 1, 2]))
+    yield* fs.writeFile(join(directory, ".DS_Store"), Uint8Array.from([0, 0, 0, 1, 0x42, 0x75, 0x64, 0x31]))
+    yield* catalog.load("test/profile", "opencode")
+    const littered = join(root, "..", "littered")
+    expect(yield* catalog.stage(profile, littered)).toBe(clean)
+    expect((yield* fs.readDirectory(littered, { recursive: true })).sort()).toEqual(["profile.json", "prompt.mdx", "scripts", "scripts/render.py"])
+    expect((yield* catalog.list).map((found) => found.name)).toEqual(["test/profile"])
+  }))
+
+live("a profile file that is not UTF-8 text fails the staging, and the sentence names the file and says how to repair the profile", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, directory, catalog } = yield* catalogWith({})
+    const profile = yield* catalog.load("test/profile", "opencode")
+    const refusal =
+      `Profile test/profile has a file that is not UTF-8 text: scripts/table.bin. Remove it from ${directory}, or run ultrafuzz init again after you delete the installed profiles.`
+    yield* fs.makeDirectory(join(directory, "scripts"))
+    for (const [name, bytes] of [["binary", [0, 255, 1]], ["latin", [0xff, 0xfe, 0x41]]] as const) {
+      yield* fs.writeFile(join(directory, "scripts", "table.bin"), Uint8Array.from(bytes))
+      expect((yield* Effect.flip(catalog.stage(profile, join(root, "..", name)))).message).toBe(refusal)
+    }
+  }))
+
+const PROPERTIES = { name: "properties", path: "/run-data/reference/properties/report.md", sha256: "b".repeat(64) }
+
+const requiringProperties = catalogWith({
+  "profile.json": JSON.stringify({ ...manifest, requires_properties: true }),
+  "prompt.mdx": "Review the source. {globalThis.__profileExecuted = true}"
+})
+
+live("the prompt of a profile that requires properties is refused without a properties input, and with one it keeps the source run of the input", () =>
+  Effect.gen(function*() {
+    const { catalog } = yield* requiringProperties
+    const profile = yield* catalog.load("test/profile")
+    expect((yield* Effect.flip(catalog.renderPrompt(profile, { ...context, inputs: [] }))).message).toBe("Profile test/profile requires --properties <file | run-id>.")
+    const rendered = yield* catalog.renderPrompt(profile, { ...context, inputs: [{ ...PROPERTIES, source_run: "20261103-120000-1234abcd" }] })
+    expect(rendered).toContain('"source_run": "20261103-120000-1234abcd"')
+  }))
+
+live("a prompt suggests a third of the harness time as the fuzzing budget, and four hours at most", () =>
+  Effect.gen(function*() {
+    const { catalog } = yield* requiringProperties
+    const profile = yield* catalog.load("test/profile")
+    const budgets: Array<readonly [number, string]> = []
+    for (const timeout_seconds of [7200, 84_300, 43_200, 43_199]) {
+      const rendered = yield* catalog.renderPrompt(profile, { ...context, timeout_seconds, inputs: [PROPERTIES] })
+      budgets.push([timeout_seconds, /"fuzz_budget_seconds": \d+/.exec(rendered)?.[0] ?? ""])
+    }
+    expect(budgets).toEqual([
+      [7200, '"fuzz_budget_seconds": 2400'],
+      [84_300, '"fuzz_budget_seconds": 14400'],
+      [43_200, '"fuzz_budget_seconds": 14400'],
+      [43_199, '"fuzz_budget_seconds": 14399']
+    ])
+  }))
+
+live("the body of a prompt is copied as text, and an expression in it is not executed", () =>
+  Effect.gen(function*() {
+    const { catalog } = yield* requiringProperties
+    const rendered = yield* catalog.renderPrompt(yield* catalog.load("test/profile"), { ...context, inputs: [PROPERTIES] })
+    expect(rendered).toContain("{globalThis.__profileExecuted = true}")
+    expect(Reflect.get(globalThis, "__profileExecuted")).toBeUndefined()
   }))
