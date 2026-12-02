@@ -11,20 +11,42 @@ bun run check
 | Step | Command | What it checks |
 |---|---|---|
 | Types | `bun run typecheck` | The TypeScript compiler with the strict flags of `tsconfig.json`, over `src`, `scripts` and `tests`. |
-| Lint | `bun run lint` | Five rules that a file cannot switch off, over `plugins`, `scripts`, `src` and `tests`: no comments, no type assertion except `as const`, no non-null assertion, no `any`, and no global `console` in `src`. |
+| Lint | `bun run lint` | The rules of the table under [Rules](#rules), over every file that Git knows. No file can switch a rule off. |
 | Effect diagnostics | `bun run lint:effect` | The diagnostics of the Effect language service over the whole project. Errors and warnings fail the step. The step also fails when the language service did not check every file. |
 | Unit tests | `CI=true bun test` | The tests in `tests/`. Some start real child processes: `sh`, `ps`, `id` and other standard tools, and Bun itself. `CI=true` gives the rules of the CI runner on your machine too: Bun then refuses `test.only`. |
 | Pareto tests | `bun run test:pareto` | The Python tests of the Pareto tools. |
 | Build | `bun run build` | The bundles in `dist/`: `cli.js` with the files that it loads when a command needs them, and `worker.js`, which is one file. |
 
-You can run each step alone. `bun scripts/lint.ts <path>...` checks the files and directories that you name. In a directory it checks every TypeScript and JavaScript file.
+You can run each step alone. `bun scripts/lint.ts <path>...` checks the files and directories that you name, and in a directory it checks every file.
 
-One list in `package.json` belongs to the lint, and one to the Effect diagnostics.
+The list `effectDiagnosticsBaseline` in `package.json` names diagnostics of the Effect language service that are accepted. It is empty. Each entry would accept one diagnostic of one rule in one file, and an entry whose diagnostic is gone fails the step. To change how strict an Effect diagnostic is, change its severity in the `plugins` block of `tsconfig.json`.
 
-- `lintPaths` names the directories that `bun run lint` checks. It is the whole tree. Every rule applies to every file in it: no list switches a rule off for a file.
-- `effectDiagnosticsBaseline` names diagnostics of the Effect language service that are accepted. It is empty. Each entry would accept one diagnostic of one rule in one file, and an entry whose diagnostic is gone fails the step.
+## Rules
 
-The lint allows two kinds of comment. One is `// @ts-expect-error: <reason>` in `tests/`. The other is a block of comments in `plugins/` that holds a link to a GitHub issue or pull request; the header of `plugins/ultrafuzz-task-guard.js` is the only one. Such a block is refused in every other directory. The source has no other comment. A reason that no name in the code can carry is on a page under `docs/internals/`. To change how strict an Effect diagnostic is, change its severity in the `plugins` block of `tsconfig.json`.
+`bun run lint` reads every file that Git knows in the repository: the tracked files, and the new files that `.gitignore` does not leave out. It needs no list of directories, so a new file is checked from its first commit. Outside a Git work tree it fails and asks for paths.
+
+| Rule | What it forbids | Where | Why |
+|---|---|---|---|
+| `no-comment` | A comment. | Every text file: TypeScript, JavaScript (also the forms `<!--` and `-->`), JSON, YAML, the Dockerfiles, shell scripts, `.gitignore`, `.dockerignore`, `CODEOWNERS` and SVG. | A comment is not checked by anything and goes stale. The code says it with a name, a type or a test, and a reason that no name can carry is on a page under `docs/`. |
+| `no-unknown-file-type` | A file of a type for which the lint knows no comment form. | Every file. | A new kind of file must not escape the comment rule without a decision. |
+| `no-type-assertion` | `as` and `<Type>value`, except `as const`. | TypeScript and JavaScript. | An assertion switches the type check off for one value. |
+| `no-non-null` | The `!` after an expression, a variable or a field. | TypeScript and JavaScript. | It hides a missing value from the type check. |
+| `no-any` | The type `any`. | TypeScript and JavaScript. | It switches the type check off for everything that the value reaches. |
+| `no-console` | The global `console`. | `src/`. | Output goes through the `Console` service, so that a stray line cannot break `--json` and a test can read what was printed. |
+
+**Comments.** Two kinds of comment are allowed. One is `// @ts-expect-error: <reason>` in `tests/`. The other is a block of comments in `plugins/` that holds a link to a GitHub issue or pull request; the header of `plugins/ultrafuzz-task-guard.js` is the only one. Such a block is refused in every other directory. A shebang line and a parser directive at the top of a Dockerfile (`# syntax=`, `# escape=`, `# check=`) are not comments.
+
+In a shell script a comment is a line whose first character after the indentation is `#`, and a `#` that starts a word outside quotes. The first form is also refused inside a quoted text that spans lines, because such a text is a script for another program (`sh -c '...'`, `bun -e '...'`). The body of a here-document is data and is not read. The lint reads three things as a shell script: a file without an extension whose first line is a shebang of `sh`, `bash` or `dash`; the block text of a `run:` key in a YAML file; and a here-document of a Dockerfile that starts with a shebang. In a Dockerfile a comment is a line that starts with `#`. In `.gitignore` and `.dockerignore` it is a line whose first character is `#`.
+
+Files that the comment rule does not read, each with its reason:
+
+| Files | Reason |
+|---|---|
+| `profiles/**` | Profile content. The digest of a profile is part of every run record, so an edit of one of its files makes a new profile version. |
+| `*.md` | Markdown is the place for the sentences that the code may not hold. This includes `LICENSE.md`, which is legal text that stays word for word. |
+| `bun.lock` | Bun writes the lock file. |
+
+What the deleted comments said is on these pages: the reasons of the worker Dockerfile are under [How the image is built](worker-image.md#how-the-image-is-built), and the reasons of the workflows and of the test images are under [Live tests](#live-tests) and [CI](#ci) below.
 
 The type check does not read `plugins/`, because `tsconfig.json` includes only `src`, `scripts` and `tests`. The tests of the task guard therefore load the file with a dynamic import and give it a type of their own.
 
@@ -70,8 +92,27 @@ bun run build
 bun run test:modal
 ```
 
+### The test images and the fake harness
+
+Each live test builds a test image of its own, which is not the worker image. It has Bun, Git and a fake OpenCode command, so a run calls no model and needs no real key.
+
+- `tests/fixtures/docker/Dockerfile` is the image of the Docker test. The Docker executor builds it the same way as the real Dockerfile: the build context holds this file, `dist/worker.js` and `plugins/`. Its last lines are the `COPY` lines of the real Dockerfile, so the build proves that the context holds the worker runtime. The fake command is a here-document in this file.
+- `tests/fixtures/modal/Dockerfile` is the image of the Modal test. Modal builds its lines without a build context, so no file can be copied in. The test puts `tests/fixtures/modal/opencode` into the line with `@OPENCODE_BASE64@` as base64 text.
+
+The fake command is the same script in both images, apart from the session ID. It reads the prompt, prints JSON events and writes files. `tests/docker-test-image.test.ts` runs the copy of the Docker image under the real worker without Docker.
+
+- The model name selects the behaviour: a name with `slow` writes a note and waits for a stop signal. Every other name writes a report.
+- Like the real command, every call appends to a log in the home directory. A call as another user leaves a file that the next call cannot open, and the script then fails with code 13.
+- Like the real command, `export` opens the session database for writing, as the user of the harness, after the worker has read it.
+- The script finds the outputs through `HOME`, which the worker sets to `<run root>/state/home`.
+- The report says what the real command and its tools need from the file system of the run store. `executes` writes a script into a directory and runs it from there, because the tools of a real audit run from the workspace and from the home. `locks` takes a file lock and checks that a second holder is refused while it is held.
+- The script makes a link that points out of the outputs. The collection must drop it and record it.
+- The script makes the session database in the place and in the journal mode of the real command, with the tables that the worker reads at the end. The usage numbers in the database differ from those of the `step_finish` event, so a test can tell the two sources apart.
+
 ## CI
 
-Two GitHub workflows run in CI. `Check` runs `bun run check` and then the built command line (`--version`, `init` and `profiles`, all offline). Then it runs the built command line in a folder that holds only `dist/` and `profiles/`. The step first shows that the `modal` package cannot be loaded there. `--version`, `init`, `profiles` and `list` must work there all the same, so these commands do not load the Modal client. In a second job it runs the Docker integration test. `Worker image` builds the real worker image with `docker build` and starts most pinned tools in it, each with `--version` or `--help`. It does not start the five Traverse tools (`sol2cg`, `sol2test`, `sol2bnd`, `sol-storage-analyzer`, `storage-trace`), `roundme`, `recon`, `recon-generate`, `jq`, `rg` and `git-lfs`: for these it only checks that the file is there. So this workflow cannot show that one of them starts; `recon` does not (see [Tools in the worker image](worker-image.md)). As the unprivileged user of the harness, it also compiles with each Vyper version, builds a Python environment with `uv` and selects a Solidity compiler. It runs on a pull request that changes the Dockerfile, and on request. No workflow runs the Modal integration test.
+Two GitHub workflows run in CI. `Check` runs `bun run check` and then the built command line (`--version`, `init` and `profiles`, all offline): the tests import the source, and every command in the README and in `docs/` uses the built command line. Then it runs the built command line in a folder that holds only `dist/` and `profiles/`, because a command that works on no Modal run must not load the Modal client. The step first shows that the `modal` package cannot be loaded there. `--version`, `init`, `profiles` and `list` must work there all the same, so these commands do not load the Modal client. In a second job it runs the Docker integration test against a real Docker Engine; no model is called and no secret is used. `Worker image` builds the bundles, because the Dockerfile copies `dist/worker.js` and `plugins/` from the build context. Then it builds the real worker image with `docker build` and starts most pinned tools in it, each with `--version` or `--help`. Each installed Vyper compiler compiles a contract that requires its own version. It does not start the five Traverse tools (`sol2cg`, `sol2test`, `sol2bnd`, `sol-storage-analyzer`, `storage-trace`), `roundme`, `recon`, `recon-generate`, `jq`, `rg` and `git-lfs`: for these it only checks that the file is there. So this workflow cannot show that one of them starts; `recon` does not (see [Tools in the worker image](worker-image.md)). The harness runs as an unprivileged user, without root. As that user, the workflow also compiles with each Vyper version, builds a Python environment with `uv` and selects a Solidity compiler. It runs `crytic-compile` with Vyper 0.3 first on `PATH`, because `crytic-compile` reads the output of Vyper 0.3 only, and Slither, Echidna and Medusa compile with it. The Python environment installs `pyethash`, which has no wheel: its C extension needs the C compiler and the Python headers of the image. `solc-select` puts a compiler into the home directory, and `solc` on `PATH` then runs that version. The workflow runs on a pull request that changes the Dockerfile, and on request. No workflow runs the Modal integration test.
+
+`CODEOWNERS` gives every file of the repository, the file itself included, to the security team of the Monad Foundation.
 
 These tests do not replace live runs. The acceptance list in section 12 of the [specification](https://github.com/monad-developers/ultrafuzz/issues/1342) is still open.

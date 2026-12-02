@@ -9,22 +9,38 @@ const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
 
 const LINT = resolve(import.meta.dir, "../scripts/lint.ts")
 
-const lint = Effect.fn("lint")(function*(files: Readonly<Record<string, ReadonlyArray<string>>>, args: ReadonlyArray<string>) {
+type Files = Readonly<Record<string, ReadonlyArray<string>>>
+
+const directoryWith = Effect.fn("directoryWith")(function*(files: Files) {
   const fs = yield* FileSystem.FileSystem
-  const subprocess = yield* Subprocess
   const root = yield* fs.makeTempDirectoryScoped()
   for (const [path, lines] of Object.entries(files)) {
     yield* fs.makeDirectory(dirname(join(root, path)), { recursive: true })
     yield* fs.writeFileString(join(root, path), lines.join("\n"))
   }
-  const result = yield* subprocess.run([process.execPath, LINT, ...args], { cwd: root })
+  return root
+})
+
+const lintIn = Effect.fn("lintIn")(function*(root: string, args: ReadonlyArray<string>) {
+  const result = yield* (yield* Subprocess).run([process.execPath, LINT, ...args], { cwd: root })
   return { ...result, summary: result.stderr.trim().split("\n").at(-1) }
 })
 
-const found = Effect.fn("found")(function*(files: Readonly<Record<string, ReadonlyArray<string>>>, args: ReadonlyArray<string>) {
+const lint = Effect.fn("lint")(function*(files: Files, args: ReadonlyArray<string>) {
+  return yield* lintIn(yield* directoryWith(files), args)
+})
+
+const found = Effect.fn("found")(function*(files: Files, args: ReadonlyArray<string>) {
   const result = yield* lint(files, [...args, "--json"])
   const violations: unknown = JSON.parse(result.stdout)
   return violations
+})
+
+const gitWorkTreeWith = Effect.fn("gitWorkTreeWith")(function*(files: Files) {
+  const root = yield* directoryWith(files)
+  const made = yield* (yield* Subprocess).run(["git", "init", "--quiet"], { cwd: root })
+  expect(made.ending).toEqual({ _tag: "Exited", code: 0 })
+  return root
 })
 
 interface Place {
@@ -282,9 +298,9 @@ live("a directory is checked also in a file whose name starts with a dot and in 
       at({ rule: "no-type-assertion", file, line: 2, text: "loose!.deep as unknown" }),
       at({ rule: "no-non-null", file, line: 2, text: "loose!" })
     ]))
-    const listed = yield* lint({ "src/.unseen.ts": dirty, "src/seen.ts": ["export const answer = 42"], "package.json": [JSON.stringify({ name: "fixture", lintPaths: ["src"] })] }, [])
-    expect(listed.ending).toEqual({ _tag: "Exited", code: 1 })
-    expect(listed.summary).toBe("lint: 2 files, 5 violations no-comment=1 no-any=1 no-console=1 no-type-assertion=1 no-non-null=1")
+    const known = yield* lintIn(yield* gitWorkTreeWith({ "src/.unseen.ts": dirty, "src/seen.ts": ["export const answer = 42"] }), [])
+    expect(known.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(known.summary).toBe("lint: 2 files, 5 violations no-comment=1 no-any=1 no-console=1 no-type-assertion=1 no-non-null=1")
   }))
 
 live("a clean file passes, and the text report has one line for each violation and a summary", () =>
@@ -303,21 +319,168 @@ live("a clean file passes, and the text report has one line for each violation a
     ])
   }))
 
-live("without paths the lint checks the lintPaths list of package.json, files and directories alike", () =>
+live("without paths the lint reads the files that git knows: the tracked ones and the new ones, not an ignored one and not a link", () =>
   Effect.gen(function*() {
-    const files = {
-      "package.json": [JSON.stringify({ name: "fixture", lintPaths: ["src/listed.ts", "tests/support"] })],
-      "src/listed.ts": ["export const listed = 1 as unknown"],
-      "src/unlisted.ts": ["export const unlisted = 1 as unknown"],
-      "tests/support/helper.ts": ["export const helper = 2 as unknown"],
-      "tests/old.test.ts": ["export const old = 3 as unknown"]
-    }
-    const listed = yield* lint(files, [])
-    expect(listed.summary).toBe("lint: 2 files, 2 violations no-type-assertion=2")
-    expect(listed.stderr).toContain("src/listed.ts:1:23 no-type-assertion")
-    expect(listed.stderr).toContain("tests/support/helper.ts:1:23 no-type-assertion")
-    const named = yield* lint(files, ["src/unlisted.ts"])
-    expect(named.summary).toBe("lint: 1 files, 1 violations no-type-assertion=1")
+    const fs = yield* FileSystem.FileSystem
+    const subprocess = yield* Subprocess
+    const root = yield* gitWorkTreeWith({
+      ".gitignore": ["ignored/", "*.log"],
+      "src/tracked.ts": ["export const tracked = 1 as unknown"],
+      "tests/support/new.ts": ["export const added = 2 as unknown"],
+      "ignored/out.ts": ["export const built = 3 as unknown"],
+      "run.log": ["4 as unknown"],
+      "target/real.ts": ["export const real = 5 as unknown"]
+    })
+    yield* subprocess.run(["git", "add", ".gitignore", "src"], { cwd: root })
+    yield* fs.symlink(join(root, "target"), join(root, "node_modules"))
+    yield* fs.symlink(join(root, "target/real.ts"), join(root, "link.ts"))
+    const all = yield* lintIn(root, [])
+    expect(all.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(all.stderr.split("\n")).toEqual([
+      "src/tracked.ts:1:24 no-type-assertion 1 as unknown",
+      "target/real.ts:1:21 no-type-assertion 5 as unknown",
+      "tests/support/new.ts:1:22 no-type-assertion 2 as unknown",
+      "lint: 4 files, 3 violations no-type-assertion=3",
+      ""
+    ])
+    yield* fs.remove(join(root, "src/tracked.ts"))
+    expect((yield* lintIn(root, [])).summary).toBe("lint: 3 files, 2 violations no-type-assertion=2")
+    const named = yield* lintIn(root, ["ignored", "run.log"])
+    expect(named.stderr.split("\n")).toEqual([
+      "ignored/out.ts:1:22 no-type-assertion 3 as unknown",
+      "run.log:1:1 no-unknown-file-type the lint knows no comment form for this file",
+      "lint: 2 files, 2 violations no-type-assertion=1 no-unknown-file-type=1",
+      ""
+    ])
+  }))
+
+const COMMENTS_OUTSIDE_TYPESCRIPT: Files = {
+  "tsconfig.json": ["{", "  // 1 a line comment", "  \"url\": \"https://example.invalid/#part\", /* 2 a block comment */", "  \"text\": \"// not a comment\"", "}"],
+  ".github/workflows/ci.yml": [
+    "# 1 a comment of its own",
+    "name: Check # 2 after a value",
+    "on:",
+    "  push:",
+    "    branches: [\"release#1\", 'next # not a comment']",
+    "env:",
+    "  URL: https://example.invalid/#part",
+    "  TITLE: \"# not a comment\"",
+    "  PLAIN: it's no quote # 3 after a plain text with an apostrophe",
+    "jobs:",
+    "  build:",
+    "    steps:",
+    "      - run: echo \"# not a comment\"",
+    "      - run: |",
+    "          # 4 in a script",
+    "          echo \"# no\" '# no' $# ${#name} a#b # 5 after a command",
+    "          sh -c '",
+    "            # 6 in a script inside quotes",
+    "            echo done",
+    "          '",
+    "        name: Build # 7 after the script",
+    "      - description: >-",
+    "          # a line of a text block is data",
+    "        uses: example/action@v1"
+  ],
+  "Dockerfile": [
+    "# syntax=docker/dockerfile:1",
+    "# escape=\\",
+    "# 1 the first comment ends the parser directives",
+    "# check=skip=all",
+    "FROM scratch",
+    "ENV COLOR=#fff",
+    "RUN echo \"# no\" \\",
+    "    # 2 inside a continued instruction",
+    "    && true",
+    "COPY <<'EOF' /usr/local/bin/tool",
+    "#!/bin/sh",
+    "# 3 in the script of a here-document",
+    "echo done",
+    "EOF",
+    "COPY <<EOF /etc/motd",
+    "# a line of a here-document that is no script is data",
+    "EOF",
+    "CMD [\"tool\"]"
+  ],
+  "tests/fixtures/tool": [
+    "#!/usr/bin/env bash",
+    "# 1 a comment of its own",
+    "echo \"# no\" '# no' # 2 after a command",
+    "cat <<EOF",
+    "# a line of a here-document is data",
+    "EOF",
+    "echo $# ${#name} a#b;# 3 after a separator"
+  ],
+  ".gitignore": ["# 1 a comment", "dist/", "\\#literal", "name#with-hash", " # a pattern that starts with a space"],
+  ".dockerignore": ["# 1 a comment", ".git"],
+  "CODEOWNERS": ["# 1 a comment", "* @example/team # 2 after an owner", "docs/\\#page @example/team"],
+  "docs/assets/logo.svg": ["<svg><!-- 1 one line --><path d=\"M0 0\" />", "<!-- 2 more", "than one line --></svg>"]
+}
+
+live("a comment is reported in JSON, YAML, a Dockerfile, a shell script, the ignore files, CODEOWNERS and SVG, and text that only looks like one is not", () =>
+  Effect.gen(function*() {
+    const violations = yield* found(COMMENTS_OUTSIDE_TYPESCRIPT, ["."])
+    const comment = (file: string, line: number, text: string) => at({ rule: "no-comment", file, line, text })
+    expect(violations).toEqual([
+      comment(".dockerignore", 1, "# 1 a comment"),
+      comment(".github/workflows/ci.yml", 1, "# 1 a comment of its own"),
+      comment(".github/workflows/ci.yml", 2, "# 2 after a value"),
+      comment(".github/workflows/ci.yml", 9, "# 3 after a plain text with an apostrophe"),
+      comment(".github/workflows/ci.yml", 15, "# 4 in a script"),
+      comment(".github/workflows/ci.yml", 16, "# 5 after a command"),
+      comment(".github/workflows/ci.yml", 18, "# 6 in a script inside quotes"),
+      comment(".github/workflows/ci.yml", 21, "# 7 after the script"),
+      comment(".gitignore", 1, "# 1 a comment"),
+      comment("CODEOWNERS", 1, "# 1 a comment"),
+      comment("CODEOWNERS", 2, "# 2 after an owner"),
+      comment("Dockerfile", 3, "# 1 the first comment ends the parser directives"),
+      comment("Dockerfile", 4, "# check=skip=all"),
+      comment("Dockerfile", 8, "# 2 inside a continued instruction"),
+      comment("Dockerfile", 12, "# 3 in the script of a here-document"),
+      comment("docs/assets/logo.svg", 1, "<!-- 1 one line -->"),
+      comment("docs/assets/logo.svg", 2, "<!-- 2 more"),
+      comment("tests/fixtures/tool", 2, "# 1 a comment of its own"),
+      comment("tests/fixtures/tool", 3, "# 2 after a command"),
+      comment("tests/fixtures/tool", 7, "# 3 after a separator"),
+      comment("tsconfig.json", 2, "// 1 a line comment"),
+      comment("tsconfig.json", 3, "/* 2 a block comment */")
+    ])
+  }))
+
+live("the HTML comment forms are reported in a JavaScript file, and the same characters in the middle of a line are not", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "plugins/old.cjs": [
+        "<!-- 1 the opening form",
+        "let count = 2",
+        "--> 2 the closing form at the start of a line",
+        "  --> 3 the closing form after spaces",
+        "exports.text = \"<!-- not a comment -->\"",
+        "exports.more = count < 1 || count --> 0"
+      ]
+    }, ["plugins"])
+    expect(violations).toEqual([
+      at({ rule: "no-comment", file: "plugins/old.cjs", line: 1, text: "<!-- 1 the opening form" }),
+      at({ rule: "no-comment", file: "plugins/old.cjs", line: 3, text: "--> 2 the closing form at the start of a line" }),
+      at({ rule: "no-comment", file: "plugins/old.cjs", line: 4, text: "--> 3 the closing form after spaces" })
+    ])
+  }))
+
+live("a file of a type for which the lint knows no comment form is reported, and Markdown, the profiles and the lock file are not read", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "web/page.css": ["/* a comment */"],
+      "scripts/tool.py": ["# a comment"],
+      "scripts/run": ["#!/usr/bin/env python3", "# a comment"],
+      "scripts/notes": ["no shebang"],
+      "docs/page.md": ["<!-- a comment in Markdown -->"],
+      "LICENSE.md": ["text"],
+      "profiles/v2/example/tool.py": ["# a comment in a profile"],
+      "profiles/v2/example/prompt.mdx": ["{/* a comment in a profile */}"],
+      "bun.lock": ["{ // a comment in the lock file", "}"],
+      "src/clean.ts": ["export const answer = 42"]
+    }, ["."])
+    expect(violations).toEqual(["scripts/notes", "scripts/run", "scripts/tool.py", "web/page.css"].map((file) => at({ rule: "no-unknown-file-type", file, line: 1, text: "the lint knows no comment form for this file" })))
   }))
 
 live("a run that could not check what it was asked to check fails", () =>
@@ -329,19 +492,18 @@ live("a run that could not check what it was asked to check fails", () =>
     const empty = yield* lint({ ...clean, "docs/page.md": ["text"] }, ["docs"])
     expect(empty.ending).toEqual({ _tag: "Exited", code: 1 })
     expect(empty.summary).toBe("lint: no file was checked")
-    const unlisted = yield* lint({ ...clean, "package.json": [JSON.stringify({ name: "fixture" })] }, [])
-    expect(unlisted.ending).toEqual({ _tag: "Exited", code: 1 })
-    expect(unlisted.stderr).toContain("lint: package.json has no lintPaths list\n")
+    const outsideGit = yield* lint(clean, [])
+    expect(outsideGit.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(outsideGit.stderr).toBe("lint: 0 files, 0 violations\nlint: git lists no files here: name the paths to check\nlint: no file was checked\n")
   }))
 
 live("a test file is checked for every rule, like a file of the source", () =>
   Effect.gen(function*() {
     const files = {
       "src/clean.ts": ["export const answer = 42"],
-      "tests/old.test.ts": ["declare const list: Array<any>", "export const first = list[0]!.length as unknown"],
-      "package.json": [JSON.stringify({ name: "fixture", lintPaths: ["src", "tests"] })]
+      "tests/old.test.ts": ["declare const list: Array<any>", "export const first = list[0]!.length as unknown"]
     }
-    const checked = yield* lint(files, [])
+    const checked = yield* lint(files, ["src", "tests"])
     expect(checked.ending).toEqual({ _tag: "Exited", code: 1 })
     expect(checked.stderr.split("\n")).toEqual([
       "tests/old.test.ts:1:27 no-any any",

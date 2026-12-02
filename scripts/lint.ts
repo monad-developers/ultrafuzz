@@ -1,9 +1,9 @@
-import { existsSync, statSync } from "node:fs"
-import { relative, resolve } from "node:path"
-import { Option, Schema } from "effect"
+import { existsSync, lstatSync } from "node:fs"
+import { basename, extname, relative, resolve } from "node:path"
 import * as ts from "typescript"
+import { commentsIn, type Span, type TextSyntax } from "./lint-comments"
 
-type Rule = "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console"
+type Rule = "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type"
 
 interface Violation {
   readonly rule: Rule
@@ -11,11 +11,6 @@ interface Violation {
   readonly line: number
   readonly column: number
   readonly text: string
-}
-
-interface Span {
-  readonly start: number
-  readonly end: number
 }
 
 const allowedComments: ReadonlyArray<{ readonly pattern: RegExp; readonly roots: ReadonlyArray<string> }> = [
@@ -30,27 +25,47 @@ const consoleFreeRoots: ReadonlyArray<string> = ["src"]
 
 const globalObjects: ReadonlyArray<string> = ["globalThis", "global", "window", "self"]
 
-const sourceFiles = new Bun.Glob("**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}")
+const javaScriptExtensions: ReadonlyArray<string> = [".js", ".jsx", ".mjs", ".cjs"]
 
-const Manifest = Schema.fromJsonString(Schema.Struct({ lintPaths: Schema.Array(Schema.String) }))
+const typeScriptExtensions: ReadonlyArray<string> = [".ts", ".tsx", ".mts", ".cts"]
+
+const syntaxOfExtension: Readonly<Record<string, TextSyntax>> = { ".json": "json", ".yml": "yaml", ".yaml": "yaml", ".svg": "xml" }
+
+const syntaxOfName: Readonly<Record<string, TextSyntax>> = {
+  "Dockerfile": "dockerfile",
+  ".gitignore": "ignore-file",
+  ".dockerignore": "ignore-file",
+  "CODEOWNERS": "codeowners"
+}
+
+const SHELL_SHEBANG = /^#!\s*(?:\/usr\/bin\/env\s+)?(?:\/bin\/|\/usr\/bin\/)?(?:sh|bash|dash)\b/
+
+const filesWithoutACommentRule: ReadonlyArray<RegExp> = [/^profiles\//, /\.md$/, /^bun\.lock$/]
+
+const anyFile = new Bun.Glob("**/*")
 
 const root = process.cwd()
 const json = process.argv.includes("--json")
 const named = process.argv.slice(2).filter((argument) => !argument.startsWith("--"))
 
-const listed = Schema.decodeUnknownOption(Manifest)(ts.sys.readFile(resolve(root, "package.json")) ?? "")
-const unlisted = named.length === 0 && Option.isNone(listed)
+const isFile = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isFile() ?? false
 
-const targets = named.length > 0 ? named : Option.match(listed, { onNone: () => [], onSome: (manifest) => manifest.lintPaths })
-const missing = targets.filter((target) => !existsSync(resolve(root, target)))
+const filesThatGitKnows = (): ReadonlyArray<string> | undefined => {
+  const listing = Bun.spawnSync({ cmd: ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd: root, stdout: "pipe", stderr: "ignore" })
+  return listing.exitCode === 0 ? [...new Set(listing.stdout.toString().split("\0").filter(Boolean))] : undefined
+}
 
-const listedFiles = targets
+const tracked = named.length === 0 ? filesThatGitKnows() : []
+const outsideGit = tracked === undefined
+const missing = named.filter((target) => !existsSync(resolve(root, target)))
+
+const namedFiles = named
   .filter((target) => !missing.includes(target))
-  .flatMap((target) =>
-    statSync(resolve(root, target)).isDirectory()
-      ? [...sourceFiles.scanSync({ cwd: resolve(root, target), absolute: true, dot: true })]
-      : [resolve(root, target)]
-  )
+  .flatMap((target) => isFile(resolve(root, target)) ? [resolve(root, target)] : [...anyFile.scanSync({ cwd: resolve(root, target), absolute: true, dot: true })])
+
+const readFiles = [...namedFiles, ...(tracked ?? []).map((file) => resolve(root, file))]
+  .filter(isFile)
+  .filter((file) => !filesWithoutACommentRule.some((pattern) => pattern.test(relative(root, file))))
   .sort()
 
 const isConstAssertion = (type: ts.TypeNode): boolean =>
@@ -91,24 +106,36 @@ const namesTheGlobalConsole = (node: ts.Node): boolean =>
   ts.isStringLiteralLike(node.argumentExpression) &&
   node.argumentExpression.text === "console"
 
-const check = (file: string): ReadonlyArray<Violation> => {
-  const text = ts.sys.readFile(file) ?? ""
+const violationAt = (place: { readonly file: string; readonly text: string }, rule: Rule, { start, end }: Span): Violation => {
+  const before = place.text.slice(0, start).split("\n")
+  return {
+    rule,
+    file: relative(root, place.file),
+    line: before.length,
+    column: (before.at(-1) ?? "").length + 1,
+    text: place.text.slice(start, Math.min(end, start + 80)).split("\n")[0] ?? ""
+  }
+}
+
+const unknownFileType = (file: string): Violation => ({ rule: "no-unknown-file-type", file: relative(root, file), line: 1, column: 1, text: "the lint knows no comment form for this file" })
+
+const startsAnHtmlComment = (token: ts.Node, text: string): boolean => {
+  const start = token.getStart()
+  if (token.kind === ts.SyntaxKind.LessThanToken) return text.startsWith("<!--", start)
+  return token.kind === ts.SyntaxKind.MinusMinusToken && text.startsWith("-->", start) && text.slice(text.lastIndexOf("\n", start) + 1, start).trim() === ""
+}
+
+const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> => {
   const source = ts.createSourceFile(file, text, ts.ScriptTarget.ES2022, true)
   const name = relative(root, file)
   const inRoot = (prefix: string): boolean => name.startsWith(`${prefix}/`)
   const consoleFree = consoleFreeRoots.some(inRoot)
+  const mayHoldHtmlComments = javaScriptExtensions.includes(extname(file))
   const found: Array<Violation> = []
   const seenComments = new Set<number>()
 
-  const report = (rule: Rule, { start, end }: Span): void => {
-    const position = source.getLineAndCharacterOfPosition(start)
-    found.push({
-      rule,
-      file: name,
-      line: position.line + 1,
-      column: position.character + 1,
-      text: text.slice(start, Math.min(end, start + 80)).split("\n")[0] ?? ""
-    })
+  const report = (rule: Rule, span: Span): void => {
+    found.push(violationAt({ file, text }, rule, span))
   }
 
   const span = (node: ts.Node): Span => ({ start: node.getStart(source), end: node.end })
@@ -133,6 +160,9 @@ const check = (file: string): ReadonlyArray<Violation> => {
         comments(ts.getLeadingCommentRanges(text, node.pos))
         if (!endsBeforeJsxText(node)) comments(ts.getTrailingCommentRanges(text, node.end))
       }
+      if (mayHoldHtmlComments && startsAnHtmlComment(node, text)) {
+        report("no-comment", { start: node.getStart(source), end: text.indexOf("\n", node.end) < 0 ? text.length : text.indexOf("\n", node.end) })
+      }
       if (node.kind === ts.SyntaxKind.AnyKeyword) report("no-any", span(node))
       if (consoleFree && ts.isIdentifier(node) && node.text === "console" && !namesAMember(node)) {
         report("no-console", span(node.parent))
@@ -154,9 +184,20 @@ const check = (file: string): ReadonlyArray<Violation> => {
   return found
 }
 
-const violations = listedFiles.flatMap(check)
+const textSyntaxOf = (file: string, text: string): TextSyntax | undefined =>
+  syntaxOfName[basename(file)] ?? syntaxOfExtension[extname(file)] ?? (extname(file) === "" && SHELL_SHEBANG.test(text) ? "shell" : undefined)
 
-const unchecked = missing.length > 0 || listedFiles.length === 0
+const check = (file: string): ReadonlyArray<Violation> => {
+  const text = ts.sys.readFile(file) ?? ""
+  if ([...typeScriptExtensions, ...javaScriptExtensions].includes(extname(file))) return checkTypeScript(file, text)
+  const syntax = textSyntaxOf(file, text)
+  if (syntax === undefined) return [unknownFileType(file)]
+  return commentsIn(syntax, text).map((span) => violationAt({ file, text }, "no-comment", span))
+}
+
+const violations = readFiles.flatMap(check)
+
+const unchecked = missing.length > 0 || readFiles.length === 0 || outsideGit
 
 if (json) {
   process.stdout.write(`${JSON.stringify(violations)}\n`)
@@ -167,10 +208,10 @@ if (json) {
   const counts = new Map<Rule, number>()
   for (const violation of violations) counts.set(violation.rule, (counts.get(violation.rule) ?? 0) + 1)
   const summary = [...counts].map(([rule, count]) => ` ${rule}=${count}`).join("")
-  process.stderr.write(`lint: ${listedFiles.length} files, ${violations.length} violations${summary}\n`)
+  process.stderr.write(`lint: ${readFiles.length} files, ${violations.length} violations${summary}\n`)
 }
 for (const target of missing) process.stderr.write(`lint: ${target} does not exist\n`)
-if (unlisted) process.stderr.write("lint: package.json has no lintPaths list\n")
-if (listedFiles.length === 0) process.stderr.write("lint: no file was checked\n")
+if (outsideGit) process.stderr.write("lint: git lists no files here: name the paths to check\n")
+if (readFiles.length === 0) process.stderr.write("lint: no file was checked\n")
 
 process.exitCode = violations.length === 0 && !unchecked ? 0 : 1

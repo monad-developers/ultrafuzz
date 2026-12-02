@@ -20,7 +20,6 @@
     "lint:effect": "bun scripts/effect-diagnostics.ts",
     "check": "bun run typecheck && bun run lint && bun run lint:effect && CI=true bun test && bun run test:pareto && bun run build"
   },
-  "lintPaths": ["plugins", "scripts", "src", "tests"],
   "effectDiagnosticsBaseline": [],
   "dependencies": {
     "@effect/platform-bun": "4.1.7",
