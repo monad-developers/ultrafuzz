@@ -26,22 +26,13 @@ const ISSUE_LINK = /https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:issues|pull)\/\d
 
 const rootsWhereACommentBlockWithAnIssueLinkIsAllowed: ReadonlyArray<string> = ["plugins"]
 
-const EXEMPTION_LIST = "lintTestFilesExemptFromTheTypeAssertionNonNullAndAnyRules"
-
-const rulesThatTheExemptionListSwitchesOff: ReadonlyArray<Rule> = ["no-type-assertion", "no-non-null", "no-any"]
-
-const EXEMPTIBLE = /^tests\/[^/]+\.test\.ts$/
-
 const consoleFreeRoots: ReadonlyArray<string> = ["src"]
 
 const globalObjects: ReadonlyArray<string> = ["globalThis", "global", "window", "self"]
 
 const sourceFiles = new Bun.Glob("**/*.{ts,tsx,mts,cts,js,jsx,mjs,cjs}")
 
-const Manifest = Schema.fromJsonString(Schema.Struct({
-  lintPaths: Schema.Array(Schema.String),
-  [EXEMPTION_LIST]: Schema.optional(Schema.Array(Schema.String))
-}))
+const Manifest = Schema.fromJsonString(Schema.Struct({ lintPaths: Schema.Array(Schema.String) }))
 
 const root = process.cwd()
 const json = process.argv.includes("--json")
@@ -53,9 +44,6 @@ const unlisted = named.length === 0 && Option.isNone(listed)
 const targets = named.length > 0 ? named : Option.match(listed, { onNone: () => [], onSome: (manifest) => manifest.lintPaths })
 const missing = targets.filter((target) => !existsSync(resolve(root, target)))
 
-const exempt = named.length > 0 ? [] : Option.match(listed, { onNone: () => [], onSome: (manifest) => manifest[EXEMPTION_LIST] ?? [] })
-const exemptFiles = new Set(exempt.filter((path) => EXEMPTIBLE.test(path)).map((path) => resolve(root, path)))
-
 const listedFiles = targets
   .filter((target) => !missing.includes(target))
   .flatMap((target) =>
@@ -64,10 +52,6 @@ const listedFiles = targets
       : [resolve(root, target)]
   )
   .sort()
-
-const exemptFromSomeRules = listedFiles.filter((file) => exemptFiles.has(file)).length
-
-const isSwitchedOffByTheExemptionList = (violation: Violation): boolean => rulesThatTheExemptionListSwitchesOff.includes(violation.rule)
 
 const isConstAssertion = (type: ts.TypeNode): boolean =>
   ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && type.typeName.text === "const"
@@ -170,21 +154,9 @@ const check = (file: string): ReadonlyArray<Violation> => {
   return found
 }
 
-const violations = listedFiles.flatMap((file) =>
-  exemptFiles.has(file) ? check(file).filter((violation) => !isSwitchedOffByTheExemptionList(violation)) : check(file)
-)
+const violations = listedFiles.flatMap(check)
 
-const wrongExemption = (path: string): Option.Option<string> => {
-  if (!EXEMPTIBLE.test(path)) return Option.some("is not a test file directly in tests")
-  if (!existsSync(resolve(root, path))) return Option.some("does not exist")
-  if (!listedFiles.includes(resolve(root, path))) return Option.some("is not on the lintPaths list")
-  return check(resolve(root, path)).some(isSwitchedOffByTheExemptionList) ? Option.none() : Option.some("has no violation of the rules that the list switches off")
-}
-
-const wrongExemptions = exempt.flatMap((path) =>
-  Option.match(wrongExemption(path), { onNone: () => [], onSome: (reason) => [`lint: ${path} is on the ${EXEMPTION_LIST} list but ${reason}`] })
-)
-const unchecked = missing.length > 0 || listedFiles.length === 0 || wrongExemptions.length > 0
+const unchecked = missing.length > 0 || listedFiles.length === 0
 
 if (json) {
   process.stdout.write(`${JSON.stringify(violations)}\n`)
@@ -197,10 +169,6 @@ if (json) {
   const summary = [...counts].map(([rule, count]) => ` ${rule}=${count}`).join("")
   process.stderr.write(`lint: ${listedFiles.length} files, ${violations.length} violations${summary}\n`)
 }
-if (exemptFromSomeRules > 0) {
-  process.stderr.write(`lint: ${exemptFromSomeRules} files are on the ${EXEMPTION_LIST} list and were checked for the other rules only\n`)
-}
-for (const line of wrongExemptions) process.stderr.write(`${line}\n`)
 for (const target of missing) process.stderr.write(`lint: ${target} does not exist\n`)
 if (unlisted) process.stderr.write("lint: package.json has no lintPaths list\n")
 if (listedFiles.length === 0) process.stderr.write("lint: no file was checked\n")

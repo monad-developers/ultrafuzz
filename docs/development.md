@@ -19,10 +19,9 @@ bun run check
 
 You can run each step alone. `bun scripts/lint.ts <path>...` checks the files and directories that you name. In a directory it checks every TypeScript and JavaScript file.
 
-Two lists in `package.json` belong to the lint, and one to the Effect diagnostics.
+One list in `package.json` belongs to the lint, and one to the Effect diagnostics.
 
-- `lintPaths` names the directories that `bun run lint` checks. It is the whole tree.
-- `lintTestFilesExemptFromTheTypeAssertionNonNullAndAnyRules` names 13 test files for which the lint does not report a type assertion, a non-null assertion or `any`. They are older than the move of the source to Effect, and their assertion lines hold such expressions. The lint checks these files for comments like every other file. An entry fails the lint when its file does not exist, is not a test file directly in `tests/`, or has no violation of those three rules left. So an entry must leave the list when its file is clean. A test in `tests/lint.test.ts` holds the 13 names and fails when the list names another file. So the list can only shrink. A file that you name on the command line is checked for every rule, also when it is on the list.
+- `lintPaths` names the directories that `bun run lint` checks. It is the whole tree. Every rule applies to every file in it: no list switches a rule off for a file.
 - `effectDiagnosticsBaseline` names diagnostics of the Effect language service that are accepted. It is empty. Each entry would accept one diagnostic of one rule in one file, and an entry whose diagnostic is gone fails the step.
 
 The lint allows two kinds of comment. One is `// @ts-expect-error: <reason>` in `tests/`. The other is a block of comments in `plugins/` that holds a link to a GitHub issue or pull request; the header of `plugins/ultrafuzz-task-guard.js` is the only one. Such a block is refused in every other directory. The source has no other comment. A reason that no name in the code can carry is on a page under `docs/internals/`. To change how strict an Effect diagnostic is, change its severity in the `plugins` block of `tsconfig.json`.

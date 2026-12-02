@@ -21,21 +21,6 @@
     "check": "bun run typecheck && bun run lint && bun run lint:effect && CI=true bun test && bun run test:pareto && bun run build"
   },
   "lintPaths": ["plugins", "scripts", "src", "tests"],
-  "lintTestFilesExemptFromTheTypeAssertionNonNullAndAnyRules": [
-    "tests/cli.test.ts",
-    "tests/config-store.test.ts",
-    "tests/docker.integration.test.ts",
-    "tests/docker.test.ts",
-    "tests/engine.test.ts",
-    "tests/executor.test.ts",
-    "tests/modal.integration.test.ts",
-    "tests/modal.test.ts",
-    "tests/profiles.test.ts",
-    "tests/publish.test.ts",
-    "tests/source.test.ts",
-    "tests/task-guard.test.ts",
-    "tests/worker.test.ts"
-  ],
   "effectDiagnosticsBaseline": [],
   "dependencies": {
     "@effect/platform-bun": "4.1.7",
