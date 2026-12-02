@@ -1148,7 +1148,10 @@ live("recover reads the stores in the order of the listing, skips lines that are
     docker.scripts.set("volume ls", exits({ stdout: `${OTHER_NAME} ${OTHER_RUN}\n\n--rm ${RUN}\nunlabelled\n${NAME} ${RUN}\n${NAME} not-a-run\n` }))
     docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", finished))
     docker.images.add("configured/image:2")
-    expect((yield* executor.recoverRecords({ config: { ...config, docker: { cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "configured/image:2" } } })).records).toEqual([finished])
+    expect(yield* executor.recoverRecords({ config: { ...config, docker: { cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "configured/image:2" } } })).toEqual({
+      records: [finished],
+      failures: [{ store: OTHER_NAME, reason: "The store has no run record" }]
+    })
     const readers = docker.find("create")
     expect(readers.map((command) => command.args.at(-1))).toEqual(["configured/image:2", "configured/image:2"])
     expect(readers.map((command) => command.args[command.args.indexOf("--mount") + 1])).toEqual([
@@ -1163,11 +1166,14 @@ live("a full recover skips a store whose record cannot be used, with a line on s
     docker.volumes.set(NAME, RUN)
     docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", "{not json"))
     const scan = yield* errorLinesOf(executor.recoverRecords({ config }))
-    expect(scan.result.records).toEqual([])
+    expect(scan.result).toEqual({ records: [], failures: [{ store: NAME, reason: "JSON Parse error: Expected '}'" }] })
     expect(scan.lines.join("\n")).toContain(`Skipped Docker volume ${NAME}`)
     expect(yield* Effect.flip(executor.recoverRecords({ config, id: RUN }))).toBeInstanceOf(ExecutorFailure)
     docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", dockerRun({ id: OTHER_RUN })))
-    expect((yield* executor.recoverRecords({ config })).records).toEqual([])
+    expect(yield* executor.recoverRecords({ config })).toEqual({
+      records: [],
+      failures: [{ store: NAME, reason: "The stored run record does not match its store (id, executor.volume_name)" }]
+    })
     expect(docker.containers.size).toBe(0)
   }))
 

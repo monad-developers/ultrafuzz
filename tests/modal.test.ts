@@ -1722,10 +1722,14 @@ test("recover of a named run without a Volume gives nothing and makes no sandbox
 
 test("recover leaves out a stored record of another run, of another Volume and of another executor", () =>
   Effect.gen(function*() {
-    for (const foreign of [finished(OTHER_ID), record({ modal: { volume_name: OTHER_ID } }), { ...DOCKER_RECORD, executor: { ...DOCKER_RECORD.executor, volume_name: ID } }]) {
+    const differing = ["id, executor.volume_name", "executor.volume_name", "executor.name"]
+    for (const [index, foreign] of [finished(OTHER_ID), record({ modal: { volume_name: OTHER_ID } }), { ...DOCKER_RECORD, executor: { ...DOCKER_RECORD.executor, volume_name: ID } }].entries()) {
       const { executor, modal } = yield* modalWorld
       modal.store(ID, { "complete.json": foreign })
-      expect((yield* executor.recoverRecords({ config: SETTINGS, id: ID })).records).toEqual([])
+      expect(yield* executor.recoverRecords({ config: SETTINGS, id: ID })).toEqual({
+        records: [],
+        failures: [{ store: ID, reason: `The stored run record does not match its store (${differing[index]})` }]
+      })
     }
   }))
 
@@ -1782,7 +1786,10 @@ const storesOfThreeRuns = Effect.gen(function*() {
 test("a listing skips a store with a record that cannot be used, with one line for each, and stops every reader", () =>
   Effect.gen(function*() {
     const { executor, modal } = yield* storesOfThreeRuns
-    expect((yield* executor.recoverRecords({ config: SETTINGS })).records).toEqual([finished(GOOD_RUN)])
+    expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual({
+      records: [finished(GOOD_RUN)],
+      failures: [{ store: GARBLED_RUN, reason: "JSON Parse error: Expected '}'" }, { store: OLD_RUN, reason: "Invalid v0.2 run record" }]
+    })
     const printed = (yield* it.printed).err
     expect(printed).toContain(`Skipped Modal Volume ${GARBLED_RUN}: `)
     expect(printed).toContain(`Skipped Modal Volume ${OLD_RUN}: Invalid v0.2 run record`)
