@@ -91,6 +91,10 @@ test("the form of a model ID is checked against the provider of the harness, by 
   expect(modelRefusal(routeFor("claude-code"), "anthropic/claude-sonnet-5-5")).toBe(OPENROUTER_ID_REFUSED["claude-code"])
   expect(modelRefusal(routeFor("opencode"), "gpt-example")).toBe(NATIVE_ID_REFUSED("gpt-example"))
   expect(modelRefusal(routeFor("opencode"), "claude-sonnet-5-5")).toBe(NATIVE_ID_REFUSED("claude-sonnet-5-5"))
+  for (const withoutVendor of ["openrouter/gpt-example", "openrouter/", "openrouter//model", "/model", "vendor/", "/"]) {
+    expect([withoutVendor, modelRefusal(routeFor("opencode"), withoutVendor)]).toEqual([withoutVendor, NATIVE_ID_REFUSED(withoutVendor)])
+  }
+  expect(modelRefusal(routeFor("opencode"), "openrouter/openrouter/auto")).toBeUndefined()
 })
 
 const everyRoute = engineOnCloud({ results: "none" })

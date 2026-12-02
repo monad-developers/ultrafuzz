@@ -67,11 +67,14 @@ const harnessesOf = (provider: Provider): string => [...new Set(ROUTES.flatMap((
 
 const runsWith = (provider: Provider): string => `${PROVIDER_NAMES[provider]} models run with the harness ${harnessesOf(provider)}`
 
+const OPTIONAL_PREFIX_OF_THE_ID = /^openrouter\//
+const VENDOR_THEN_MODEL = /^[^/]+\/[^/]/
+
 export const modelRefusal = (route: Route, model: string): string | undefined => {
   const namesItsVendor = model.includes("/")
   const vendor = PROVIDER_NAMES[ID_NAMES_ITS_VENDOR]
   if (route.provider === ID_NAMES_ITS_VENDOR) {
-    if (namesItsVendor) return undefined
+    if (VENDOR_THEN_MODEL.test(model.replace(OPTIONAL_PREFIX_OF_THE_ID, ""))) return undefined
     const others = PROVIDERS.filter((provider) => provider !== ID_NAMES_ITS_VENDOR).map(runsWith).join(", and ")
     return `Model ${model} is not an ${vendor} model ID: ${vendor} IDs have the form vendor/model. ${others}.`
   }

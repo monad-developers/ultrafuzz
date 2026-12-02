@@ -28,7 +28,7 @@ A model route is a harness with the provider of its models and an auth mode. `sr
 - `modelRefusal(route, model)` checks the form of the ID and nothing more. No catalog is asked, and an ID of the right form can still be unknown to the provider.
 - An OpenRouter ID names its vendor: it holds a `/`. An ID for the OpenAI API or the Anthropic API holds none.
 - A route of another provider with an ID that holds a `/` is refused: `Model <id> is an OpenRouter model ID. OpenRouter models run with the harness opencode. The harness <harness> runs <provider> models: give the model ID as the <provider> API names it.`
-- The OpenRouter route with an ID without a `/` is refused: `Model <id> is not an OpenRouter model ID: OpenRouter IDs have the form vendor/model. OpenAI models run with the harness codex, and Anthropic models run with the harness claude-code.`
+- The OpenRouter route needs a vendor, a `/` and a model, after the optional prefix `openrouter/` that the worker removes ([Worker](worker.md)). So `gpt-5`, `vendor/`, `/model` and `openrouter/gpt-5` are refused, and `openrouter/vendor/model` passes. A model of the vendor `openrouter` needs the prefix twice, for example `openrouter/openrouter/auto`, because the worker removes one. The sentence is: `Model <id> is not an OpenRouter model ID: OpenRouter IDs have the form vendor/model. OpenAI models run with the harness codex, and Anthropic models run with the harness claude-code.`
 - The harness names in both sentences come from the rows of the table.
 
 ## Where a route is used
