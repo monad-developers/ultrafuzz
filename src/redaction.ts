@@ -37,6 +37,9 @@ export function environmentSecrets(environment: Record<string, string | undefine
 
 const LABELLED_PRIVATE_KEY = /((?:private[_ -]?key|secret[_ -]?key)["']?\s*[:=]\s*["']?)(?:0x)?([a-f0-9]{64})\b/gi
 const OPENROUTER_KEY = /\bsk-or-v1-[A-Za-z0-9_-]{32,}\b/g
+const ANTHROPIC_CREDENTIAL = /\bsk-ant-[a-z]+[0-9]*-[A-Za-z0-9_-]{20,}/g
+const OPENAI_SCOPED_KEY = /\bsk-(?:proj|svcacct|admin)-[A-Za-z0-9_-]{20,}/g
+const OPENAI_KEY = /\bsk-[A-Za-z0-9_-]{40,}/g
 const GOOGLE_API_KEY = /\bAIza[0-9A-Za-z_-]{35}\b/g
 const MODAL_TOKEN = /(?<![A-Za-z0-9_-])(?:ak|as)-[A-Za-z0-9]{20,}(?![A-Za-z0-9_-])/g
 const JWT_SHAPE = /\b(eyJ[A-Za-z0-9_-]+)\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\b/g
@@ -82,7 +85,7 @@ const patternsReplaced = (text: string): Redaction => {
     found.count++
     return `${prefix}[REDACTED PRIVATE KEY]`
   })
-  const withoutServiceKeys = [OPENROUTER_KEY, GOOGLE_API_KEY, MODAL_TOKEN].reduce(
+  const withoutServiceKeys = [OPENROUTER_KEY, ANTHROPIC_CREDENTIAL, OPENAI_SCOPED_KEY, OPENAI_KEY, GOOGLE_API_KEY, MODAL_TOKEN].reduce(
     (kept, pattern) => kept.replace(pattern, marked("[REDACTED]")),
     withoutPrivateKeys
   )
