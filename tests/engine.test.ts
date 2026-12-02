@@ -1,9 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
-import { Clock, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Schema } from "effect"
+import { Clock, Context, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Schema } from "effect"
 import { Engine, HostEnvironment } from "../src/engine"
-import { type CancelAnswer, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
+import { type CancelAnswer, ExecutorFailure, ExecutorRefused, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
 import { settled, type StatusFailure } from "../src/reconciler"
 import { RunBusy, RunRegistry } from "../src/store"
 import { checked, type RunRecord, WorkerJob } from "../src/types"
@@ -180,13 +180,13 @@ timed("an executor without a table in the configuration is refused by launch and
     expect([cloud.launches + modal.launches, requested]).toEqual([0, []])
   }))
 
-timed("a launch and a recovery of one run without an executor name use the default executor of the configuration, with the time of its table", () =>
+timed("a launch and a recovery without an executor name use the default executor of the configuration, with the time of its table", () =>
   Effect.gen(function*() {
     const { engine, launch, requested } = yield* modalOnly
     const run = yield* launch({ repository: "example", label: "default" })
     expect(run.executor.name).toBe("modal")
     expect(run.executor.timeout_seconds).toBe(7200)
-    yield* engine.recover({ id: run.id })
+    yield* engine.recover()
     expect(requested).toEqual(["modal"])
   }))
 
@@ -709,6 +709,20 @@ timed("an executor that fails as a whole is one recovery failure with one line, 
     expect((yield* Effect.flip(registry.read(onModal.id)))._tag).toBe("RunNotFound")
   }))
 
+timed("an executor that cannot be loaded is one recovery failure with one line and the other executor is still read, and it fails a recover that names it or a run", () =>
+  Effect.gen(function*() {
+    const { home, modal, onDocker, onModal } = yield* twoExecutors
+    const sentence = "Docker cannot be loaded in this test"
+    const executors = ExecutorRegistry.loadedOnceBy((name) => name === "docker" ? Effect.fail(new ExecutorRefused({ message: sentence })) : Effect.succeed(modal.executor))
+    const engine = Context.get(yield* Layer.build(engineWith({ home, executors })), Engine)
+    const recovered = yield* printedBy(engine.recover())
+    expect(recovered.value.runs.map((run) => run.id)).toEqual([onModal.id])
+    expect(JSON.stringify(recovered.value.failures)).toBe(JSON.stringify([{ executor: "docker", store: null, reason: sentence }]))
+    expect(recovered.lines).toEqual([`The docker executor could not be read: ${sentence}`])
+    expect((yield* Effect.flip(engine.recover({ executor: "docker" }))).message).toBe(sentence)
+    expect((yield* Effect.flip(engine.recover({ id: onDocker.id }))).message).toBe(sentence)
+  }))
+
 timed("recover with an executor name asks only that executor and fails when it fails, and recover of one run ID asks only the default executor", () =>
   Effect.gen(function*() {
     const { cloud, modal, engine, registry, onDocker, onModal } = yield* twoExecutors
@@ -729,11 +743,22 @@ timed("recover keeps a local record that differs from the stored one byte for by
     const run = yield* launch({ repository: "example", label: "conflict" })
     const file = join(home, "runs", run.id, "run.json")
     expect((yield* engine.recover()).conflicts).toEqual([])
-    const kept = yield* registry.update(run.id, (current) => ({ ...current, label: "renamed", source: { ...current.source, commit: "f".repeat(40) } }))
+    yield* registry.update(run.id, (current) => ({ ...current, state: "finished", status: "failed", end: "error", harness: { ...current.harness, model: "another/model" } }))
+    expect((yield* engine.recover()).conflicts).toEqual([])
+    const { cpu, memory_mib, timeout_seconds, runtime_id } = run.executor
+    const kept = yield* registry.update(run.id, (current) => ({
+      ...current,
+      label: "renamed",
+      created_at: "2020-01-01T00:00:00.000Z",
+      source: { ...current.source, repository: "another", commit: "f".repeat(40) },
+      profile: { ...current.profile, sha256: "0".repeat(64) },
+      executor: { name: "modal", app: "another-app", cpu, memory_mib, timeout_seconds, runtime_id, volume_name: "another-volume" }
+    }))
     const bytes = yield* fs.readFileString(file)
     const recovered = yield* printedBy(engine.recover())
-    expect(recovered.value).toEqual({ runs: [kept], failures: [], conflicts: [{ id: run.id, fields: ["label", "source.commit"] }] })
-    expect(recovered.lines).toEqual([`Run ${run.id}: the local record differs from the record in the docker store (label, source.commit). The local record is kept.`])
+    const fields = ["executor.name", "executor.volume_name", "label", "source.repository", "source.commit", "profile.sha256", "created_at"]
+    expect(recovered.value).toEqual({ runs: [kept], failures: [], conflicts: [{ id: run.id, fields }] })
+    expect(recovered.lines).toEqual([`Run ${run.id}: the local record differs from the record in the docker store (${fields.join(", ")}). The local record is kept.`])
     expect(yield* fs.readFileString(file)).toBe(bytes)
   }))
 

@@ -817,6 +817,14 @@ timed("a prepared run that is older than two hours is ended by status as an erro
     expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([0, 0, 0])
   }))
 
+timed("a prepared run of exactly two hours is left as it is by status, and one millisecond later status ends it", () =>
+  Effect.gen(function*() {
+    const { engine, prepared } = yield* preparedSince({ hours: 2 })
+    expect(yield* engine.status(prepared.id)).toEqual(prepared)
+    yield* timePasses(1)
+    expect(yield* engine.status(prepared.id)).toMatchObject({ state: "finished", status: "failed", end: "error", error: LAUNCH_ENDED_EARLY })
+  }))
+
 timed("wait on a prepared run returns when the run passes the limit, which a test can set, and a stop request that came first ends the run as cancelled", () =>
   Effect.gen(function*() {
     const time = yield* TestTime
