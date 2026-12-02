@@ -208,7 +208,16 @@ const spellingsOfOneRepository: ReadonlyArray<readonly [url: string, results: st
   ["git@ssh.github.com:example/same.git", "example/same"],
   ["https://someone:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
   ["https://a-token-of-the-test@github.com/example/same.git", "example/same", "https://github.com/example/same.git"],
-  ["ssh://someone@github.com/example/same", "example/same", "ssh://github.com/example/same"]
+  ["ssh://someone@github.com/example/same", "example/same", "ssh://github.com/example/same"],
+  [" https://someone:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["\\thttps://someone:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["https:/someone:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["https:///someone:a-token-of-the-test@github.com/example/same.git", "example/same", "https://github.com/example/same.git"],
+  ["https://someone@else:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["https://git@someone:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["ssh://git@someone:a-token-of-the-test@github.com/example/same", "example/same", "ssh://github.com/example/same"],
+  ["ssh://git:a-token-of-the-test@github.com/example/same", "example/same", "ssh://github.com/example/same"],
+  ["a-token-of-the-test@github.com:example/same.git", "example/same", "github.com:example/same.git"]
 ]
 
 live("a results repository that is an audited repository is refused in every spelling of a GitHub address, and the sentence shows no user information but git", () =>

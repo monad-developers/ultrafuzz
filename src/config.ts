@@ -115,7 +115,13 @@ export const gitHubIdentity = (address: string): string | undefined => {
   return PROTOCOLS_OF_GITHUB.includes(url.protocol) ? ownerAndNameOn(url.hostname, url.pathname) : undefined
 }
 
-export const withoutUserInformation = (address: string): string => address.replace(/^((?:[a-z][a-z0-9+.-]*:\/\/)?)(?!git@)[^/@]*@/i, "$1")
+const hasNoUserButGit = (url: URL): boolean => url.password === "" && (url.username === "" || url.username === "git")
+
+export const withoutUserInformation = (address: string): string => {
+  if (!URL.canParse(address)) return address.replace(/^(?!git@)[^/@]*@/, "")
+  const url = new URL(address)
+  return hasNoUserButGit(url) ? address : Object.assign(url, { username: "", password: "" }).href
+}
 
 const isGitHubOwnerAndName = (repository: string): boolean =>
   GITHUB_OWNER_AND_NAME.test(withoutGitHubAddress(repository))

@@ -380,7 +380,9 @@ const auditedSources: ReadonlyArray<readonly [source: string, printed?: string]>
   ["https://github.com/owner/results/"],
   ["git@github.com:owner/results.git"],
   ["ssh://git@ssh.github.com:443/OWNER/results.git/"],
-  ["https://someone:a-token-of-the-test@github.com/owner/results", "https://github.com/owner/results"]
+  ["https://someone:a-token-of-the-test@github.com/owner/results", "https://github.com/owner/results"],
+  ["https://someone@else:a-token-of-the-test@github.com/owner/results", "https://github.com/owner/results"],
+  [" https://git@someone:a-token-of-the-test@github.com/owner/results.git", "https://github.com/owner/results.git"]
 ]
 
 live("a record whose results repository is the audited repository of its run, in any spelling, is refused before GitHub is asked anything, at each attempt", () =>
@@ -410,6 +412,16 @@ live("a results repository that GitHub answers under the name of the audited rep
       ])
     }
     expect(yield* fixtureGit(["ls-remote", "--heads", results.remote], results.root)).not.toContain(BRANCH)
+  }))
+
+live("the refusal after the view shows no user information of the source of the run, in a spelling that only the address parser reads", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const refused = yield* results.publishWith({ source: " https:/someone@else:a-token-of-the-test@github.com/owner/source", nameOnGitHub: "owner/source" })
+    expect([refused.answer, refused.calls]).toEqual([
+      `PublicationFailed: Results repository owner/results is owner/source on GitHub, the audited repository of this run (https://github.com/owner/source). ${NOTHING_PUBLISHED}`,
+      ["view"]
+    ])
   }))
 
 live("a run whose source is a local path, a file address or an address on another host is published, also when the path ends in the owner and the name of the results repository", () =>
