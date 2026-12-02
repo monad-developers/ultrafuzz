@@ -1,7 +1,7 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
-import { Clock, Context, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Schema } from "effect"
+import { Clock, Context, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema } from "effect"
 import { Engine, HostEnvironment } from "../src/engine"
 import { type CancelAnswer, ExecutorFailure, ExecutorRefused, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
 import { settled, type StatusFailure } from "../src/reconciler"
@@ -779,6 +779,40 @@ timed("a full recover reports a local record that cannot be read as a failure wi
     ])
     expect(yield* fs.readFileString(file)).toBe('{"schema":')
     expect((yield* registry.read(gone.id)).id).toBe(gone.id)
+  }))
+
+const filesUnder = Effect.fn("filesUnder")(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  const files: Array<readonly [string, number, string]> = []
+  for (const name of [...yield* fs.readDirectory(directory, { recursive: true })].sort()) {
+    const path = join(directory, name)
+    const info = yield* fs.stat(path)
+    if (info.type === "File") files.push([name, Option.getOrThrow(info.mtime).getTime(), yield* fs.readFileString(path)])
+  }
+  return files
+})
+
+timed("a second recover gives the same runs, failures, conflicts and lines as the first and writes no file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, engine, launch, registry } = yield* local
+    const damaged = yield* launch({ repository: "example", label: "damaged" })
+    const renamed = yield* launch({ repository: "example", label: "conflict" })
+    const gone = yield* launch({ repository: "example", label: "gone" })
+    yield* fs.writeFileString(join(home, "runs", damaged.id, "run.json"), '{"schema":')
+    yield* registry.update(renamed.id, (current) => ({ ...current, label: "renamed" }))
+    yield* fs.remove(join(home, "runs", gone.id), { recursive: true })
+    cloud.storeFailures = [{ store: "ultrafuzz-20200101-000000-00000000", reason: "The store has no run record" }]
+    const first = yield* printedBy(engine.recover())
+    const files = yield* filesUnder(join(home, "runs"))
+    yield* timePasses(5 * MINUTE)
+    const second = yield* printedBy(engine.recover())
+    expect(first.value.runs.map((run) => run.label)).toEqual(["renamed", "gone"])
+    expect(first.value.failures.map((failure) => failure.store)).toEqual(["ultrafuzz-20200101-000000-00000000", damaged.id])
+    expect(first.value.conflicts).toEqual([{ id: renamed.id, fields: ["label"] }])
+    expect(first.lines.length).toBe(2)
+    expect(second).toEqual(first)
+    expect(yield* filesUnder(join(home, "runs"))).toEqual(files)
   }))
 
 timed("a launch whose record a status call ended while it prepared the run does not ask the executor to launch, and returns the ended record", () =>
