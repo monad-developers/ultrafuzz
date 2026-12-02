@@ -41,7 +41,7 @@ const WorkspaceExported = Schema.TaggedStruct("WorkspaceExported", {
   agents: Schema.optionalKey(Refusal)
 })
 
-export type WorkspaceExported = typeof WorkspaceExported.Type
+type WorkspaceExported = typeof WorkspaceExported.Type
 
 const ExportAnswer = Schema.fromJsonString(Schema.Union([
   Schema.TaggedStruct("Written", {}),
