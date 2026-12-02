@@ -193,6 +193,14 @@ timed("the retention period is the number of days in the configuration, and a pa
     expect(long.docker.asked).toEqual([])
   }))
 
+timed("a period that reaches back before 1970 keeps every run, and its cutoff is the first moment of 1970", () =>
+  Effect.gen(function*() {
+    const { docker, retention } = yield* workspaceWith([ended(first, { finished_at: ago(400 * DAY) })], "[retention]\ndays = 1e300\n")
+    const result = yield* retention.cleanup({ dryRun: false })
+    expect([result.cutoff, result.selected, result.not_old_enough]).toEqual(["1970-01-01T00:00:00.000Z", [], 1])
+    expect(docker.asked).toEqual([])
+  }))
+
 timed("no executor is loaded and none is asked when no run is old enough", () =>
   Effect.gen(function*() {
     const { docker, modal, requested, retention } = yield* workspaceWith([ended(first, { finished_at: ago(DAY) }), onModal(second, { finished_at: ago(2 * DAY) })])

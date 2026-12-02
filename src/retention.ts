@@ -231,7 +231,7 @@ export class Retention extends Context.Service<Retention, {
           dry_run: request.dryRun,
           executor: request.executor ?? null,
           retention_days: days,
-          cutoff: DateTime.formatIso(DateTime.subtract(at, { milliseconds: days * MILLIS_PER_DAY })),
+          cutoff: DateTime.formatIso(DateTime.makeUnsafe(Math.max(0, policy.now - days * MILLIS_PER_DAY))),
           selected,
           not_old_enough: counted.notOldEnough
         }
