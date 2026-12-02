@@ -7,7 +7,8 @@ import { WorkspaceHome } from "../src/home"
 import { HostTimerFailure } from "../src/host-timer"
 import { Operator } from "../src/operator"
 import { exitCode, Subprocess } from "../src/subprocess"
-import { commandLineRun, executorThat, hostOfCommandTests, KEY_VARIABLE, refusal, timerThat, WITHOUT_TERMINAL, workspace } from "./support/commands"
+import type { RunRecord } from "../src/types"
+import { commandLineRun, executorThat, hostOfCommandTests, KEY_VARIABLE, refusal, refusalAsJson, timerThat, WITHOUT_TERMINAL, workspace, writeRecord } from "./support/commands"
 import * as it from "./support/effect"
 
 const live = it.liveLayer(Layer.merge(hostOfCommandTests, Subprocess.layer))
@@ -227,4 +228,91 @@ live("a launch that is refused asks nothing and says nothing about cleanup, and 
       err: `Automatic cleanup was not set up (the terminal is gone). ${OFF}`
     })
     expect([seen.launches, yield* decisionOf(home)]).toEqual([3, "no decision file"])
+  }))
+
+const oldRun = (id: string): RunRecord => ({
+  schema: "ultrafuzz.run.v2",
+  id,
+  label: "baseline",
+  ultrafuzz_version: "0.2.0",
+  source: { repository: "https://github.com/example/source", commit: "a".repeat(40) },
+  profile: { name: "v2/pareto", sha256: "b".repeat(64) },
+  harness: { name: "opencode", model: "example/model" },
+  state: "finished",
+  status: "succeeded",
+  end: "completed",
+  exit_code: 0,
+  created_at: "2026-11-03T12:00:00Z",
+  started_at: "2026-11-03T12:00:01Z",
+  finished_at: "2026-11-03T13:00:00Z",
+  last_observed_at: null,
+  session_id: null,
+  continuation: null,
+  inputs: [],
+  omitted: [],
+  usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
+  executor: { name: "docker", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, container_name: `ultrafuzz-${id}`, volume_name: `ultrafuzz-${id}`, runtime_id: "container-1" },
+  collection: { state: "pending", path: null, report: null },
+  publication: { state: "disabled", repository: null, branch: `ultrafuzz/${id}`, path: `attempts/baseline/runs/${id}`, pr_url: null }
+})
+
+live("cleanup --timer install and --timer remove turn automatic cleanup on and off without a terminal and without a question, print one line or one JSON line, and run no cleanup pass", () =>
+  Effect.gen(function*() {
+    const home = yield* workspaceWithSource
+    yield* writeRecord(home, oldRun("20261103-120000-aabbccdd"))
+    const { layer, seen } = host()
+    const storesAsked: Array<string> = []
+    const noted = (operation: string) => () => Effect.die(new Error(`${operation} was asked`)).pipe(Effect.onExit(() => Effect.sync(() => storesAsked.push(operation))))
+    const platform = Layer.merge(layer, executorThat({ launch: () => Effect.succeed({ runtimeId: "container-1" }), inspectStore: noted("inspectStore"), removeStore: noted("removeStore") }))
+    const invocation = { home, operator: WITHOUT_TERMINAL, platform }
+    expect(yield* launchAs(invocation)).toMatchObject({ code: 0, err: OFF })
+    expect(yield* cliAs(invocation, "cleanup", "--timer", "install")).toEqual({ code: 0, out: ON, err: "" })
+    const accepted = { decision: "accepted", decided_at: expect.stringMatching(ISO_TIME), timer: { kind: "systemd-user", unit: UNIT, installed_at: expect.stringMatching(ISO_TIME) } }
+    expect(yield* decisionOf(home)).toEqual({ schema: "ultrafuzz.automatic-cleanup.v2", ...accepted })
+    expect(yield* launchAs(invocation)).toMatchObject({ code: 0, err: "" })
+    const again = yield* cliAs(invocation, "cleanup", "--timer=install", "--json")
+    expect([again.code, again.err, again.out.trimEnd().split("\n").length]).toEqual([0, "", 1])
+    expect(JSON.parse(again.out)).toEqual({ schema: "ultrafuzz.cleanup.v2", automatic: accepted })
+    expect(Object.keys(JSON.parse(again.out).automatic)).toEqual(["decision", "decided_at", "timer"])
+    expect([seen.installs, seen.removals]).toEqual([[home, home], []])
+    expect(yield* cliAs(invocation, "cleanup", "--timer", "remove")).toEqual({ code: 0, out: "Automatic cleanup is off.\n", err: "" })
+    expect(yield* decisionOf(home)).toEqual({ schema: "ultrafuzz.automatic-cleanup.v2", decision: "declined", decided_at: expect.stringMatching(ISO_TIME), timer: null })
+    expect(seen.removals).toEqual([home])
+    expect(yield* launchAs(invocation)).toMatchObject({ code: 0, err: OFF })
+    const removedAsJson = yield* cliAs(invocation, "cleanup", "--timer", "remove", "--json")
+    expect([removedAsJson.code, removedAsJson.err, JSON.parse(removedAsJson.out)]).toEqual([
+      0,
+      "",
+      { schema: "ultrafuzz.cleanup.v2", automatic: { decision: "declined", decided_at: expect.stringMatching(ISO_TIME), timer: null } }
+    ])
+    expect([seen.questions, storesAsked]).toEqual([[], []])
+  }))
+
+live("cleanup --timer ends with code 1 and still remembers the decision when the timer cannot be installed or removed, and it is refused with --dry-run, with --executor and with another value", () =>
+  Effect.gen(function*() {
+    const home = yield* workspaceWithSource
+    const { layer } = host()
+    const failing = new HostTimerFailure({ message: NO_SESSION })
+    const platform = Layer.merge(layer, timerThat({ install: () => Effect.fail(failing), remove: () => Effect.fail(failing) }))
+    const invocation = { home, operator: WITHOUT_TERMINAL, platform }
+    for (const args of [["--timer", "install", "--dry-run"], ["--timer", "remove", "--executor", "docker"]]) {
+      expect(yield* cliAs(invocation, "cleanup", ...args)).toEqual(refusal("--timer does not go together with --dry-run or --executor."))
+    }
+    expect(yield* cliAs(invocation, "cleanup", "--timer", "start")).toEqual(refusal("--timer must be one of install, remove."))
+    expect(yield* cliAs(invocation, "cleanup", "--timer", "start", "--json")).toEqual(refusalAsJson("--timer must be one of install, remove."))
+    expect(yield* decisionOf(home)).toBe("no decision file")
+    expect(yield* cliAs(invocation, "cleanup", "--timer", "install")).toEqual({ code: 1, out: ON_WITHOUT_TIMER, err: "" })
+    expect(yield* decisionOf(home)).toMatchObject({ decision: "accepted", timer: null, error: NO_SESSION })
+    expect(yield* launchAs(invocation)).toMatchObject({ code: 0, err: "" })
+    const removal = yield* cliAs(invocation, "cleanup", "--timer", "remove", "--json")
+    expect([removal.code, removal.err, JSON.parse(removal.out)]).toEqual([
+      1,
+      "",
+      { schema: "ultrafuzz.cleanup.v2", automatic: { decision: "declined", decided_at: expect.stringMatching(ISO_TIME), timer: null, error: NO_SESSION } }
+    ])
+    expect(yield* cliAs(invocation, "cleanup", "--timer", "remove")).toEqual({
+      code: 1,
+      out: `Automatic cleanup is off, but the timer could not be removed (${NO_SESSION}).\n`,
+      err: ""
+    })
   }))
