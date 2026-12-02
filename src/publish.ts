@@ -1,5 +1,6 @@
 import { dirname, join, resolve } from "node:path"
 import { Context, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
+import { gitHubIdentity, withoutUserInformation } from "./config"
 import { failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept, TREE_REMOVAL_LIMIT } from "./files"
 import { Git, type GitCall } from "./git"
 import { GitHubCli, type GitHubCliFailure, type PullRequest } from "./github"
@@ -52,6 +53,15 @@ interface Destination {
   readonly runDirectory: string
 }
 
+const SET_ANOTHER_REPOSITORY = "Nothing was published. Set results_repository in ultrafuzz.toml to another private repository and launch again."
+
+const isAuditedByRun = (record: RunRecord, results: string): boolean => {
+  const audited = gitHubIdentity(record.source.repository)
+  return audited !== undefined && audited === gitHubIdentity(results)
+}
+
+const auditedSourceOf = (record: RunRecord): string => withoutUserInformation(record.source.repository)
+
 const destinationOf = (record: RunRecord): Result.Result<Destination, PublicationFailed> => {
   const repository = record.publication.repository
   if (!repository) return refused("No results repository is recorded for this run. Set results_repository in ultrafuzz.toml and launch with --publish.")
@@ -61,6 +71,9 @@ const destinationOf = (record: RunRecord): Result.Result<Destination, Publicatio
   const runDirectory = `attempts/${record.label}/runs/${record.id}`
   if (record.publication.branch !== branch || record.publication.path !== runDirectory) {
     return refused("Publication branch or directory does not match the run identity")
+  }
+  if (isAuditedByRun(record, repository)) {
+    return refused(`Results repository ${repository} is the audited repository of this run (${auditedSourceOf(record)}). ${SET_ANOTHER_REPOSITORY}`)
   }
   return Result.succeed({ repository, branch, runDirectory })
 }
@@ -336,6 +349,11 @@ export class Publisher extends Context.Service<Publisher, {
         const { record } = request
         const destination = yield* Effect.fromResult(destinationOf(record))
         const repository = yield* gh.viewRepository(destination.repository)
+        if (isAuditedByRun(record, repository.nameWithOwner)) {
+          return yield* failed(
+            `Results repository ${destination.repository} is ${repository.nameWithOwner} on GitHub, the audited repository of this run (${auditedSourceOf(record)}). ${SET_ANOTHER_REPOSITORY}`
+          )
+        }
         if (!repository.isPrivate) return yield* failed("Results repository must be private")
         const { defaultBranch } = repository
         if (defaultBranch === undefined) return yield* failed("Results repository must have an initialized default branch")

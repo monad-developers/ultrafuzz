@@ -105,7 +105,7 @@ const ownerAndName = (path: string): string | undefined => {
 const ownerAndNameOn = (host: string, path: string): string | undefined =>
   GITHUB_HOSTS.has(host.toLowerCase()) ? ownerAndName(path.replace(/^\/+/, "")) : undefined
 
-const gitHubIdentity = (address: string): string | undefined => {
+export const gitHubIdentity = (address: string): string | undefined => {
   const plain = ownerAndName(address)
   if (plain !== undefined) return plain
   const scp = SCP_ADDRESS.exec(address)
@@ -115,7 +115,7 @@ const gitHubIdentity = (address: string): string | undefined => {
   return PROTOCOLS_OF_GITHUB.includes(url.protocol) ? ownerAndNameOn(url.hostname, url.pathname) : undefined
 }
 
-const withoutUserInformation = (address: string): string => address.replace(/^((?:[a-z][a-z0-9+.-]*:\/\/)?)(?!git@)[^/@]*@/i, "$1")
+export const withoutUserInformation = (address: string): string => address.replace(/^((?:[a-z][a-z0-9+.-]*:\/\/)?)(?!git@)[^/@]*@/i, "$1")
 
 const isGitHubOwnerAndName = (repository: string): boolean =>
   GITHUB_OWNER_AND_NAME.test(withoutGitHubAddress(repository))
