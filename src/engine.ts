@@ -34,7 +34,7 @@ import { RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure } from "./thrown"
 import { ENVIRONMENT_VARIABLE_NAME, ExecutorName, EXECUTORS, isRunId, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
 
-export const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
+const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
 
 export const FirstRetryDelayMs = Context.Reference<number>("ultrafuzz/FirstRetryDelayMs", { defaultValue: () => 2 * MILLIS_PER_MINUTE })
 
@@ -90,7 +90,7 @@ export type WatchSelection =
   | { readonly _tag: "Label"; readonly label: string }
   | { readonly _tag: "Unsettled" }
 
-export interface WatchOptions {
+interface WatchOptions {
   readonly selection?: WatchSelection | undefined
   readonly intervalMs: number
   readonly once?: boolean | undefined

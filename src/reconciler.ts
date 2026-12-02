@@ -32,7 +32,7 @@ export const redactedSentence = (failure: unknown): string =>
 
 const interruptionPoint = Effect.interruptible(Effect.void)
 
-export class ReconcilerFailure extends Schema.TaggedError<ReconcilerFailure>()("ReconcilerFailure", { message: Schema.String }) {}
+class ReconcilerFailure extends Schema.TaggedError<ReconcilerFailure>()("ReconcilerFailure", { message: Schema.String }) {}
 
 export type RegistryFailure = RunRegistryFailure | RunNotFound | FileSystemFailure | RunBusy | LockFailed
 

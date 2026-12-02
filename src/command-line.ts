@@ -15,7 +15,7 @@ import { watch } from "./commands/watch"
 import { emit, failuresAsOutput, OutputFormatInUse } from "./output"
 import { VERSION } from "./types"
 
-export const commandTree = Command.make("ultrafuzz").pipe(
+const commandTree = Command.make("ultrafuzz").pipe(
   Command.withDescription(
     `ultrafuzz ${VERSION}: prompt-driven audits on Docker or Modal. Experimental release: live runs have completed only with OpenCode on Modal. The report of a run is collected to this machine: status, wait, watch, collect and list print its path.`
   ),
@@ -34,7 +34,7 @@ const terminalThatIsNeverAsked = Terminal.make({
   display: () => neverAsked("the terminal")
 })
 
-export const parserServices = Layer.mergeAll(
+const parserServices = Layer.mergeAll(
   Path.layer,
   Stdio.layerTest({}),
   Layer.succeed(Terminal.Terminal, terminalThatIsNeverAsked),

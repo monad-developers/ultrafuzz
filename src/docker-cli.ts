@@ -3,7 +3,7 @@ import { environmentOfThisProcessWith, exitCode, type RunOutput, Subprocess, typ
 
 export type DockerArguments = readonly [verb: string, ...rest: ReadonlyArray<string>]
 
-export type DockerStdout =
+type DockerStdout =
   | { readonly _tag: "KeptInMemory" }
   | { readonly _tag: "ShownOnStderr" }
   | { readonly _tag: "File"; readonly file: string }

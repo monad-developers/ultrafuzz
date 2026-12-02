@@ -45,7 +45,7 @@ export interface Profile {
   readonly directory: string
 }
 
-export interface PromptContext {
+interface PromptContext {
   readonly repository: string
   readonly commit: string
   readonly scope?: string | undefined

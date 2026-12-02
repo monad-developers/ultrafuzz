@@ -86,7 +86,7 @@ const FULL_SCALE_RUN_MS = 60 * MINUTE_MS
 const CONTINUATION_WINDOW_MS = 20 * MINUTE_MS
 const EXPORT_WINDOW_MS = 10 * MINUTE_MS
 
-export interface Deadlines {
+interface Deadlines {
   readonly initial: number
   readonly continuation: number
   readonly export: number

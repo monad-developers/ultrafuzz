@@ -32,10 +32,10 @@ import {
 import { BYTES_PER_MEBIBYTE, failInSystemWords, isFile, sizeOfRegularFile, textWithByteOrderMarkKept } from "./files"
 import { checked, type ExecutorRecord, type ExecutorResources, isRunId, RunId, RunRecord } from "./types"
 
-export const RUN_ID_LABEL = "ultrafuzz.run"
-export const RECORD_SCHEMA_LABEL = "ultrafuzz.schema"
-export const READER_RUN_ID_LABEL = "ultrafuzz.reader"
-export const DOCKERFILE_SHA256_LABEL = "ultrafuzz.dockerfile"
+const RUN_ID_LABEL = "ultrafuzz.run"
+const RECORD_SCHEMA_LABEL = "ultrafuzz.schema"
+const READER_RUN_ID_LABEL = "ultrafuzz.reader"
+const DOCKERFILE_SHA256_LABEL = "ultrafuzz.dockerfile"
 
 export const CleanupTimeLimit = Context.Reference<Duration.Input>("ultrafuzz/Docker/CleanupTimeLimit", {
   defaultValue: () => "30 seconds"
@@ -187,7 +187,7 @@ const containerDeadlineTimer = (timeoutSeconds: number): Array<string> => [
   String(timeoutSeconds + CONTAINER_TIMER_MARGIN_SECONDS)
 ]
 
-export const createArguments = (creation: { readonly id: string; readonly docker: DockerRecord; readonly image: string }): DockerArguments => {
+const createArguments = (creation: { readonly id: string; readonly docker: DockerRecord; readonly image: string }): DockerArguments => {
   const { docker, id, image } = creation
   return [
     "create",

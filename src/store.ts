@@ -64,7 +64,7 @@ const notARealDirectory = (path: string): RunRegistryFailure => failed(`Run regi
 
 const newestFirst = (a: RunRecord, b: RunRecord): number => b.created_at.localeCompare(a.created_at) || b.id.localeCompare(a.id)
 
-export type SynchronousRecordUpdate = (record: RunRecord) => RunRecord
+type SynchronousRecordUpdate = (record: RunRecord) => RunRecord
 
 type Unusable = RunRegistryFailure | FileSystemFailure
 type Locking = RunBusy | LockFailed
