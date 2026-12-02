@@ -56,4 +56,4 @@ The record `runs/<run-id>/run.json` gets the block `cleanup` when a removal was 
 - `resources` lists what the executor answered for each resource: `deleted`, `absent` or `retained` with its `error`. A Docker run has its container and its volume, a Modal run its Volume. The `id` of a Docker volume is its name and its creation time, because Docker gives a volume no ID.
 - A run that `cleanup` kept, and a run whose store was already absent, get no block.
 
-The block is in the local record only. `run.yml` of a package that was written before the cleanup does not have it.
+The block is in the local record only. `run.yml` of a package never has it, also when the package is made after an attempt that failed, so the sentence of a failure on your machine does not reach published results.
