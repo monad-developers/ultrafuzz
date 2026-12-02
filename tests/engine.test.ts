@@ -828,6 +828,19 @@ timed("a launch whose record a status call ended while it prepared the run does 
     expect([cloud.launches, cloud.submissions.length, cloud.observations]).toEqual([0, 0, 0])
   }))
 
+timed("a launch that fails after a status call ended its record leaves that record as it is, and fails with its own sentence", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const seen: Array<RunRecord> = []
+    cloud.onPrepare = (record) => Effect.andThen(Effect.andThen(timePasses(121 * MINUTE), seenBy(engine, seen)(record)), Effect.fail(unanswered("The image build broke.")))
+    const failure = yield* Effect.flip(launch({ repository: "example", label: "ended-then-failed" }))
+    const id = idOf(failure)
+    expect(failure.message).toBe(`Run ${id}: The image build broke.`)
+    expect(seen.map((record) => [record.state, record.end, record.error])).toEqual([["finished", "error", "The launch command ended before the run reached the executor."]])
+    expect([yield* registry.read(id)]).toEqual(seen)
+    expect(cloud.launches).toBe(0)
+  }))
+
 const waitedFast = (engine: Engine["Service"], id: string) =>
   Effect.flatMap(TestTime, (time) => time.pace(withWaitLimits(engine.wait(id), { pollIntervalMs: 1 }), 1))
 

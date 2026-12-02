@@ -496,10 +496,13 @@ export class Engine extends Context.Service<Engine, {
           const detail = redactText(redactedSentence(failure), [apiKey]).text
           const platformMayHaveAcceptedRun = handOver.reachedExecutor && !(failure instanceof LaunchNotStarted)
           const at = yield* nowIso
-          yield* registry.update(id, (current) => ({
-            ...(platformMayHaveAcceptedRun ? current : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
-            error: detail
-          }))
+          yield* registry.update(id, (current) => {
+            if (!handOver.reachedExecutor && current.state === "finished" && current.end !== "cancelled") return current
+            return {
+              ...(platformMayHaveAcceptedRun ? current : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
+              error: detail
+            }
+          })
           return yield* failed(`Run ${id}: ${detail}${platformMayHaveAcceptedRun ? " Use status to reconcile a possibly accepted launch." : ""}`)
         })
 
