@@ -156,6 +156,38 @@ live("status, wait, collect and list show where the local report is", () =>
     expect(JSON.parse((yield* cli(home, "list", "--json")).out).runs[0].collection).toEqual(record.collection)
   }))
 
+const openaiRoute = { provider: "openai", auth: "api-key" } as const
+
+live("status shows the provider and the auth mode of a run whose record holds them, in one line after the summary, and wait, collect and list do not", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const record = yield* settledRun(home, { harness: { name: "codex", model: "gpt-example", ...openaiRoute } })
+    const report = reportOf(home)
+    expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nModel route: openai, api-key\nReport: ${report}\n` })
+    for (const command of ["wait", "collect"]) {
+      expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${report}\n` })
+    }
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  succeeded (completed)  ${report}\n`)
+    for (const command of ["status", "wait", "collect"]) {
+      const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+      expect(Object.keys(json)).toEqual(["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"])
+      expect(json.run.harness).toEqual(record.harness)
+    }
+  }))
+
+live("status shows no route line for a run whose record has no provider or no auth mode, and a failed run shows the route before its error", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home)
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n`)
+    yield* writeRecord(home, { ...finished(home), harness: { name: "codex", model: "gpt-example", provider: "openai" } })
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n`)
+    yield* writeRecord(home, { ...finished(home), harness: { name: "claude-code", model: "sonnet", provider: "anthropic", auth: "subscription" }, error: "the harness said no" })
+    expect((yield* cli(home, "status", id)).out).toBe(
+      `${id}  baseline  succeeded (completed)\nModel route: anthropic, subscription\nError: the harness said no\nReport: ${reportOf(home)}\n`
+    )
+  }))
+
 live("launch takes the auth mode from --auth: a word that is no mode is refused by the command line, and a mode that the harness does not offer by the launch, before a run is recorded", () =>
   Effect.gen(function*() {
     const home = yield* workspace
