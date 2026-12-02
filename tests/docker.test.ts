@@ -1177,6 +1177,14 @@ const volumesOfSomeoneElse: ReadonlyArray<readonly [name: string, change: (docke
     "has another creation time",
     (docker) => docker.volumeFacts.set(NAME, { createdAt: "2026-12-01T08:00:00Z" }),
     `Docker volume ${NAME} has the identity ${NAME}@2026-12-01T08:00:00Z, not ${STORE.id}. It is left alone.`
+  ],
+  [
+    "carries a run label that holds the run ID, a space and the schema, and no schema label",
+    (docker) => {
+      docker.volumes.set(NAME, `${RUN} ultrafuzz.run.v2`)
+      docker.volumeFacts.set(NAME, { schema: "" })
+    },
+    `docker volume inspect returned an unexpected answer for ${NAME}.`
   ]
 ]
 
@@ -1284,6 +1292,24 @@ live("a docker that cannot be asked for the container or for the volume fails th
     expect(docker.verbs()).not.toContain("volume rm")
     const ofModal = dockerRun({ executor: { name: "modal", app: "a", cpu: 1, memory_mib: 1, timeout_seconds: 1, volume_name: RUN, runtime_id: null } })
     expect((yield* Effect.flip(executor.inspectStore(ofModal))).message).toBe(`Run ${RUN} belongs to the modal executor, not Docker.`)
+  }))
+
+live("an answer about a volume that does not start with the name of the volume and hold four fields fails the look, and at the removal the volume is retained", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* hostWithEndedRun
+    const unexpected = `docker volume inspect returned an unexpected answer for ${NAME}.`
+    for (const stdout of ["", "\n", `other ${STORE.createdAt} ${RUN} ultrafuzz.run.v2\n`, `${NAME} ${STORE.createdAt} ${RUN}\n`]) {
+      docker.scripts.set("volume inspect", exits({ stdout }))
+      const failure = yield* Effect.flip(executor.inspectStore(recorded))
+      expect(failure).toBeInstanceOf(ExecutorFailure)
+      expect(failure.message).toBe(unexpected)
+    }
+    expect(yield* executor.removeStore({ record: recorded, expected: STORE })).toEqual([
+      { ...CONTAINER, outcome: "deleted" },
+      { ...VOLUME, outcome: "retained", error: unexpected }
+    ])
+    expect(docker.verbs()).not.toContain("volume rm")
+    expect(docker.volumes.has(NAME)).toBe(true)
   }))
 
 const twoStores = Effect.map(dockerHost(), (host) => {

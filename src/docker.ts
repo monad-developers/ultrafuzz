@@ -71,6 +71,7 @@ const CONTAINER_FORMAT = `{{.Id}} {{.State.Status}} {{.State.ExitCode}} {{index 
 const VOLUME_OWNER_FORMAT = `{{index .Labels "${RUN_ID_LABEL}"}}`
 const LABELLED_VOLUME_FORMAT = `{{.Name}} {{.Label "${RUN_ID_LABEL}"}}`
 const STORE_FORMAT = `{{.Name}} {{.CreatedAt}} {{index .Labels "${RUN_ID_LABEL}"}} {{index .Labels "${RECORD_SCHEMA_LABEL}"}}`
+const STORE_FORMAT_FIELDS = 4
 
 const KEY_PASSED_BY_NAME = ["--env", "OPENROUTER_API_KEY"]
 const START_AS_ROOT = ["--user", "0:0"]
@@ -184,9 +185,13 @@ interface VolumeLook {
   readonly schema: string
 }
 
-const volumeLookOf = (answer: string): VolumeLook => {
-  const [name = "", createdAt = "", run = "", schema = ""] = answer.replace(/\r?\n$/, "").split(" ")
-  return { identity: { kind: "docker-volume", name, id: `${name}@${createdAt}`, createdAt: createdAt || null }, run, schema }
+const volumeLookOf = (inspection: { readonly answer: string; readonly name: string }): Result.Result<VolumeLook, DockerFailure> => {
+  const fields = inspection.answer.replace(/\r?\n$/, "").split(" ")
+  const [name, createdAt = "", run = "", schema = ""] = fields
+  if (fields.length !== STORE_FORMAT_FIELDS || name !== inspection.name) {
+    return Result.fail(failed(`docker volume inspect returned an unexpected answer for ${inspection.name}.`))
+  }
+  return Result.succeed({ identity: { kind: "docker-volume", name, id: `${name}@${createdAt}`, createdAt: createdAt || null }, run, schema })
 }
 
 const reasonToKeepVolume = (seen: { readonly look: VolumeLook; readonly expected: StoreIdentity; readonly run: string }): string | undefined => {
@@ -365,7 +370,7 @@ export const dockerExecutor = Effect.gen(function*() {
 
   const lookedAtVolume = Effect.fn("Docker.lookedAtVolume")(function*(volume: string) {
     const exit = yield* exited({ args: ["volume", "inspect", "--format", STORE_FORMAT, volume] })
-    if (exit.code === 0) return Option.some(volumeLookOf(exit.stdout))
+    if (exit.code === 0) return Option.some(yield* Effect.fromResult(volumeLookOf({ answer: exit.stdout, name: volume })))
     if (NO_SUCH_VOLUME.test(exit.stderr)) return Option.none<VolumeLook>()
     return yield* failureOf(["volume", "inspect"], exit)
   })
