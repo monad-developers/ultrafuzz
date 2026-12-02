@@ -1117,3 +1117,50 @@ live("a run that failed before the harness was called has no reason for a skippe
     expect(record.error).toStartWith("Harness unavailable: ")
     expect("continuation_skipped" in record).toBe(false)
   }), 20_000)
+
+const missingReportAfter = (code: number, said?: string): string => `${MISSING_REPORT}. Harness exited with code ${code}${said === undefined ? "" : `: ${said}`}`
+
+live("a harness that fails without a report adds its exit code and its last line of error output, redacted, to the stored sentence, and the evidence is kept", () =>
+  Effect.gen(function*() {
+    const staged = yield* runWithoutSession(() =>
+      `echo '{"type":"result","result":"on standard output"}'\necho 'first line' >&2\nprintf 'Invalid API key %s  \\r\\n\\n  \\n' "$OPENROUTER_API_KEY" >&2\nexit 1`
+    )
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ status: "failed", end: "error", exit_code: 1, continuation: null, continuation_skipped: "no-session" })
+    expect(record.error).toBe(missingReportAfter(1, "Invalid API key [REDACTED]"))
+    expect(yield* textOf(join(staged.raw, "stderr.log"))).toBe("first line\nInvalid API key [REDACTED]  \r\n\n  \n")
+    expect(yield* textOf(join(staged.raw, "transcript.jsonl"))).toBe('{"type":"result","result":"on standard output"}\n')
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("without error output the last line of standard output is added, and a harness that printed nothing adds its exit code only", () =>
+  Effect.gen(function*() {
+    const event = '{"type":"result","is_error":true,"result":"Not logged in"}'
+    const spoke = yield* runWithoutSession(() => `echo '{"type":"system"}'\necho '${event}'\necho\nexit 2`)
+    expect((yield* workerOn(spoke)).error).toBe(missingReportAfter(2, event))
+    const silent = yield* runWithoutSession(() => "exit 3")
+    expect((yield* workerOn(silent)).error).toBe(missingReportAfter(3))
+  }), 20_000)
+
+live("the added line is redacted first and then cut to 500 characters, and never in the middle of a character", () =>
+  Effect.gen(function*() {
+    const long = yield* runWithoutSession(() => `head -c 600 /dev/zero | tr '\\0' 'e' >&2\nexit 1`)
+    expect((yield* workerOn(long)).error).toBe(missingReportAfter(1, "e".repeat(500)))
+    const keyAtTheCut = yield* runWithoutSession(() => `printf '%s%s\\n' "$(head -c 495 /dev/zero | tr '\\0' 'e')" "$OPENROUTER_API_KEY" >&2\nexit 1`)
+    expect((yield* workerOn(keyAtTheCut)).error).toBe(missingReportAfter(1, `${"e".repeat(495)}[REDA`))
+    const pairAtTheCut = yield* runWithoutSession(() => `printf '%s🦊 tail\\n' "$(head -c 499 /dev/zero | tr '\\0' 'e')" >&2\nexit 1`)
+    expect((yield* workerOn(pairAtTheCut)).error).toBe(missingReportAfter(1, "e".repeat(499)))
+  }), 20_000)
+
+live("after a continuation the added exit code and line are those of the second call, and a second call that exits with 0 leaves the sentence as it is", () =>
+  Effect.gen(function*() {
+    const failedTwice = yield* openCodeRun(() => `if [[ "$*" == *"--session ses_test"* ]]; then echo 'second failure' >&2; exit 2; fi\necho 'first failure' >&2\nexit 1`)
+    const twice = yield* workerOn(failedTwice)
+    expect(twice.continuation).toMatchObject({ initial_exit_code: 1, exit_code: 2, report_after: false })
+    expect(twice.error).toBe(missingReportAfter(2, "second failure"))
+    const failedOnce = yield* openCodeRun(() => `if [[ "$*" == *"--session ses_test"* ]]; then exit 0; fi\necho 'first failure' >&2\nexit 1`)
+    const once = yield* workerOn(failedOnce)
+    expect(once.continuation).toMatchObject({ initial_exit_code: 1, exit_code: 0, report_after: false })
+    expect(once.error).toBe(MISSING_REPORT)
+    expect("continuation_skipped" in once).toBe(false)
+  }), 30_000)
