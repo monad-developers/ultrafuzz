@@ -451,6 +451,7 @@ live("an input link that leaves its tree, is absolute, loops or points into left
     expect(yield* refusalWith("deep/inner", "inner")).toEqual([`Input symlink deep/inner ${ESCAPES}`, "retained\n"])
     for (const target of ["node_modules/forge-std", ".env", ".git/config"]) {
       expect(yield* refusalWith("link", target)).toEqual([`Input symlink link ${ESCAPES}`, "retained\n"])
+      expect(yield* refusalWith("deep/inner", `../${target}`)).toEqual([`Input symlink deep/inner ${ESCAPES}`, "retained\n"])
     }
   }))
 
@@ -492,7 +493,11 @@ live("a tracked link into a directory that the snapshot leaves out is kept in a 
     expect(yield* fs.readLink(join(tree, "env.local"))).toBe(".env")
     expect(sorted(yield* fs.readDirectory(tree))).toEqual(["env.local", "foundry.toml", "lib"])
     expect(snapshot.excluded).toEqual([".env"])
-    expect(yield* refusalOf(staging.prepareDependency({ repository, revision: undefined, destination: join(root, "dependency") }))).toBe(`Input symlink env.local ${ESCAPES}`)
+    const dependency = staging.prepareDependency({ repository, revision: undefined, destination: join(root, "dependency") })
+    expect(yield* refusalOf(dependency)).toBe(`Input symlink env.local ${ESCAPES}`)
+    yield* fs.remove(join(repository, "env.local"))
+    yield* fixtureGit(["commit", "-a", "-m", "Without the link to the file"], repository)
+    expect(yield* refusalOf(dependency)).toBe(`Input symlink lib/forge-std ${ESCAPES}`)
     const refused: ReadonlyArray<readonly [target: string, sentence: string]> = [
       ["../../outside", `Input symlink lib/bad ${ESCAPES}`],
       ["/etc/hostname", "Input contains an absolute symlink: lib/bad"],
