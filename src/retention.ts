@@ -142,8 +142,15 @@ const blockOf = (attempt: Attempt, written: { readonly at: string; readonly days
   ...(attempt.error === undefined ? {} : { error: attempt.error })
 })
 
+interface CleanupRequest {
+  readonly dryRun: boolean
+  readonly executor?: ExecutorName | undefined
+  readonly attempted?: Set<string> | undefined
+  readonly stopRequested?: Effect.Effect<boolean> | undefined
+}
+
 export class Retention extends Context.Service<Retention, {
-  readonly cleanup: (request: { readonly dryRun: boolean; readonly executor?: ExecutorName | undefined }) => Effect.Effect<CleanupResult, FileSystemFailure>
+  readonly cleanup: (request: CleanupRequest) => Effect.Effect<CleanupResult, FileSystemFailure>
 }>()("ultrafuzz/Retention") {
   static readonly layer = Layer.effect(
     Retention,
@@ -159,10 +166,11 @@ export class Retention extends Context.Service<Retention, {
         (names) => Option.getOrElse(names, () => []).filter((name) => isRunId(name)).sort()
       ).pipe(failInSystemWords)
 
-      const usableRecord = Effect.fn("Retention.usableRecord")(function*(id: string) {
+      const usableRecord = Effect.fn("Retention.usableRecord")(function*(id: string, attempted?: Set<string>) {
         const read = yield* Effect.result(registry.read(id))
         if (Result.isSuccess(read)) return Option.some(read.success)
         if (read.failure._tag !== "RunNotFound") {
+          attempted?.add(id)
           yield* Console.error(`Run ${id}: the record cannot be read (${redactedSentence(read.failure)}). Cleanup does not work on this run.`)
         }
         return Option.none<RunRecord>()
@@ -210,14 +218,16 @@ export class Retention extends Context.Service<Retention, {
         return removable
       }, (looking) => Effect.catch(defectAsFailure(looking), (failure) => Effect.succeed(foundNoCredentials(failure) ? kept(NO_CREDENTIALS) : failed(failure))))
 
-      const cleanup = Effect.fn("Retention.cleanup")(function*(request: { readonly dryRun: boolean; readonly executor?: ExecutorName | undefined }) {
+      const cleanup = Effect.fn("Retention.cleanup")(function*(request: CleanupRequest) {
         const at = yield* DateTime.now
         const policy: Policy = { now: DateTime.toEpochMillis(at), days }
         const selected: Array<CleanedRun> = []
         const counted = { notOldEnough: 0 }
         const withoutCredentials = new Set<ExecutorName>()
         for (const id of yield* runIdsOldestFirst) {
-          const read = yield* usableRecord(id)
+          if (request.attempted?.has(id)) continue
+          if (request.stopRequested !== undefined && (yield* request.stopRequested)) break
+          const read = yield* usableRecord(id, request.attempted)
           if (Option.isNone(read) || (request.executor !== undefined && read.value.executor.name !== request.executor)) continue
           const record = read.value
           const verdict = verdictOf(record, policy)
@@ -236,6 +246,7 @@ export class Retention extends Context.Service<Retention, {
             withoutCredentials.add(name)
             yield* Console.error(`The credentials of the ${name} executor were not found. Cleanup leaves the runs of that executor as they are.`)
           }
+          request.attempted?.add(id)
           selected.push(cleanedRun(record, { now: policy.now, attempt }))
         }
         const result: CleanupResult = {
