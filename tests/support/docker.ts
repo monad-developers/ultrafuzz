@@ -93,7 +93,7 @@ export const textOfRegularFiles = Effect.fn("textOfRegularFiles")(function*(dire
   return texts.join("\n")
 })
 
-export interface FakeContainer {
+interface FakeContainer {
   readonly id: string
   status: string
   readonly exit: number
@@ -114,7 +114,7 @@ interface Upload {
   readonly run: RunRecord | undefined
 }
 
-export type Answer = Effect.Effect<DockerAnswer, DockerCliFailure>
+type Answer = Effect.Effect<DockerAnswer, DockerCliFailure>
 
 export type Script = (command: DockerCommand, usual: Answer) => Answer
 
@@ -128,7 +128,7 @@ export const exited = (answer: Partial<{ code: number; stdout: string; stderr: s
 
 export const exits = (answer: Partial<{ code: number; stdout: string; stderr: string }>): Script => () => Effect.succeed(exited(answer))
 
-export const verbOf = (args: ReadonlyArray<string>): string => {
+const verbOf = (args: ReadonlyArray<string>): string => {
   const [first = "", second = ""] = args
   return ["container", "volume", "image"].includes(first) ? `${first} ${second}` : first
 }
@@ -142,7 +142,7 @@ const isWorkerJob = checked(WorkerJob)
 
 const noSuchContainer = (name: string): DockerAnswer => exited({ code: 1, stderr: `Error response from daemon: No such container: ${name}` })
 
-export const fakeDocker = Effect.gen(function*() {
+const fakeDocker = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const unpacked = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-fake-docker-" })
   const calls: Array<DockerCall> = []
