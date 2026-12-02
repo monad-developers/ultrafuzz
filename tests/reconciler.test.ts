@@ -13,10 +13,12 @@ import {
   acceptedByAnAdapter,
   type Cloud,
   completionRecordOf,
+  configOf,
   DOCKER_TABLE,
   END_OF_A_WORKER,
   engineOnCloud,
   executorWith,
+  idOf,
   MINUTE,
   onExecutor,
   outputsOfAWorker,
@@ -710,6 +712,306 @@ timed("merged results that name their pull request close the publication of a ru
     expect(closed.lines).toEqual([mergedLine({ id: recovered.id, url: request, artifacts: join(home, "runs", recovered.id, "artifacts") })])
     expect(closed.value.publication).toMatchObject({ state: "published", pr_url: request, error: mergedResultsDiffer({ id: recovered.id }).message })
     expect(settled(closed.value)).toBe(true)
+  }))
+
+const collectedWithoutPublication = Effect.fn("collectedWithoutPublication")(function*(fixture: Effect.Success<typeof publishing>, label: string) {
+  const run = yield* fixture.launch({ repository: "example", label })
+  fixture.cloud.finish(run.id, { report: "# Report" })
+  return yield* fixture.engine.status(run.id)
+})
+
+const recordFileOf = (home: string, id: string) => Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(join(home, "runs", id, "run.json")))
+
+const configuredAs = (home: string, config: string) => Effect.flatMap(FileSystem.FileSystem, (fs) => fs.writeFileString(join(home, "ultrafuzz.toml"), config))
+
+const noResultsRepository = (id: string): string =>
+  `Run ${id} has no results repository. Set results_repository under the repository of this run in ultrafuzz.toml, and run publish again.`
+
+timed("publish publishes the local package of a collected run that was launched without --publish: one publication, no new download, and the destination of the launch", () =>
+  Effect.gen(function*() {
+    const fixture = yield* publishing
+    const { cloud, engine, publications, registry } = fixture
+    const done = yield* collectedWithoutPublication(fixture, "later")
+    expect(done.publication).toEqual({
+      state: "disabled",
+      repository: "owner/private-results",
+      branch: `ultrafuzz/${done.id}`,
+      path: `attempts/later/runs/${done.id}`,
+      pr_url: null
+    })
+    expect([publications.attempts, cloud.downloads, cloud.observations]).toEqual([0, 1, 1])
+    const published = yield* engine.publish(done.id)
+    expect(published).toEqual({ ...done, publication: { ...done.publication, state: "published", pr_url: pullRequestOf(done.id) } })
+    expect(yield* registry.read(done.id)).toEqual(published)
+    expect(settled(published)).toBe(true)
+    expect([publications.attempts, cloud.downloads, cloud.observations]).toEqual([1, 1, 1])
+  }))
+
+timed("a second publish of a published run asks the publisher again and leaves the record as it is, where a plain collection asks nothing", () =>
+  Effect.gen(function*() {
+    const fixture = yield* publishing
+    const { home, cloud, engine, publications } = fixture
+    const done = yield* collectedWithoutPublication(fixture, "again")
+    const first = yield* engine.publish(done.id)
+    const stored = yield* recordFileOf(home, done.id)
+    expect(yield* engine.collect({ id: done.id, downloadAgain: false })).toEqual(first)
+    expect(publications.attempts).toBe(1)
+    expect(yield* engine.publish(done.id)).toEqual(first)
+    expect(yield* recordFileOf(home, done.id)).toBe(stored)
+    expect([publications.attempts, cloud.downloads]).toEqual([2, 1])
+  }))
+
+timed("a publication that fails in publish is recorded as failed with its error, and the next status publishes the run without a new download", () =>
+  Effect.gen(function*() {
+    const fixture = yield* publishing
+    const { cloud, engine, publications } = fixture
+    const done = yield* collectedWithoutPublication(fixture, "failing")
+    publications.failure = unpublished
+    const failed = yield* engine.publish(done.id)
+    expect(failed.publication).toEqual({ ...done.publication, state: "failed", error: "Simulated publication failure" })
+    expect(failed.collection).toEqual(done.collection)
+    expect(settled(failed)).toBe(false)
+    publications.failure = undefined
+    const published = yield* engine.status(done.id)
+    expect(published.publication).toEqual({ ...done.publication, state: "published", pr_url: pullRequestOf(done.id) })
+    expect([publications.attempts, cloud.downloads]).toEqual([2, 1])
+  }))
+
+timed("publish refuses a run that is still active after it asked the executor, and the publication of the run stays as the launch wrote it", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, publications, registry } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "active" })
+    const refused = yield* Effect.flip(engine.publish(run.id))
+    expect(refused.message).toBe(`Run ${run.id} is still active. Publish it when it has ended.`)
+    const stored = yield* registry.read(run.id)
+    expect(stored.state).toBe("running")
+    expect(stored.publication).toEqual(run.publication)
+    expect(stored.publication.state).toBe("disabled")
+    expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([1, 0, 0])
+  }))
+
+timed("publish of a run that ended since the last command finds the end, collects the run and then publishes it", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, launch, publications } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "ended" })
+    cloud.finish(run.id, { report: "# Report" })
+    const published = yield* engine.publish(run.id)
+    const artifacts = join(home, "runs", run.id, "artifacts")
+    expect(published).toMatchObject({
+      state: "finished",
+      status: "succeeded",
+      collection: { state: "collected", path: artifacts, report: join(artifacts, "raw/report.md") },
+      publication: { state: "published", pr_url: pullRequestOf(run.id) }
+    })
+    expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([1, 1, 1])
+  }))
+
+timed("publish refuses a run that never reached the executor, and its record stays byte for byte", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, launch, publications } = yield* publishing
+    cloud.onPrepare = () => Effect.fail(unanswered("The docker command was not found."))
+    const id = idOf(yield* Effect.flip(launch({ repository: "example", label: "no-docker", publish: true })))
+    const stored = yield* recordFileOf(home, id)
+    const refused = yield* Effect.flip(engine.publish(id))
+    expect(refused.message).toBe(`Run ${id} did not start, so there is nothing to publish.`)
+    expect(yield* recordFileOf(home, id)).toBe(stored)
+    expect(JSON.parse(stored).publication.state).toBe("disabled")
+    expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([0, 0, 0])
+  }))
+
+const publisherThatKeeps = (seen: Array<RunRecord["publication"]>): Layer.Layer<Publisher> =>
+  Layer.succeed(
+    Publisher,
+    Publisher.of({
+      publish: ({ record }) =>
+        Effect.sync(() => {
+          seen.push(structuredClone(record.publication))
+          return { pr_url: pullRequestOf(record.id) }
+        })
+    })
+  )
+
+timed("publish of a run whose record has no results repository takes the one that the configuration now has for the source of the run, and records it", () =>
+  Effect.gen(function*() {
+    const seen: Array<RunRecord["publication"]> = []
+    const fixture = yield* engineOnCloud({ results: "none", publisher: publisherThatKeeps(seen) })
+    const { home, source, cloud, registry } = fixture
+    const done = yield* collectedWithoutPublication(fixture, "configured-later")
+    expect(done.publication).toMatchObject({ state: "disabled", repository: null })
+    yield* configuredAs(home, `${configOf(source)}[repositories.mirror]\nurl=${JSON.stringify(source)}\nresults_repository="owner/private-results"\n`)
+    const published = yield* (yield* fixture.secondEngine).publish(done.id)
+    const publication: RunRecord["publication"] = { ...done.publication, state: "published", repository: "owner/private-results", pr_url: pullRequestOf(done.id) }
+    expect(published.publication).toEqual(publication)
+    expect((yield* registry.read(done.id)).publication).toEqual(publication)
+    expect(seen).toEqual([{ ...done.publication, state: "pending", repository: "owner/private-results" }])
+    expect(cloud.downloads).toBe(1)
+  }))
+
+timed("the configured repository of a run is found by its GitHub identity, whatever the form of the two addresses", () =>
+  Effect.gen(function*() {
+    const fixture = yield* local
+    const { home, publications, registry } = fixture
+    const done = yield* collectedWithoutPublication(fixture, "identity")
+    yield* registry.update(done.id, (current) => ({ ...current, source: { ...current.source, repository: "git@github.com:Example/Source.git" } }))
+    yield* configuredAs(home, configOf("https://github.com/example/source"))
+    const published = yield* (yield* fixture.secondEngine).publish(done.id)
+    expect(published.publication).toMatchObject({ state: "published", repository: "owner/private-results" })
+    expect(publications.attempts).toBe(1)
+  }))
+
+timed("publish refuses a run that has no results repository in its record and none, or more than one, in the configuration, before the publisher is asked, and the record stays byte for byte", () =>
+  Effect.gen(function*() {
+    const fixture = yield* local
+    const { home, source, cloud, engine, publications } = fixture
+    const done = yield* collectedWithoutPublication(fixture, "nowhere")
+    const stored = yield* recordFileOf(home, done.id)
+    const elsewhere = JSON.stringify(`${source}-of-another-project`)
+    const again = `[repositories.again]\nurl=${JSON.stringify(source)}\n`
+    const configurations = [
+      configOf(source, { results: "none" }),
+      configOf(source).replace(JSON.stringify(source), elsewhere),
+      `${configOf(source)}${again}results_repository="owner/other-results"\n`,
+      `${configOf(source)}${again}`
+    ]
+    expect((yield* Effect.flip(engine.publish(done.id))).message).toBe(noResultsRepository(done.id))
+    for (const configuration of configurations) {
+      yield* configuredAs(home, configuration)
+      const refused = yield* Effect.flip(Effect.flatMap(fixture.secondEngine, (second) => second.publish(done.id)))
+      expect([configuration, refused.message]).toEqual([configuration, noResultsRepository(done.id)])
+    }
+    expect(yield* recordFileOf(home, done.id)).toBe(stored)
+    expect([publications.attempts, cloud.downloads]).toEqual([0, 1])
+  }))
+
+timed("publish keeps the results repository of the record when the configuration names another one since the launch", () =>
+  Effect.gen(function*() {
+    const seen: Array<RunRecord["publication"]> = []
+    const fixture = yield* engineOnCloud({ publisher: publisherThatKeeps(seen) })
+    const { home, source } = fixture
+    const done = yield* collectedWithoutPublication(fixture, "frozen")
+    yield* configuredAs(home, configOf(source).replace("owner/private-results", "owner/other-results"))
+    const afterTheEdit = yield* fixture.secondEngine
+    const published = yield* afterTheEdit.publish(done.id)
+    expect(published.publication).toEqual({ ...done.publication, state: "published", pr_url: pullRequestOf(done.id) })
+    expect(yield* afterTheEdit.publish(done.id)).toEqual(published)
+    expect(seen).toEqual([{ ...done.publication, state: "pending" }, published.publication])
+  }))
+
+timed("publish of a run whose local package is gone downloads and packages the run first, and then publishes it", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const fixture = yield* publishing
+    const { home, cloud, engine, publications } = fixture
+    const done = yield* collectedWithoutPublication(fixture, "no-package")
+    const artifacts = join(home, "runs", done.id, "artifacts")
+    yield* fs.remove(artifacts, { recursive: true })
+    const published = yield* engine.publish(done.id)
+    expect(published.collection).toEqual({ state: "collected", path: artifacts, report: join(artifacts, "raw/report.md") })
+    expect(published.publication).toMatchObject({ state: "published", pr_url: pullRequestOf(done.id) })
+    expect(yield* fs.readFileString(join(artifacts, "raw/report.md"))).toBe("# Report")
+    expect([cloud.downloads, publications.attempts]).toEqual([2, 1])
+  }))
+
+timed("a collection that fails in publish leaves the publication pending and the publisher unasked, and the next status collects and publishes the run", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, publications } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "no-store" })
+    cloud.finish(run.id, { report: "# Report" })
+    cloud.downloadFailure = "Store is gone"
+    expect(yield* engine.status(run.id)).toMatchObject({ collection: { state: "failed" }, publication: { state: "disabled" } })
+    const failed = yield* engine.publish(run.id)
+    expect(failed.collection).toEqual({ state: "failed", path: null, report: null, error: "Store is gone" })
+    expect(failed.publication).toEqual({ ...run.publication, state: "pending" })
+    expect([cloud.downloads, publications.attempts]).toEqual([2, 0])
+    cloud.downloadFailure = undefined
+    expect(yield* engine.status(run.id)).toMatchObject({ collection: { state: "collected" }, publication: { state: "published", pr_url: pullRequestOf(run.id) } })
+    expect([cloud.downloads, publications.attempts]).toEqual([3, 1])
+  }))
+
+timed("publish of a run whose pull request was merged with other files leaves the run published, with the reason and one line, and does not fail", () =>
+  Effect.gen(function*() {
+    const fixture = yield* publishing
+    const { home, engine, publications } = fixture
+    const done = yield* collectedWithoutPublication(fixture, "merged")
+    const first = yield* engine.publish(done.id)
+    const merged = mergedResultsDiffer({ id: done.id })
+    publications.failure = merged
+    const again = yield* printedBy(engine.publish(done.id))
+    expect(again.lines).toEqual([mergedLine({ id: done.id, url: pullRequestOf(done.id), artifacts: join(home, "runs", done.id, "artifacts") })])
+    expect(again.value).toEqual({ ...first, publication: { ...first.publication, error: merged.message } })
+    expect(settled(again.value)).toBe(true)
+    expect(publications.attempts).toBe(2)
+  }))
+
+interface HeldPublication {
+  readonly publisher: Layer.Layer<Publisher>
+  readonly entered: Deferred.Deferred<void>
+  readonly released: Deferred.Deferred<void>
+  readonly calls: { made: number; inFlight: number; mostInFlight: number }
+}
+
+const publicationThatIsHeld = Effect.gen(function*() {
+  const entered = yield* Deferred.make<void>()
+  const released = yield* Deferred.make<void>()
+  const calls = { made: 0, inFlight: 0, mostInFlight: 0 }
+  const held: HeldPublication = {
+    entered,
+    released,
+    calls,
+    publisher: Layer.succeed(
+      Publisher,
+      Publisher.of({
+        publish: ({ record }) =>
+          Effect.gen(function*() {
+            calls.made++
+            calls.inFlight++
+            calls.mostInFlight = Math.max(calls.mostInFlight, calls.inFlight)
+            yield* Deferred.succeed(entered, undefined)
+            yield* Deferred.await(released)
+            calls.inFlight--
+            return { pr_url: pullRequestOf(record.id) }
+          })
+      })
+    )
+  }
+  return held
+})
+
+timed("two publish calls of one run at the same time do not publish at the same time: the second waits for the first, then asks the publisher again", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const { publisher, entered, released, calls } = yield* publicationThatIsHeld
+    const fixture = yield* engineOnCloud({ publisher })
+    const done = yield* collectedWithoutPublication(fixture, "twice")
+    const first = yield* Effect.forkChild(fixture.engine.publish(done.id))
+    yield* Deferred.await(entered)
+    const second = yield* Effect.forkChild(fixture.engine.publish(done.id))
+    yield* time.asleep(250)
+    expect(calls).toEqual({ made: 1, inFlight: 1, mostInFlight: 1 })
+    yield* Deferred.succeed(released, undefined)
+    const published = yield* Fiber.join(first)
+    yield* time.advance(250)
+    expect(yield* Fiber.join(second)).toEqual(published)
+    expect(published.publication).toMatchObject({ state: "published", pr_url: pullRequestOf(done.id) })
+    expect(calls).toEqual({ made: 2, inFlight: 0, mostInFlight: 1 })
+    expect(fixture.cloud.downloads).toBe(1)
+  }))
+
+timed("a publish call that finds the run held by another publish for 30 seconds fails as busy, and the publisher is not asked a second time", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const { publisher, entered, released, calls } = yield* publicationThatIsHeld
+    const fixture = yield* engineOnCloud({ publisher })
+    const done = yield* collectedWithoutPublication(fixture, "held")
+    const first = yield* Effect.forkChild(fixture.engine.publish(done.id))
+    yield* Deferred.await(entered)
+    const waits = { made: 0 }
+    const busy = yield* Effect.flip(time.intercept(fixture.engine.publish(done.id), { every: 250, between: () => Effect.sync(() => waits.made++) }))
+    expect([busy._tag, busy.message, waits.made]).toEqual(["RunBusy", "Lock file is already being held", 120])
+    expect(calls).toEqual({ made: 1, inFlight: 1, mostInFlight: 1 })
+    yield* Deferred.succeed(released, undefined)
+    expect((yield* Fiber.join(first)).publication.state).toBe("published")
+    expect(calls.made).toBe(1)
   }))
 
 const LINK = "symbolic link excluded; the original stays in the Docker volume"
