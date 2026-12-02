@@ -836,6 +836,22 @@ timed("a completion record gives the execution data and the runtime ID of the ob
     expect([doubted.unknown_since === undefined, done.value.session_id, done.lines]).toEqual([false, "s-1", []])
   }))
 
+timed("the reason for no continuation in a completion record reaches the record of the host, in the key order of the worker's record", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "skipped" })
+    cloud.finish(run.id, { end: "error", code: 1 })
+    const worker: RunRecord = { ...(cloud.records.get(run.id) ?? run), continuation_skipped: "no-session", error: "report.md is missing or empty. Harness exited with code 1" }
+    cloud.records.set(run.id, worker)
+    const record = yield* engine.status(run.id)
+    expect(record.continuation_skipped).toBe("no-session")
+    expect(record.error).toBe("report.md is missing or empty. Harness exited with code 1")
+    expect(Object.keys(record)).toEqual(Object.keys(worker))
+    const plain = yield* launch({ repository: "example", label: "plain" })
+    cloud.finish(plain.id)
+    expect("continuation_skipped" in (yield* engine.status(plain.id))).toBe(false)
+  }))
+
 timed("a cancellation that comes after the worker ended does not change what the worker recorded", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
