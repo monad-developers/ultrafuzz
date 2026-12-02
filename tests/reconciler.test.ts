@@ -5,7 +5,7 @@ import { DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } fr
 import { Engine } from "../src/engine"
 import type { ExecutorFailure, Observation } from "../src/executor"
 import { PublicationFailed, Publisher, ResultsMerged } from "../src/publish"
-import { endedWithNothingOnExecutor, RunReconciler, settled } from "../src/reconciler"
+import { endedWithNothingOnExecutor, PreparedLimitMs, RunReconciler, settled } from "../src/reconciler"
 import { RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
@@ -771,12 +771,12 @@ timed("the package is redacted with the long values of host variables that name 
     expect(yield* fs.readFileString(join(packaged, "raw/notes-1.txt"))).toBe("host token: [REDACTED]\n")
   }))
 
-timed("a prepared run is left as it is by status, and is ended by a cancellation only, without the executor", () =>
+timed("a prepared run of one hour is left as it is by status, and a cancellation ends it without the executor", () =>
   Effect.gen(function*() {
     const { cloud, engine, launch, registry } = yield* local
     const run = yield* launch({ repository: "example", label: "prepared" })
-    const twoHoursAgo = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { hours: 2 }))
-    const prepared: RunRecord = { ...run, state: "prepared", started_at: null, created_at: twoHoursAgo, executor: { ...run.executor, runtime_id: null } }
+    const anHourAgo = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { hours: 1 }))
+    const prepared: RunRecord = { ...run, state: "prepared", started_at: null, created_at: anHourAgo, executor: { ...run.executor, runtime_id: null } }
     yield* registry.write(prepared)
     expect(yield* engine.status(run.id)).toEqual(prepared)
     expect(settled(prepared)).toBe(false)
@@ -785,6 +785,49 @@ timed("a prepared run is left as it is by status, and is ended by a cancellation
     expect(ended).toMatchObject({ state: "finished", status: "failed", end: "cancelled", collection: { state: "collected", path: null, report: null } })
     expect(settled(ended)).toBe(true)
     expect([cloud.observations, cloud.downloads]).toEqual([0, 0])
+  }))
+
+const LAUNCH_ENDED_EARLY = "The launch command ended before the run reached the executor."
+
+const preparedSince = Effect.fn("preparedSince")(function*(age: { readonly hours: number }) {
+  const fixture = yield* publishing
+  const run = yield* fixture.launch({ repository: "example", label: "prepared", publish: true })
+  const created = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, age))
+  const prepared: RunRecord = { ...run, state: "prepared", started_at: null, created_at: created, executor: { ...run.executor, runtime_id: null } }
+  yield* fixture.registry.write(prepared)
+  return { ...fixture, prepared }
+})
+
+timed("a prepared run that is older than two hours is ended by status as an error with nothing to collect and nothing to publish, without the executor", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, publications, prepared } = yield* preparedSince({ hours: 3 })
+    const ended = yield* engine.status(prepared.id)
+    expect(ended).toEqual({
+      ...prepared,
+      state: "finished",
+      status: "failed",
+      end: "error",
+      finished_at: DateTime.formatIso(yield* DateTime.now),
+      error: LAUNCH_ENDED_EARLY,
+      collection: { state: "collected", path: null, report: null },
+      publication: { ...prepared.publication, state: "disabled" }
+    })
+    expect(settled(ended)).toBe(true)
+    expect(yield* engine.status(prepared.id)).toEqual(ended)
+    expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([0, 0, 0])
+  }))
+
+timed("wait on a prepared run returns when the run passes the limit, which a test can set, and a stop request that came first ends the run as cancelled", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const { engine, prepared } = yield* preparedSince({ hours: 0 })
+    const waiting = withWaitLimits(engine.wait(prepared.id), { pollIntervalMs: 30 * MINUTE })
+    const waited = yield* time.pace(waiting, 30 * MINUTE).pipe(Effect.provideService(PreparedLimitMs, 45 * MINUTE))
+    expect(waited).toMatchObject({ state: "finished", status: "failed", end: "error", error: LAUNCH_ENDED_EARLY, collection: { state: "collected", path: null } })
+    expect(Date.parse(waited.finished_at ?? "") - Date.parse(prepared.created_at)).toBe(60 * MINUTE)
+    const stopped = yield* preparedSince({ hours: 3 })
+    yield* stopped.engine.cancel(stopped.prepared.id)
+    expect(yield* stopped.engine.wait(stopped.prepared.id)).toMatchObject({ state: "finished", end: "cancelled" })
   }))
 
 timed("a completion record cannot change what the host decided at launch: the label, the source, the profile, the harness, the executor, the collection and the publication", () =>

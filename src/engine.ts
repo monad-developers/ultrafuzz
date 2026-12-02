@@ -467,10 +467,10 @@ export class Engine extends Context.Service<Engine, {
           yield* fs.writeFileString(join(stagingDirectory, "prompt.txt"), prompt)
           yield* fs.writeFileString(join(stagingDirectory, "job.json"), JSON.stringify(job))
           const handedOverAt = yield* nowIso
-          const launching = yield* registry.update(id, (current) =>
-            current.end === "cancelled"
-              ? endedWithNothingOnExecutor(draft, { end: "cancelled", at: handedOverAt })
-              : { ...draft, state: "launching", started_at: handedOverAt })
+          const launching = yield* registry.update(id, (current) => {
+            if (current.end === "cancelled") return endedWithNothingOnExecutor(draft, { end: "cancelled", at: handedOverAt })
+            return current.state === "finished" ? current : { ...draft, state: "launching", started_at: handedOverAt }
+          })
           if (launching.state === "finished") return launching
           handOver.reachedExecutor = true
           return yield* Effect.uninterruptible(Effect.gen(function*() {

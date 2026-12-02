@@ -756,6 +756,19 @@ timed("a full recover reports a local record that cannot be read as a failure wi
     expect((yield* registry.read(gone.id)).id).toBe(gone.id)
   }))
 
+timed("a launch whose record a status call ended while it prepared the run does not ask the executor to launch, and returns the ended record", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const seen: Array<RunRecord> = []
+    cloud.onPrepare = (record) => Effect.andThen(timePasses(121 * MINUTE), seenBy(engine, seen)(record))
+    const run = yield* launch({ repository: "example", label: "ended-meanwhile" })
+    expect(seen.map((record) => [record.state, record.end])).toEqual([["finished", "error"]])
+    expect(run).toEqual(seen[0] ?? run)
+    expect(run.error).toBe("The launch command ended before the run reached the executor.")
+    expect(yield* registry.read(run.id)).toEqual(run)
+    expect([cloud.launches, cloud.submissions.length, cloud.observations]).toEqual([0, 0, 0])
+  }))
+
 const waitedFast = (engine: Engine["Service"], id: string) =>
   Effect.flatMap(TestTime, (time) => time.pace(withWaitLimits(engine.wait(id), { pollIntervalMs: 1 }), 1))
 

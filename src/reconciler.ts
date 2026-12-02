@@ -15,6 +15,10 @@ const LOST_AFTER_UNKNOWN_MS = 30 * 60_000
 
 export const MILLIS_PER_MINUTE = 60_000
 
+export const PreparedLimitMs = Context.Reference<number>("ultrafuzz/PreparedLimitMs", { defaultValue: () => 120 * MILLIS_PER_MINUTE })
+
+const LAUNCH_ENDED_EARLY = "The launch command ended before the run reached the executor."
+
 const WORKER_TRANSCRIPT = /^raw\/transcript\.jsonl(\.gz)?$/
 
 export const NOTHING_COLLECTED: Collection = { state: "pending", path: null, report: null }
@@ -295,9 +299,15 @@ export class RunReconciler extends Context.Service<RunReconciler, {
       const collectWhatIsLeft = (id: string) => collectLocked({ id, downloadAgain: false })
 
       const reconcilePrepared = Effect.fn("RunReconciler.reconcilePrepared")(function*(record: RunRecord) {
-        if (record.end !== "cancelled") return record
-        const at = yield* nowIso
-        return yield* registry.update(record.id, (current) => current.state === "prepared" ? endedWithNothingOnExecutor(current, { end: "cancelled", at }) : current)
+        const now = yield* DateTime.now
+        const launchEndedLongAgo = millisSince(record.created_at, now) > (yield* PreparedLimitMs)
+        if (record.end !== "cancelled" && !launchEndedLongAgo) return record
+        const at = DateTime.formatIso(now)
+        return yield* registry.update(record.id, (current) => {
+          if (current.state !== "prepared") return current
+          if (current.end === "cancelled") return endedWithNothingOnExecutor(current, { end: "cancelled", at })
+          return launchEndedLongAgo ? { ...endedWithNothingOnExecutor(current, { end: "error", at }), error: LAUNCH_ENDED_EARLY } : current
+        })
       })
 
       const correctLostVerdict = Effect.fn("RunReconciler.correctLostVerdict")(function*(

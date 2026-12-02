@@ -904,6 +904,18 @@ live("recover without an executor name reports an executor that fails as a failu
     expect(yield* cli(home, "recover", id)).toEqual(refusal(STORE_FAILURE))
   }))
 
+live("wait on a run whose launch ended long ago, before the run reached the executor, returns with code 0 and says why the run did not start", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, finished(home, { ...NOT_ENDED, state: "prepared", started_at: null }))
+    expect(yield* cli(home, "wait", id)).toEqual({
+      code: 0,
+      err: "",
+      out: `${id}  baseline  failed (error)\nError: The launch command ended before the run reached the executor.\nThe run did not start, so there is nothing to collect.\n`
+    })
+    expect(JSON.parse((yield* cli(home, "status", id, "--json")).out)).toMatchObject({ state: "finished", status: "failed", end: "error", collection: "collected", package_path: null })
+  }))
+
 live("collect refuses a run that still runs", () =>
   Effect.gen(function*() {
     const home = yield* workspace
