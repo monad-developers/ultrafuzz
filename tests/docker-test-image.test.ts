@@ -22,6 +22,7 @@ live("the fake harness of the image of the Docker integration test gives the wor
     yield* fs.writeFileString(join(source, "Vault.sol"), "contract Vault {}\n")
     createArchive({ gzip: true, cwd: source, file: join(root, "source.tar.gz"), sync: true }, ["Vault.sol"])
     yield* fs.writeFileString(join(bin, "opencode"), `${script}\n`, { mode: 0o755 })
+    yield* fs.writeFileString(join(bin, "sync"), "#!/bin/sh\n", { mode: 0o755 })
     yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))
     const ended = yield* workerOn({ root, bin })
     expect(ended).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, session_id: "ses_dockertest", continuation: null })
