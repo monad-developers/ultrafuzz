@@ -1,4 +1,3 @@
-import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Effect, FileSystem } from "effect"
 import { join } from "node:path"
 import { packageOutputs } from "../../src/artifacts"
@@ -54,11 +53,3 @@ export const packaged = Effect.fn("packaged")((request: {
 export const redactedInPlace = Effect.fn("redactedInPlace")((root: string, secrets: ReadonlyArray<string>) =>
   redactDirectoryInEffect({ root, secrets, stopBeforeNextFile: Effect.succeed(false) })
 )
-
-const onDisk = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> => Effect.runPromise(Effect.provide(effect, BunFileSystem.layer))
-
-export const prepareArtifacts = (source: string, destination: string, record: RunRecord, secrets: ReadonlyArray<string> = []) =>
-  onDisk(packageOutputs({ collected: source, artifacts: destination, record, secrets }))
-
-export const redactDirectory = (root: string, secrets: ReadonlyArray<string> = [], stop: () => boolean = () => false): Promise<number> =>
-  onDisk(redactDirectoryInEffect({ root, secrets, stopBeforeNextFile: Effect.sync(stop) }))

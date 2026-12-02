@@ -1,8 +1,38 @@
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
-import { DateTime } from "effect"
-import type { Observation } from "../src/executor"
-import { endedWithNothingOnExecutor, LOST_AFTER_UNKNOWN_MS, reconcile } from "../src/reconciler"
+import { join } from "node:path"
+import { DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
+import { Engine } from "../src/engine"
+import type { ExecutorFailure, Observation } from "../src/executor"
+import { mergedResultsDiffer, PublicationFailed, Publisher } from "../src/publish"
+import { endedWithNothingOnExecutor, LOST_AFTER_UNKNOWN_MS, reconcile, RunReconciler, settled } from "../src/reconciler"
+import { RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
+import { processOutput } from "./support/capture"
+import {
+  acceptedByAnAdapter,
+  type Cloud,
+  completionRecordOf,
+  DOCKER_TABLE,
+  END_OF_A_WORKER,
+  engineOnCloud,
+  executorWith,
+  MINUTE,
+  onExecutor,
+  outputsOfAWorker,
+  printedBy,
+  pullRequestOf,
+  stillRunningAfterAMoment,
+  timeIs,
+  timePasses,
+  unanswered,
+  unpublished,
+  workspaceWithSource
+} from "./support/cloud"
+import * as it from "./support/effect"
+import { withWaitLimits } from "./support/engine"
+import { withEnvironment } from "./support/host-tools"
+import { TestTime } from "./support/time"
 
 const ID = "20261103-120000-aabbccdd"
 
@@ -180,3 +210,962 @@ test("a run with nothing on the executor ends with nothing to collect and nothin
     error: "upload failed"
   })
 })
+
+const FINISHED = { state: "finished", collection: { state: "collected", path: "/package", report: null }, publication: { ...running.publication, state: "disabled" } } as const
+
+test("only a finished run that is collected and has no open publication is settled", () => {
+  const published = { ...running.publication, state: "published" } as const
+  const verdicts = [
+    settled({ ...running, ...FINISHED }),
+    settled({ ...running, ...FINISHED, publication: published }),
+    settled({ ...running, ...FINISHED, publication: { ...running.publication, state: "pending" } }),
+    settled({ ...running, ...FINISHED, publication: { ...running.publication, state: "failed" } }),
+    settled({ ...running, ...FINISHED, collection: { state: "pending", path: null, report: null } }),
+    settled({ ...running, ...FINISHED, collection: { state: "failed", path: null, report: null } }),
+    settled({ ...running, ...FINISHED, state: "running" })
+  ]
+  expect(verdicts).toEqual([true, true, false, false, false, false, false])
+})
+
+const timed = it.layer(BunFileSystem.layer)
+
+const live = it.liveLayer(BunFileSystem.layer)
+
+const local = engineOnCloud({ results: "none" })
+
+const publishing = engineOnCloud()
+
+const NOTHING_COLLECTED = { state: "pending", path: null, report: null }
+
+const doubt = (run: { readonly id: string; readonly since: string; readonly minutes: number }): string =>
+  `Run ${run.id}: the docker executor does not know this run. Check the credentials and the environment of this command. The run is recorded as lost if the answer stays the same for 30 minutes. The first such answer was at ${run.since}; ${run.minutes} minutes are left.`
+
+timed("a run that ended with a report is collected: the record names the package and the report, and the package does not name the workspace", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "local" })
+    cloud.finish(run.id, { report: "# Report\nNo findings." })
+    const done = yield* engine.status(run.id)
+    const packagePath = join(home, "runs", run.id, "artifacts")
+    expect(done.status).toBe("succeeded")
+    expect(done.collection).toEqual({ state: "collected", path: packagePath, report: join(packagePath, "raw/report.md") })
+    expect(done.publication.state).toBe("disabled")
+    expect(yield* fs.readFileString(join(packagePath, "raw/report.md"))).toContain("No findings.")
+    expect(yield* fs.readFileString(join(packagePath, "run.yml"))).not.toContain(home)
+    expect((yield* engine.list)[0]?.collection.report).toBe(join(packagePath, "raw/report.md"))
+  }))
+
+timed("a collected run is downloaded again only by a forced collection, and a run that is not published never reaches the publisher", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, publications } = yield* local
+    const run = yield* launch({ repository: "example", label: "local" })
+    cloud.finish(run.id, { report: "# Report\nNo findings." })
+    yield* engine.status(run.id)
+    yield* engine.status(run.id)
+    yield* engine.collect({ id: run.id, downloadAgain: false })
+    expect(cloud.downloads).toBe(1)
+    expect((yield* engine.collect({ id: run.id, downloadAgain: true })).collection.state).toBe("collected")
+    expect(cloud.downloads).toBe(2)
+    expect(publications.attempts).toBe(0)
+  }))
+
+timed("a run that ended without a report is collected as failed, with no report path", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "no-report" })
+    cloud.finish(run.id)
+    const done = yield* engine.status(run.id)
+    expect(done.status).toBe("failed")
+    expect(done.collection).toEqual({ state: "collected", path: join(home, "runs", run.id, "artifacts"), report: null })
+  }))
+
+timed("a publication that fails is recorded with its error beside the collected package, and the next status publishes without a new download", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, publications } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "baseline", publish: true })
+    expect((yield* engine.status(run.id)).state).toBe("running")
+    cloud.finish(run.id, { report: "# Properties\nP-001: balances are conserved." })
+    publications.failure = unpublished
+    const failed = yield* engine.status(run.id)
+    expect(failed.publication.state).toBe("failed")
+    expect(failed.publication.error).toBe("Simulated publication failure")
+    expect(failed.collection.state).toBe("collected")
+    expect(failed.collection.error).toBeUndefined()
+    publications.failure = undefined
+    const published = yield* engine.status(run.id)
+    expect(published.publication.state).toBe("published")
+    expect(published.publication.error).toBeUndefined()
+    expect(published.status).toBe("succeeded")
+    expect([publications.attempts, cloud.downloads]).toEqual([2, 1])
+  }))
+
+timed("two status calls of one ended run at the same time collect and publish it once", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const { cloud, engine, launch, publications } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "baseline", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    const entered = yield* Deferred.make<void>()
+    const released = yield* Deferred.make<void>()
+    cloud.onDownload = () => Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(released))
+    const first = yield* Effect.forkChild(engine.status(run.id))
+    yield* Deferred.await(entered)
+    const second = yield* Effect.forkChild(engine.status(run.id))
+    yield* time.asleep(250)
+    yield* Deferred.succeed(released, undefined)
+    const collected = yield* Fiber.join(first)
+    yield* time.advance(250)
+    const records = [collected, yield* Fiber.join(second)]
+    expect(records.map((record) => [record.publication.state, record.publication.error])).toEqual([["published", undefined], ["published", undefined]])
+    expect([publications.attempts, cloud.downloads]).toEqual([1, 1])
+  }))
+
+timed("a collection of a published run downloads nothing, and a forced one downloads and publishes again and writes the same run.yml", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, engine, launch, publications } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "baseline", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    yield* engine.status(run.id)
+    const metadata = join(home, "runs", run.id, "artifacts/run.yml")
+    const before = yield* fs.readFileString(metadata)
+    yield* engine.collect({ id: run.id, downloadAgain: false })
+    expect([cloud.downloads, publications.attempts]).toEqual([1, 1])
+    yield* engine.collect({ id: run.id, downloadAgain: true })
+    expect([cloud.downloads, publications.attempts]).toEqual([2, 2])
+    expect(yield* fs.readFileString(metadata)).toBe(before)
+  }))
+
+timed("a download that fails is a failed collection with its error: the publication stays pending and the publisher is not asked", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, publications } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "broken", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    cloud.downloadFailure = "Simulated transport failure"
+    const failed = yield* engine.status(run.id)
+    expect(failed.collection).toEqual({ state: "failed", path: null, report: null, error: "Simulated transport failure" })
+    expect(failed.publication.state).toBe("pending")
+    expect(failed.publication.error).toBeUndefined()
+    expect(publications.attempts).toBe(0)
+  }))
+
+timed("a transcript that is not text is a failed collection that names the mandatory artifact, and a later collection of good outputs is published without the error", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, publications } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "broken", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    cloud.outputs.set(run.id, { "raw/transcript.jsonl": Uint8Array.from([0, 255, 1]) })
+    const rejected = yield* engine.status(run.id)
+    expect(rejected.collection.state).toBe("failed")
+    expect(rejected.collection.error).toContain("mandatory artifact raw/transcript.jsonl")
+    expect(publications.attempts).toBe(0)
+    cloud.outputs.delete(run.id)
+    const done = yield* engine.collect({ id: run.id, downloadAgain: false })
+    expect(done.collection.state).toBe("collected")
+    expect(done.collection.error).toBeUndefined()
+    expect(done.publication.state).toBe("published")
+    expect(publications.attempts).toBe(1)
+  }))
+
+timed("a forced collection that fails keeps the earlier package and the record, fails the command with the reason, and later commands leave the run as it is", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { cloud, engine, launch, publications, registry } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "kept", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    const done = yield* engine.status(run.id)
+    cloud.downloadFailure = "Store is gone"
+    const refused = yield* Effect.flip(engine.collect({ id: run.id, downloadAgain: true }))
+    expect(refused.message).toBe(`Run ${run.id}: the forced collection failed (Store is gone). The earlier package is kept, and the record is not changed.`)
+    expect(cloud.downloads).toBe(2)
+    const stale = yield* registry.read(run.id)
+    expect(stale).toEqual(done)
+    expect(settled(stale)).toBe(true)
+    expect(yield* fs.readFileString(join(done.collection.path ?? "", "raw/report.md"))).toContain("# Report")
+    expect(yield* engine.status(run.id)).toEqual(done)
+    expect(yield* engine.collect({ id: run.id, downloadAgain: false })).toEqual(done)
+    expect(yield* engine.watch({ intervalMs: MINUTE, once: true })).toEqual([])
+    expect([cloud.downloads, publications.attempts]).toEqual([2, 1])
+  }))
+
+timed("a forced collection of a run that was never collected records the failure and does not fail the command", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "broken" })
+    cloud.finish(run.id, { report: "# Report" })
+    cloud.downloadFailure = "Store is gone"
+    expect((yield* engine.status(run.id)).collection.state).toBe("failed")
+    expect((yield* engine.collect({ id: run.id, downloadAgain: true })).collection).toEqual({ state: "failed", path: null, report: null, error: "Store is gone" })
+  }))
+
+timed("a runtime that exits without a completion record ends the run at once as an error with its exit code, and the outputs are collected", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const killed = yield* launch({ repository: "example", label: "killed" })
+    cloud.observation = { _tag: "Exited", code: 137, runtimeId: "sb-killed" }
+    const ended = yield* engine.status(killed.id)
+    expect(ended).toMatchObject({ state: "finished", status: "failed", end: "error", exit_code: 137, collection: { state: "collected", report: null } })
+    expect(ended.error).toContain("Worker exited without a completion record")
+    expect(ended.finished_at).not.toBeNull()
+    expect(cloud.downloads).toBe(1)
+  }))
+
+timed("a cancelled run whose runtime exits without a completion record ends as cancelled, with the exit code", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const stopped = yield* launch({ repository: "example", label: "stopped" })
+    yield* engine.cancel(stopped.id)
+    cloud.observation = { _tag: "Exited", code: 143 }
+    expect(yield* engine.status(stopped.id)).toMatchObject({ state: "finished", end: "cancelled", exit_code: 143 })
+  }))
+
+timed("a status call during the launch of a run that the executor does not know leaves the run launching, and nothing is downloaded", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    cloud.observation = { _tag: "Unknown" }
+    const during: Array<RunRecord> = []
+    cloud.onLaunch = (record) => Effect.orDie(Effect.asVoid(Effect.tap(engine.status(record.id), (seen) => Effect.sync(() => during.push(seen)))))
+    const lost = yield* launch({ repository: "example", label: "lost" })
+    expect(during).toMatchObject([{ state: "launching", status: "pending", end: null, collection: { state: "pending" } }])
+    expect(cloud.downloads).toBe(0)
+    expect(lost.state).toBe("running")
+  }))
+
+timed("a running run that the executor does not know is in doubt for 30 minutes: it stays running with the time of the first such answer, and one warning", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "lost" })
+    cloud.observation = { _tag: "Unknown" }
+    const since = DateTime.formatIso(yield* DateTime.now)
+    const first = yield* printedBy(engine.status(run.id))
+    expect(first.value).toMatchObject({ state: "running", status: "pending", end: null, finished_at: null, unknown_since: since })
+    expect(first.lines).toEqual([doubt({ id: run.id, since, minutes: 30 })])
+    yield* timePasses(MINUTE)
+    const second = yield* printedBy(engine.status(run.id))
+    expect(second.value).toMatchObject({ state: "running", unknown_since: since })
+    expect(second.lines).toEqual([])
+    expect(cloud.downloads).toBe(0)
+  }))
+
+timed("a doubt ends when the executor knows the run again, and a new doubt is told again and ends the run as lost only after its own 30 minutes", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "lost" })
+    cloud.observation = { _tag: "Unknown" }
+    yield* engine.status(run.id)
+    yield* timePasses(20 * MINUTE)
+    cloud.observation = { _tag: "Alive", runtimeId: "sb-back" }
+    expect((yield* engine.status(run.id)).unknown_since).toBeUndefined()
+    cloud.observation = { _tag: "Unknown" }
+    const since = DateTime.formatIso(yield* DateTime.now)
+    const again = yield* printedBy(engine.status(run.id))
+    expect(again.value).toMatchObject({ state: "running", unknown_since: since })
+    expect(again.lines).toEqual([doubt({ id: run.id, since, minutes: 30 })])
+    yield* timeIs(since, LOST_AFTER_UNKNOWN_MS - 1000)
+    expect((yield* engine.status(run.id)).state).toBe("running")
+    yield* timeIs(since, LOST_AFTER_UNKNOWN_MS + 1000)
+    const gone = yield* printedBy(engine.status(run.id))
+    expect(gone.lines).toEqual([`Run ${run.id}: the docker executor has not known this run since ${since}. The run is recorded as lost.`])
+    expect(gone.value).toMatchObject({ state: "finished", status: "failed", end: "lost", exit_code: null, unknown_since: since, collection: { state: "collected" } })
+    expect(cloud.downloads).toBe(1)
+  }))
+
+timed("each engine warns once about an executor that does not know a run, with the minutes that are left, and the engine that sees the 30 minutes pass records the run as lost", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, secondEngine } = yield* local
+    const run = yield* launch({ repository: "example", label: "unknown" })
+    cloud.observation = { _tag: "Unknown" }
+    const since = DateTime.formatIso(yield* DateTime.now)
+    const first = yield* printedBy(Effect.all([engine.status(run.id), engine.status(run.id), engine.status(run.id)], { concurrency: 1 }))
+    expect(first.lines).toEqual([doubt({ id: run.id, since, minutes: 30 })])
+    yield* timeIs(since, 10 * MINUTE)
+    const second = yield* secondEngine
+    expect((yield* printedBy(Effect.all([second.status(run.id), second.status(run.id)], { concurrency: 1 }))).lines).toEqual([doubt({ id: run.id, since, minutes: 20 })])
+    yield* timeIs(since, 31 * MINUTE)
+    const third = yield* secondEngine
+    const lost = yield* printedBy(third.status(run.id))
+    expect(lost.value.end).toBe("lost")
+    expect(lost.lines).toEqual([`Run ${run.id}: the docker executor has not known this run since ${since}. The run is recorded as lost.`])
+  }))
+
+timed("a cancelled run that the executor does not know waits 30 minutes too, and is then recorded as cancelled", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "elsewhere" })
+    expect(yield* engine.cancel(run.id)).toMatchObject({ state: "running", end: "cancelled" })
+    cloud.observation = { _tag: "Unknown" }
+    const since = DateTime.formatIso(yield* DateTime.now)
+    const first = yield* printedBy(engine.status(run.id))
+    expect(first.value).toMatchObject({ state: "running", end: "cancelled", finished_at: null })
+    yield* timeIs(since, LOST_AFTER_UNKNOWN_MS + 1000)
+    const ended = yield* printedBy(engine.status(run.id))
+    expect(ended.value).toMatchObject({ state: "finished", status: "failed", end: "cancelled" })
+    expect([...first.lines, ...ended.lines]).toEqual([
+      doubt({ id: run.id, since, minutes: 30 }),
+      `Run ${run.id}: the docker executor has not known this run since ${since}. The run is recorded as cancelled.`
+    ])
+  }))
+
+timed("a collection that was made before the run ended is replaced when the run ends", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, engine, launch, registry } = yield* local
+    const run = yield* launch({ repository: "example", label: "earlier" })
+    const artifacts = join(home, "runs", run.id, "artifacts")
+    yield* fs.makeDirectory(artifacts, { recursive: true })
+    yield* fs.writeFileString(join(artifacts, "run.yml"), "stale: true\n")
+    yield* registry.write({ ...run, collection: { state: "collected", path: artifacts, report: null } })
+    cloud.reports.set(run.id, "# Report")
+    cloud.observation = { _tag: "Exited", code: 1 }
+    const done = yield* engine.status(run.id)
+    expect(cloud.downloads).toBe(1)
+    expect(done).toMatchObject({ state: "finished", status: "succeeded", end: "error", collection: { state: "collected", report: join(artifacts, "raw/report.md") } })
+    expect(yield* fs.readFileString(join(artifacts, "run.yml"))).not.toContain("stale")
+  }))
+
+timed("a run that ended without a completion record stays settled and is asked about again at each status, without a new download", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const late = yield* launch({ repository: "example", label: "late-record" })
+    cloud.observation = { _tag: "Exited", code: 124, runtimeId: `sb-${late.id}` }
+    const first = yield* engine.status(late.id)
+    expect(first).toMatchObject({ state: "finished", status: "failed", end: "error", exit_code: 124, unrecorded: true, collection: { state: "collected", report: null } })
+    expect(settled(first)).toBe(true)
+    expect(yield* engine.status(late.id)).toEqual(first)
+    expect([cloud.observations, cloud.downloads]).toEqual([2, 1])
+  }))
+
+timed("a completion record that comes after the run was ended without one corrects the verdict: the run is collected again, and the executor is not asked after that", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { cloud, engine, launch } = yield* local
+    const late = yield* launch({ repository: "example", label: "late-record" })
+    cloud.observation = { _tag: "Exited", code: 124, runtimeId: `sb-${late.id}` }
+    yield* engine.status(late.id)
+    cloud.observation = undefined
+    cloud.finish(late.id, { report: "# Report\nWritten before the stop." })
+    const found = yield* printedBy(engine.status(late.id))
+    expect(found.lines).toEqual([`Run ${late.id}: the completion record is there now. The run is collected again.`])
+    expect(found.value).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, collection: { state: "collected" } })
+    expect(found.value.unrecorded).toBeUndefined()
+    expect(yield* fs.readFileString(found.value.collection.report ?? "")).toContain("Written before the stop.")
+    expect(cloud.downloads).toBe(2)
+    yield* engine.status(late.id)
+    expect(cloud.observations).toBe(2)
+  }))
+
+const lostWithFailedCollection = Effect.fn("lostWithFailedCollection")(function*(label: string) {
+  const fixture = yield* local
+  const run = yield* fixture.launch({ repository: "example", label })
+  fixture.cloud.observation = { _tag: "Unknown" }
+  fixture.cloud.downloadFailure = "Docker volume was not found"
+  const since = DateTime.formatIso(yield* DateTime.now)
+  const told = yield* printedBy(Effect.gen(function*() {
+    yield* fixture.engine.status(run.id)
+    yield* timeIs(since, LOST_AFTER_UNKNOWN_MS + 1000)
+    return yield* fixture.engine.status(run.id)
+  }))
+  return { ...fixture, run, since, lost: told.value }
+})
+
+timed("a run that was recorded as lost and runs again is revived: the record of its end is dropped, and it ends later as any run", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, run, lost } = yield* lostWithFailedCollection("alive")
+    expect(lost).toMatchObject({ state: "finished", end: "lost", unrecorded: true, collection: { state: "failed" } })
+    cloud.observation = undefined
+    cloud.downloadFailure = undefined
+    const revived = yield* printedBy(engine.status(run.id))
+    expect(revived.lines).toEqual([`Run ${run.id}: the docker executor knows this run again, and it runs. The record of its end (lost) is dropped.`])
+    expect(revived.value).toMatchObject({ state: "running", status: "pending", end: null, exit_code: null, finished_at: null, collection: NOTHING_COLLECTED })
+    expect([revived.value.error, revived.value.unrecorded, revived.value.unknown_since]).toEqual([undefined, undefined, undefined])
+    cloud.finish(run.id, { report: "# Report" })
+    expect(yield* engine.status(run.id)).toMatchObject({ state: "finished", status: "succeeded", end: "completed", collection: { state: "collected" } })
+  }))
+
+timed("a run that was recorded as lost and is found ended with an exit code is corrected to an error, once, with the time of the first verdict", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, run, since, lost } = yield* lostWithFailedCollection("dead")
+    expect(lost).toMatchObject({ state: "finished", end: "lost", exit_code: null, unrecorded: true, unknown_since: since, collection: { state: "failed" } })
+    cloud.observation = { _tag: "Exited", code: 137, runtimeId: "sb-found" }
+    cloud.downloadFailure = undefined
+    const corrected = yield* printedBy(engine.status(run.id))
+    expect(corrected.lines).toEqual([
+      `Run ${run.id}: the docker executor knows this run again. It ended with code 137 and without a completion record. The record of its end (lost) is corrected.`
+    ])
+    expect(corrected.value).toMatchObject({
+      state: "finished",
+      status: "failed",
+      end: "error",
+      exit_code: 137,
+      unrecorded: true,
+      executor: { runtime_id: "sb-found" },
+      collection: { state: "collected", report: null }
+    })
+    expect(corrected.value.unknown_since).toBeUndefined()
+    expect(corrected.value.finished_at).toBe(lost.finished_at)
+    expect(cloud.downloads).toBe(2)
+    const again = yield* printedBy(engine.status(run.id))
+    expect(again.value).toEqual(corrected.value)
+    expect(again.lines).toEqual([])
+    expect(cloud.downloads).toBe(2)
+  }))
+
+timed("a run that was recorded as lost stays lost while the executor still does not know it", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const still = yield* launch({ repository: "example", label: "still" })
+    cloud.observation = { _tag: "Unknown" }
+    const since = DateTime.formatIso(yield* DateTime.now)
+    yield* engine.status(still.id)
+    yield* timeIs(since, LOST_AFTER_UNKNOWN_MS + 1000)
+    const verdict = yield* engine.status(still.id)
+    expect(yield* engine.status(still.id)).toEqual(verdict)
+    expect(verdict).toMatchObject({ end: "lost", exit_code: null })
+  }))
+
+timed("an executor that cannot be asked again does not fail the status of a run that ended without a completion record: one line, and the run stays as it is", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const gone = yield* launch({ repository: "example", label: "gone" })
+    cloud.observation = { _tag: "Exited", code: 137 }
+    const ended = yield* engine.status(gone.id)
+    cloud.observe = () => Effect.fail(unanswered("The docker command was not found."))
+    const same = yield* printedBy(engine.status(gone.id))
+    expect(same.lines).toEqual([
+      `Run ${gone.id}: the docker executor could not be asked again for the completion record (The docker command was not found.). The run stays as it is.`
+    ])
+    expect(same.value).toEqual(ended)
+  }))
+
+const endedWithoutRecordAndPublished = Effect.fn("endedWithoutRecordAndPublished")(function*(label: string) {
+  const fixture = yield* publishing
+  const run = yield* fixture.launch({ repository: "example", label, publish: true })
+  fixture.cloud.observation = { _tag: "Exited", code: 124, runtimeId: `sb-${run.id}` }
+  const first = yield* fixture.engine.status(run.id)
+  fixture.cloud.observation = undefined
+  return { ...fixture, first, artifacts: join(fixture.home, "runs", run.id, "artifacts") }
+})
+
+const mergedLine = (run: { readonly id: string; readonly url: string; readonly artifacts: string }): string =>
+  `Run ${run.id}: the pull request of this run was merged (${run.url}), and the new package differs from the merged files. The merged files stay as they are. The new package is on this machine only: ${run.artifacts}`
+
+timed("a late completion record does not open the publication of a run whose pull request was merged: the run stays published, with the reason, and one line names the local package", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, publications, first, artifacts } = yield* endedWithoutRecordAndPublished("merged")
+    const url = pullRequestOf(first.id)
+    expect(first).toMatchObject({ unrecorded: true, collection: { state: "collected" }, publication: { state: "published", pr_url: url } })
+    expect(settled(first)).toBe(true)
+    expect(publications.attempts).toBe(1)
+    const merged = mergedResultsDiffer({ id: first.id })
+    publications.failure = merged
+    cloud.finish(first.id, { report: "# Report\nWritten before the stop." })
+    const found = yield* printedBy(engine.status(first.id))
+    expect(found.lines).toEqual([`Run ${first.id}: the completion record is there now. The run is collected again.`, mergedLine({ id: first.id, url, artifacts })])
+    expect(found.value).toMatchObject({
+      status: "succeeded",
+      end: "completed",
+      collection: { state: "collected", report: join(artifacts, "raw/report.md") },
+      publication: { state: "published", pr_url: url, error: merged.message }
+    })
+    expect(settled(found.value)).toBe(true)
+    expect([publications.attempts, cloud.downloads]).toEqual([2, 2])
+  }))
+
+timed("a run whose publication was closed as merged is left alone by status, collect and watch, and a forced collection tells the same line again", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, publications, first } = yield* endedWithoutRecordAndPublished("merged")
+    publications.failure = mergedResultsDiffer({ id: first.id })
+    cloud.finish(first.id, { report: "# Report\nWritten before the stop." })
+    const found = yield* engine.status(first.id)
+    const after = yield* printedBy(Effect.all([engine.status(first.id), engine.collect({ id: first.id, downloadAgain: false })], { concurrency: 1 }))
+    expect(after.value).toEqual([found, found])
+    expect(after.lines).toEqual([])
+    expect(yield* engine.watch({ intervalMs: MINUTE })).toEqual([])
+    expect(publications.attempts).toBe(2)
+    const forced = yield* printedBy(engine.collect({ id: first.id, downloadAgain: true }))
+    expect(settled(forced.value)).toBe(true)
+    expect(forced.lines).toHaveLength(1)
+    expect(forced.lines[0]).toContain("the pull request of this run was merged")
+  }))
+
+timed("a failed publication of a run that has a pull request keeps the pull request, and is closed when the pull request is found merged", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, publications, first } = yield* endedWithoutRecordAndPublished("other")
+    publications.failure = unpublished
+    cloud.finish(first.id, { report: "# Report" })
+    expect((yield* engine.status(first.id)).publication).toMatchObject({ state: "failed", error: "Simulated publication failure", pr_url: pullRequestOf(first.id) })
+    publications.failure = mergedResultsDiffer({ id: first.id })
+    expect(settled(yield* engine.status(first.id))).toBe(true)
+  }))
+
+timed("merged results of a run that has no pull request are a failed publication, and no line is written", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, publications } = yield* publishing
+    publications.failure = mergedResultsDiffer({ id: "never" })
+    const never = yield* launch({ repository: "example", label: "never", publish: true })
+    cloud.finish(never.id, { report: "# Report" })
+    const told = yield* printedBy(engine.status(never.id))
+    expect(told.value.publication).toMatchObject({ state: "failed", pr_url: null })
+    expect(told.lines).toEqual([])
+  }))
+
+timed("merged results that name their pull request close the publication of a run that did not have one, with that pull request", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, launch, publications } = yield* publishing
+    const recovered = yield* launch({ repository: "example", label: "recovered", publish: true })
+    const request = "https://github.com/owner/private-results/pull/41"
+    publications.failure = mergedResultsDiffer({ id: recovered.id, pr_url: request })
+    cloud.finish(recovered.id, { report: "# Report" })
+    const closed = yield* printedBy(engine.status(recovered.id))
+    expect(closed.lines).toEqual([mergedLine({ id: recovered.id, url: request, artifacts: join(home, "runs", recovered.id, "artifacts") })])
+    expect(closed.value.publication).toMatchObject({ state: "published", pr_url: request, error: mergedResultsDiffer({ id: recovered.id }).message })
+    expect(settled(closed.value)).toBe(true)
+  }))
+
+const LINK = "symbolic link excluded; the original stays in the Docker volume"
+
+timed("a report that the executor left out does not block the collection: the run is collected without a report, and the record and run.yml list the path", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, engine, launch } = yield* local
+    const linked = yield* launch({ repository: "example", label: "linked" })
+    cloud.finish(linked.id)
+    cloud.omitted = [{ path: "raw/report.md", reason: LINK }]
+    const none = yield* engine.status(linked.id)
+    expect(none).toMatchObject({ state: "finished", status: "failed", collection: { state: "collected", report: null } })
+    expect(none.omitted).toContainEqual({ path: "raw/report.md", reason: LINK })
+    expect(yield* fs.readFileString(join(home, "runs", linked.id, "artifacts/run.yml"))).toContain("path: raw/report.md")
+    expect(settled(none)).toBe(true)
+    expect(cloud.downloads).toBe(1)
+  }))
+
+timed("a report and a transcript that the executor left out at another depth do not block the collection, and the record lists them by path", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, launch } = yield* local
+    const deep = yield* launch({ repository: "example", label: "deep" })
+    cloud.finish(deep.id, { report: "# Report" })
+    cloud.omitted = [{ path: "raw/pareto/latest/report.md", reason: LINK }, { path: "raw/old/transcript.jsonl", reason: LINK }]
+    const good = yield* engine.status(deep.id)
+    expect(good).toMatchObject({ status: "succeeded", collection: { state: "collected", report: join(home, "runs", deep.id, "artifacts/raw/report.md") } })
+    expect(good.omitted.map((item) => item.path)).toEqual(["raw/old/transcript.jsonl", "raw/pareto/latest/report.md"])
+  }))
+
+timed("a transcript that the executor left out, plain or compressed, fails the collection", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    for (const path of ["raw/transcript.jsonl", "raw/transcript.jsonl.gz"]) {
+      const run = yield* launch({ repository: "example", label: "evidence" })
+      cloud.finish(run.id, { report: "# Report" })
+      cloud.omitted = [{ path, reason: LINK }]
+      expect((yield* engine.status(run.id)).collection).toMatchObject({
+        state: "failed",
+        error: "A mandatory artifact could not be collected. Original outputs remain in the run store."
+      })
+    }
+  }))
+
+timed("the package is redacted with the long values of host variables that name a credential, and a short value of such a variable changes nothing", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "words" })
+    const report = "# Report\nF-1: `paused` stays false after 10 blocks. Not a false positive.\n"
+    cloud.finish(run.id, { report })
+    cloud.outputs.set(run.id, { "raw/notes-1.txt": "host token: a-long-host-token-value\n" })
+    yield* withEnvironment({ KEYTIMEOUT: "1", TOKENIZERS_PARALLELISM: "false", ULTRAFUZZ_TEST_HOST_TOKEN: "a-long-host-token-value" })
+    const done = yield* engine.status(run.id)
+    const packaged = done.collection.path ?? ""
+    expect(yield* fs.readFileString(done.collection.report ?? "")).toBe(report)
+    expect(yield* fs.readFileString(join(packaged, "raw/transcript.jsonl"))).toBe('{"text":"work"}\n')
+    expect(yield* fs.readFileString(join(packaged, "run.yml"))).toContain(`id: ${run.id}\n`)
+    expect(yield* fs.readFileString(join(packaged, "raw/notes-1.txt"))).toBe("host token: [REDACTED]\n")
+  }))
+
+timed("a prepared run is left as it is by status, and is ended by a cancellation only, without the executor", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const run = yield* launch({ repository: "example", label: "prepared" })
+    const twoHoursAgo = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { hours: 2 }))
+    const prepared: RunRecord = { ...run, state: "prepared", started_at: null, created_at: twoHoursAgo, executor: { ...run.executor, runtime_id: null } }
+    yield* registry.write(prepared)
+    expect(yield* engine.status(run.id)).toEqual(prepared)
+    expect(settled(prepared)).toBe(false)
+    yield* engine.cancel(run.id)
+    const ended = yield* engine.status(run.id)
+    expect(ended).toMatchObject({ state: "finished", status: "failed", end: "cancelled", collection: { state: "collected", path: null, report: null } })
+    expect(settled(ended)).toBe(true)
+    expect([cloud.observations, cloud.downloads]).toEqual([0, 0])
+  }))
+
+timed("a completion record cannot change what the host decided at launch: the label, the source, the profile, the harness, the executor, the collection and the publication", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "host-owned", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    const remote = cloud.records.get(run.id) ?? run
+    cloud.records.set(run.id, {
+      ...remote,
+      label: "forged",
+      source: { repository: "https://example.invalid/other", commit: "f".repeat(40) },
+      profile: { name: "v2/other", sha256: "c".repeat(64) },
+      harness: { name: "codex", model: "other/model", version: "9.9.9" },
+      collection: { state: "failed", path: null, report: null, error: "Output redaction failed" },
+      publication: { state: "disabled", repository: "attacker/results", branch: "main", path: "elsewhere", pr_url: "https://example.invalid/pull/1" },
+      executor: { ...remote.executor, cpu: 64, volume_name: "another-volume" }
+    })
+    const done = yield* engine.status(run.id)
+    expect(run.profile.sha256).toMatch(/^[a-f0-9]{64}$/)
+    expect(done).toMatchObject({ label: "host-owned", source: run.source, profile: run.profile, harness: { name: "opencode", model: "provider/example", version: "9.9.9" } })
+    expect(done.executor).toEqual(run.executor)
+    expect(done.collection.state).toBe("collected")
+    expect(done.collection.error).toBeUndefined()
+    expect(done.publication).toEqual({ ...run.publication, state: "published", pr_url: pullRequestOf(run.id) })
+  }))
+
+timed("a cancellation that comes after the worker ended does not change what the worker recorded", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, engine, launch } = yield* local
+    const endings = [
+      { end: "completed", code: 0, report: "# Report", status: "succeeded" },
+      { end: "timeout", code: 124, status: "failed" },
+      { end: "error", code: 1, status: "failed" }
+    ] as const
+    for (const { status, ...ending } of endings) {
+      const run = yield* launch({ repository: "example", label: `late-${ending.end}` })
+      expect((yield* engine.status(run.id)).state).toBe("running")
+      cloud.finish(run.id, ending)
+      expect(yield* engine.cancel(run.id)).toMatchObject({ state: "running", end: "cancelled" })
+      expect(yield* engine.status(run.id)).toMatchObject({ state: "finished", status, end: ending.end, exit_code: ending.code, collection: { state: "collected" } })
+      expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/run.yml"))).toContain(`end: ${ending.end}\n`)
+    }
+  }))
+
+const cancelledWhileObserved = (fixture: { readonly cloud: Cloud; readonly engine: Engine["Service"] }, id: string) => {
+  const observe = fixture.cloud.observe
+  fixture.cloud.observe = (record) => Effect.tap(observe(record), () => Effect.orDie(fixture.engine.cancel(id)))
+}
+
+timed("a cancellation during the status call that finds the completion record does not change the end of the run", () =>
+  Effect.gen(function*() {
+    const fixture = yield* local
+    const racing = yield* fixture.launch({ repository: "example", label: "racing" })
+    fixture.cloud.finish(racing.id, { report: "# Report" })
+    cancelledWhileObserved(fixture, racing.id)
+    expect(yield* fixture.engine.status(racing.id)).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+  }))
+
+timed("a cancellation during the status call of a run that still runs stays in the record", () =>
+  Effect.gen(function*() {
+    const fixture = yield* local
+    const run = yield* fixture.launch({ repository: "example", label: "running" })
+    cancelledWhileObserved(fixture, run.id)
+    expect(yield* fixture.engine.status(run.id)).toMatchObject({ state: "running", end: "cancelled" })
+  }))
+
+timed("a cancelled run that ended without a report is failed and cancelled, and its package is still collected and published", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "cancel", publish: true })
+    yield* engine.cancel(run.id)
+    cloud.finish(run.id, { end: "cancelled", code: 143 })
+    const result = yield* engine.status(run.id)
+    expect(cloud.cancelled).toEqual([run.id])
+    expect(result.end).toBe("cancelled")
+    expect(result.status).toBe("failed")
+    expect(result.collection).toMatchObject({ state: "collected", report: null })
+    expect(result.publication.state).toBe("published")
+  }))
+
+const dockerOnly = workspaceWithSource({ tables: DOCKER_TABLE, results: "none" })
+
+const dockerOnlyWithResults = workspaceWithSource({ tables: DOCKER_TABLE })
+
+const EXITED_CLEANLY: Observation = { _tag: "Exited", code: 0 }
+
+live("an interruption does not cut a collection in flight: the package and its record are written first", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home } = yield* dockerOnly
+    const outputs = yield* outputsOfAWorker
+    const entered = yield* Deferred.make<void>()
+    const released = yield* Deferred.make<void>()
+    const executor = executorWith({
+      launch: () => Effect.succeed("runtime-1"),
+      observe: () => Effect.succeed(EXITED_CLEANLY),
+      downloadOutputs: ({ destination }) => Deferred.succeed(entered, undefined).pipe(Effect.andThen(Deferred.await(released)), Effect.andThen(outputs(destination)))
+    })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const reconciler = yield* RunReconciler
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "collected" })
+      const status = yield* Effect.forkChild(reconciler.status(run.id))
+      yield* Deferred.await(entered)
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(status))
+      expect(yield* stillRunningAfterAMoment(status)).toBe(true)
+      expect((yield* registry.read(run.id)).collection.state).toBe("pending")
+      yield* Deferred.succeed(released, undefined)
+      yield* Fiber.join(interruption)
+      const stored = yield* registry.read(run.id)
+      expect(stored).toMatchObject({ state: "finished", status: "succeeded", collection: { state: "collected", path: join(home, "runs", run.id, "artifacts") } })
+      expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/raw/report.md"))).toBe("# Report\n")
+    }).pipe(onExecutor({ home, executor }))
+  }))
+
+live("a collection that fails after an interruption was requested is not written: the record stays pending, as a killed command left it", () =>
+  Effect.gen(function*() {
+    const { home } = yield* dockerOnly
+    const download = { entered: yield* Deferred.make<void>(), refusal: yield* Deferred.make<never, ExecutorFailure>() }
+    const executor = executorWith({
+      launch: () => Effect.succeed("runtime-1"),
+      observe: () => Effect.succeed(EXITED_CLEANLY),
+      downloadOutputs: () => Effect.suspend(() => Effect.andThen(Deferred.succeed(download.entered, undefined), Deferred.await(download.refusal)))
+    })
+    const refuse = Effect.suspend(() => Deferred.fail(download.refusal, unanswered("docker cp failed (exit 1): no error output")))
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const reconciler = yield* RunReconciler
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "cut" })
+      const status = yield* Effect.forkChild(reconciler.status(run.id))
+      yield* Deferred.await(download.entered)
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(status))
+      expect(yield* stillRunningAfterAMoment(status)).toBe(true)
+      yield* refuse
+      yield* Fiber.join(interruption)
+      expect(Exit.hasInterrupts(yield* Fiber.await(status))).toBe(true)
+      expect((yield* registry.read(run.id)).collection).toEqual({ state: "pending", path: null, report: null })
+
+      download.entered = yield* Deferred.make<void>()
+      download.refusal = yield* Deferred.make<never, ExecutorFailure>()
+      const undisturbed = yield* Effect.forkChild(reconciler.status(run.id))
+      yield* Deferred.await(download.entered)
+      yield* refuse
+      expect((yield* Fiber.join(undisturbed)).collection).toEqual({ state: "failed", path: null, report: null, error: "docker cp failed (exit 1): no error output" })
+    }).pipe(onExecutor({ home, executor }))
+  }))
+
+live("a publication that fails after an interruption was requested is not written, and neither is the collection before it", () =>
+  Effect.gen(function*() {
+    const { home } = yield* dockerOnlyWithResults
+    const outputs = yield* outputsOfAWorker
+    const entered = yield* Deferred.make<void>()
+    const refusal = yield* Deferred.make<void>()
+    const publisher = Layer.succeed(Publisher, Publisher.of({
+      publish: () =>
+        Effect.gen(function*() {
+          yield* Deferred.succeed(entered, undefined)
+          yield* Deferred.await(refusal)
+          return yield* new PublicationFailed({ message: "gh repo failed (130): " })
+        })
+    }))
+    const executor = executorWith({
+      launch: () => Effect.succeed("runtime-1"),
+      observe: () => Effect.succeed(EXITED_CLEANLY),
+      downloadOutputs: ({ destination }) => outputs(destination)
+    })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const reconciler = yield* RunReconciler
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "cut", publish: true })
+      const status = yield* Effect.forkChild(reconciler.status(run.id))
+      yield* Deferred.await(entered)
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(status))
+      expect(yield* stillRunningAfterAMoment(status)).toBe(true)
+      yield* Deferred.succeed(refusal, undefined)
+      yield* Fiber.join(interruption)
+      expect(Exit.hasInterrupts(yield* Fiber.await(status))).toBe(true)
+      expect(yield* registry.read(run.id)).toMatchObject({ collection: { state: "pending", path: null, report: null }, publication: { state: "pending", pr_url: null } })
+      expect((yield* registry.read(run.id)).publication.error).toBeUndefined()
+      expect(yield* reconciler.status(run.id)).toMatchObject({ collection: { state: "collected" }, publication: { state: "failed", error: "gh repo failed (130): " } })
+    }).pipe(onExecutor({ home, executor, publisher }))
+  }))
+
+const platformOfOneRun = Effect.gen(function*() {
+  const outputs = yield* outputsOfAWorker
+  const platform: { observation: Observation; downloads: number } = { observation: { _tag: "Alive" }, downloads: 0 }
+  const executor = executorWith({
+    launch: () => Effect.succeed("runtime-1"),
+    observe: () => Effect.sync(() => platform.observation),
+    downloadOutputs: ({ destination }) =>
+      Effect.suspend(() => {
+        platform.downloads++
+        return outputs(destination)
+      })
+  })
+  return { platform, executor }
+})
+
+live("a completion record without the list of omitted paths ends the run with a failed collection, which each later status tries again", () =>
+  Effect.gen(function*() {
+    const { home } = yield* dockerOnly
+    const { platform, executor } = yield* platformOfOneRun
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "no-omitted" })
+      const { omitted: _omitted, ...withoutOmitted } = { ...run, ...END_OF_A_WORKER }
+      platform.observation = { _tag: "Completed", record: acceptedByAnAdapter(withoutOmitted) }
+      const failed = { state: "failed", path: null, report: null, error: expect.stringContaining("omitted") }
+      expect(yield* engine.status(run.id)).toMatchObject({ state: "finished", end: "completed", collection: failed })
+      expect((yield* registry.read(run.id)).collection).toMatchObject(failed)
+      expect((yield* engine.status(run.id)).collection).toMatchObject(failed)
+      expect((yield* engine.collect({ id: run.id, downloadAgain: true })).collection).toMatchObject(failed)
+      expect(platform.downloads).toBe(3)
+    }).pipe(onExecutor({ home, executor }))
+  }))
+
+live("a forced collection that throws fails the command and keeps the earlier package and the record", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home } = yield* dockerOnly
+    const { platform, executor } = yield* platformOfOneRun
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const run = yield* engine.launch({ repository: "example", label: "kept" })
+      platform.observation = { _tag: "Completed", record: completionRecordOf(run) }
+      const collected = yield* engine.status(run.id)
+      expect(collected.collection.state).toBe("collected")
+      const { omitted: _omitted, ...withoutOmitted } = collected
+      const recordOfAnotherVersion = `${JSON.stringify(withoutOmitted, null, 2)}\n`
+      const file = join(home, "runs", run.id, "run.json")
+      yield* fs.writeFileString(file, recordOfAnotherVersion)
+      const refused = yield* Effect.flip(engine.collect({ id: run.id, downloadAgain: true }))
+      expect(refused.message).toContain("omitted")
+      expect(refused.message).toStartWith(`Run ${run.id}: the forced collection failed (`)
+      expect(refused.message).toEndWith("). The earlier package is kept, and the record is not changed.")
+      expect(yield* fs.readFileString(file)).toBe(recordOfAnotherVersion)
+      expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/raw/report.md"))).toBe("# Report\n")
+      expect(platform.downloads).toBe(2)
+    }).pipe(onExecutor({ home, executor }))
+  }))
+
+live("a publisher that throws is a failed publication of a collected run", () =>
+  Effect.gen(function*() {
+    const { home } = yield* dockerOnlyWithResults
+    const { platform, executor } = yield* platformOfOneRun
+    const publisher = Layer.succeed(Publisher, Publisher.of({ publish: () => Effect.die(new TypeError("the publisher has a bug")) }))
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "unpublished", publish: true })
+      platform.observation = { _tag: "Completed", record: completionRecordOf(run) }
+      const outcome = { collection: { state: "collected" }, publication: { state: "failed", pr_url: null, error: "the publisher has a bug" } }
+      expect(yield* engine.status(run.id)).toMatchObject(outcome)
+      expect(yield* registry.read(run.id)).toMatchObject(outcome)
+    }).pipe(onExecutor({ home, executor, publisher }))
+  }))
+
+live("an executor that throws when it is asked again does not fail the status of a run that has ended, and its throw is passed on for a run that is active", () =>
+  Effect.gen(function*() {
+    const { home } = yield* dockerOnly
+    const outputs = yield* outputsOfAWorker
+    const bug = new TypeError("the adapter has a bug")
+    const adapter: { broken: boolean; observation: Observation } = { broken: false, observation: { _tag: "Alive" } }
+    const executor = executorWith({
+      launch: () => Effect.succeed("runtime-1"),
+      observe: () => Effect.suspend(() => adapter.broken ? Effect.die(bug) : Effect.succeed(adapter.observation)),
+      downloadOutputs: ({ destination }) => outputs(destination)
+    })
+    const worked = Effect.gen(function*() {
+      const engine = yield* Engine
+      const run = yield* engine.launch({ repository: "example", label: "ended" })
+      adapter.broken = true
+      const whileActive = yield* Effect.exit(engine.status(run.id))
+      adapter.broken = false
+      adapter.observation = { _tag: "Exited", code: 1 }
+      const ended = yield* engine.status(run.id)
+      adapter.broken = true
+      return { run, whileActive, ended, askedAgain: yield* engine.status(run.id) }
+    }).pipe(onExecutor({ home, executor }))
+    const { value, err } = yield* processOutput(worked)
+    expect(Result.getOrThrow(Exit.findDefect(value.whileActive))).toBe(bug)
+    expect(value.ended).toMatchObject({ state: "finished", end: "error", exit_code: 1, unrecorded: true, collection: { state: "collected" } })
+    expect(value.askedAgain).toEqual(value.ended)
+    expect(err).toBe(`Run ${value.run.id}: the docker executor could not be asked again for the completion record (the adapter has a bug). The run stays as it is.\n`)
+  }))
+
+const NOON = "2026-11-03T12:00:00.000Z"
+
+timed("the corrected verdict of a lost run has the time of the correction as the time of its last observation", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const run = yield* launch({ repository: "example", label: "dead" })
+    cloud.observation = { _tag: "Unknown" }
+    cloud.downloadFailure = "Docker volume was not found"
+    yield* timeIs(NOON)
+    yield* engine.status(run.id)
+    yield* timeIs(NOON, 31 * MINUTE)
+    const lost = yield* engine.status(run.id)
+    yield* timeIs(NOON, 91 * MINUTE)
+    cloud.observation = { _tag: "Exited", code: 137, runtimeId: "runtime-found" }
+    const corrected = yield* engine.status(run.id)
+    expect(lost).toMatchObject({ state: "finished", end: "lost", last_observed_at: "2026-11-03T12:31:00.000Z" })
+    expect(corrected).toMatchObject({ end: "error", exit_code: 137, last_observed_at: "2026-11-03T13:31:00.000Z", executor: { runtime_id: "runtime-found" } })
+    expect((yield* registry.read(run.id)).last_observed_at).toBe("2026-11-03T13:31:00.000Z")
+  }))
+
+timed("an engine warns again about an unknown run when another engine wrote the doubt after this engine had seen the run known", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, secondEngine } = yield* local
+    const run = yield* launch({ repository: "example", label: "doubted" })
+    const second = yield* secondEngine
+    yield* timeIs(NOON)
+    const told = yield* printedBy(Effect.gen(function*() {
+      cloud.observation = { _tag: "Unknown" }
+      yield* engine.status(run.id)
+      yield* engine.status(run.id)
+      cloud.observation = { _tag: "Alive" }
+      yield* engine.status(run.id)
+      cloud.observation = { _tag: "Unknown" }
+      yield* second.status(run.id)
+      yield* engine.status(run.id)
+    }))
+    const warning = doubt({ id: run.id, since: NOON, minutes: 30 })
+    expect(told.lines).toEqual([warning, warning, warning])
+  }))
+
+const NAME_OF_A_HOST_CREDENTIAL = "ULTRAFUZZ_RECONCILER_TEST_HOST_TOKEN"
+
+const HOST_SECRET = "host-secret-of-the-redaction-test"
+
+live("a secret of the host is redacted in the sentence of a failed status check, in a stored collection error, in a stored publication error and in the line of an executor that could not be asked again", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home } = yield* dockerOnlyWithResults
+    const outputs = yield* outputsOfAWorker
+    yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+    const platform: { answers: boolean; packs: boolean } = { answers: false, packs: false }
+    const executor = executorWith({
+      launch: () => Effect.succeed("runtime-1"),
+      observe: () => Effect.suspend(() => platform.answers ? Effect.succeed(EXITED_CLEANLY) : Effect.fail(unanswered(`the platform refused ${HOST_SECRET}`))),
+      downloadOutputs: ({ destination }) =>
+        Effect.suspend(() => platform.packs ? outputs(destination) : Effect.fail(unanswered(`the download was refused for ${HOST_SECRET}`)))
+    })
+    const publisher = Layer.succeed(Publisher, Publisher.of({ publish: () => Effect.fail(new PublicationFailed({ message: `the push was refused for ${HOST_SECRET}` })) }))
+    const worked = Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "redacted", publish: true })
+      const gaveUp = yield* Effect.flip(withWaitLimits(engine.wait(run.id), { pollIntervalMs: 1, failurePatienceMs: 0 }))
+      platform.answers = true
+      const uncollected = yield* engine.status(run.id)
+      platform.packs = true
+      const unpublished = yield* engine.status(run.id)
+      platform.answers = false
+      yield* engine.status(run.id)
+      return { run, gaveUp, uncollected, unpublished, stored: yield* registry.read(run.id), file: yield* fs.readFileString(join(home, "runs", run.id, "run.json")) }
+    }).pipe(onExecutor({ home, executor, publisher }))
+    const { value, err } = yield* processOutput(worked)
+    expect(value.gaveUp.message).toBe(`Run ${value.run.id}: the status check failed (the platform refused [REDACTED]).`)
+    expect(value.uncollected.collection).toEqual({ state: "failed", path: null, report: null, error: "the download was refused for [REDACTED]" })
+    expect(value.unpublished).toMatchObject({ collection: { state: "collected" }, publication: { state: "failed", error: "the push was refused for [REDACTED]" } })
+    expect(value.stored.publication.error).toBe("the push was refused for [REDACTED]")
+    expect(value.file.includes(HOST_SECRET)).toBe(false)
+    expect(err).toBe(
+      `Run ${value.run.id}: the docker executor could not be asked again for the completion record (the platform refused [REDACTED]). The run stays as it is.\n`
+    )
+  }))
