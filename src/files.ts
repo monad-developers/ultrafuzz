@@ -43,6 +43,11 @@ export const isInside = (root: string, path: string): boolean => {
 
 export const byName = (a: { readonly name: string }, b: { readonly name: string }): number => a.name < b.name ? -1 : a.name > b.name ? 1 : 0
 
+export const notRegularFile = (path: string): FileSystemFailure => {
+  const reason = `Refused to open what is no regular file: ${path}`
+  return new FileSystemFailure({ reason, cause: new Error(reason) })
+}
+
 export const isMissing = (error: PlatformError.PlatformError): boolean => error.reason._tag === "NotFound"
 
 export const ifPresent = Effect.fn("Files.ifPresent")(<A, R>(found: Effect.Effect<A, PlatformError.PlatformError, R>) =>

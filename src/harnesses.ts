@@ -6,7 +6,7 @@ import { absurd, Clock, Context, Effect, FileSystem, Option, Predicate, Result, 
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
 import { LOGIN_FILE, LOGIN_FILE_LIMIT_BYTES, tokenValuesOf } from "./codex-login"
 import type { ExportChildFailure, FileStep } from "./export-child"
-import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, OWNER_ONLY_FILE, readSmallRegularFile, textWithByteOrderMarkKept } from "./files"
+import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, notRegularFile, OWNER_ONLY_FILE, readSmallRegularFile, textWithByteOrderMarkKept } from "./files"
 import {
   adapterOf,
   fieldOf,
@@ -311,10 +311,23 @@ const readSessionStore = (databasePath: string, snapshotPath: string) =>
     (database) => Effect.sync(() => database.close())
   )
 
+const FILES_THAT_SQLITE_OPENS = ["", "-journal", "-wal", "-shm"]
+
+const sessionStoreIsThere = Effect.fn("Harnesses.sessionStoreIsThere")(function*(databasePath: string) {
+  const fs = yield* FileSystem.FileSystem
+  if (Option.isNone(yield* ifPresent(fs.lstat(databasePath)))) return false
+  for (const suffix of FILES_THAT_SQLITE_OPENS) {
+    const path = `${databasePath}${suffix}`
+    const seen = yield* ifPresent(fs.lstat(path))
+    if (Option.isSome(seen) && seen.value.type !== "File") return yield* notRegularFile(path)
+  }
+  return true
+}, failInSystemWords)
+
 const exportOpenCodeSessions = Effect.fn("Harnesses.exportOpenCodeSessions")(function*(run: SessionExportRun, destination: string) {
   const { context } = run
   const databasePath = join(context.dataHome, "opencode", "opencode.db")
-  if (!(yield* pathExists(databasePath))) return Option.none<Usage>()
+  if (!(yield* sessionStoreIsThere(databasePath))) return Option.none<Usage>()
   const store = yield* readSessionStore(databasePath, join(dirname(context.home), "opencode.snapshot.sqlite"))
   for (const id of store.ids) {
     const exported = `raw/sessions/${id}.json`

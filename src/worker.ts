@@ -35,7 +35,7 @@ import {
   workspaceByChild,
   writeByChild
 } from "./export-child"
-import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
+import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure, ifPresent, notRegularFile, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 import { type HarnessEvent, isAccountingEvent, jsonObjectOfLine, sessionFromEvent, usageFromEvents } from "./harness-adapters"
 import {
   asThrownByTheSystem,
@@ -90,6 +90,7 @@ const VERSION_CHECK_LIMIT_MS = 10_000
 const STOP_OR_CUTOFF_LOOK_MS = 200
 const KILL_AFTER_UNHEEDED_TERMINATE_MS = 5_000
 const KILL_GROUP_AFTER_LEAD_EXIT_MS = 1_000
+const LAST_LOG_LINE_LIMIT_MS = 1_000
 const SESSION_EXPORT_SHARE_MS = 8 * MINUTE_MS
 const SESSION_EXPORT_SHARE_AFTER_STOP_MS = 4 * MINUTE_MS
 const EXPORT_SHARE_OF_GRACE = 1 / 2
@@ -226,9 +227,15 @@ const makeReadOnlyForHarness: (path: string) => Effect.Effect<void, FileSystemFa
   failInSystemWords
 )
 
+const typesLeftToTheOpen = new Set<FileSystem.File.Type>(["File", "SymbolicLink", "Directory"])
+
 const openAppendRefusingLinks = Effect.fn("Worker.openAppendRefusingLinks")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem
-  return yield* fs.open(path, { flag: "a", mode: 0o644, noFollow: true })
+  const seen = yield* ifPresent(fs.lstat(path))
+  if (Option.isSome(seen) && !typesLeftToTheOpen.has(seen.value.type)) return yield* notRegularFile(path)
+  const opened = yield* fs.open(path, { flag: "a+", mode: 0o644, noFollow: true })
+  if ((yield* opened.stat).type !== "File") return yield* notRegularFile(path)
+  return opened
 }, failInSystemWords)
 
 const HIGH_SURROGATE_MASK = 0xfc00
@@ -425,10 +432,12 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
 
   const saveRecord = replaceJsonFile(join(root, "run.json"), () => redactedCopy(record, secrets))
 
-  const selfExitAfterGrace = Effect.sleep(limits.stopGrace).pipe(
-    Effect.andThen(logBestEffort("The grace period ended before the worker finished. The worker exits now.")),
-    Effect.andThen(Effect.sync(() => limits.exitAfterGrace(1)))
-  )
+  const selfExitAfterGrace = Effect.gen(function*() {
+    yield* Effect.sleep(limits.stopGrace)
+    const abandonedWhenLate = yield* Effect.forkDetach(logBestEffort("The grace period ended before the worker finished. The worker exits now."))
+    yield* Effect.raceFirst(Fiber.join(abandonedWhenLate), Effect.sleep(LAST_LOG_LINE_LIMIT_MS))
+    limits.exitAfterGrace(1)
+  })
 
   const requestStop = Effect.gen(function*() {
     const now = yield* Clock.currentTimeMillis
