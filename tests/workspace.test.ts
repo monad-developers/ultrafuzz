@@ -244,6 +244,7 @@ const addressesOfAnotherRepository: ReadonlyArray<string> = [
   "git@gitlab.com:example/same.git",
   "ssh://git@example.org/example/same",
   "file:///example/same",
+  "file://github.com/example/same",
   "/example/same",
   "./example/same",
   "../example/same"

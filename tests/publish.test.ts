@@ -427,7 +427,7 @@ live("the refusal after the view shows no user information of the source of the 
 live("a run whose source is a local path, a file address or an address on another host is published, also when the path ends in the owner and the name of the results repository", () =>
   Effect.gen(function*() {
     const results = yield* resultsRepository
-    for (const source of ["/srv/owner/results", "./owner/results", "../owner/results", "file:///owner/results", "https://gitlab.com/owner/results.git", "git@example.org:owner/results"]) {
+    for (const source of ["/srv/owner/results", "./owner/results", "../owner/results", "file:///owner/results", "file://github.com/owner/results", "https://gitlab.com/owner/results.git", "git@example.org:owner/results"]) {
       const published = yield* results.publishWith({ source })
       expect([source, published.answer]).toEqual([source, pull(1).url])
     }
