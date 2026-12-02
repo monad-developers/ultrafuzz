@@ -36,7 +36,7 @@ const ENVIRONMENT = {
   ULTRAFUZZ_DOCKER_TEST_ANTHROPIC_KEY: ANTHROPIC_KEY,
   ULTRAFUZZ_DOCKER_TEST_CLAUDE_TOKEN: CLAUDE_TOKEN
 }
-const TESTS_OF_THIS_FILE = 9
+const TESTS_OF_THIS_FILE = 10
 const NAME_OF_A_CREDENTIAL = /API_KEY|TOKEN|SECRET|AUTH/
 const MINUTE = 60_000
 
@@ -552,4 +552,5 @@ integration("root does not write an export through a link that the harness left:
       "10001 /run-data/outputs/run.yml",
       "0 /run-data/complete.json"
     ])
+    progress.passed++
   })), 10 * MINUTE)
