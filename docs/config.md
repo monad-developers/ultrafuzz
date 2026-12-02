@@ -80,7 +80,7 @@ A launch reads only the variable of the route of its harness, and only that key 
 
 **Model ID.** `model` and `--model` take the ID in the form of the provider of the harness. The text is recorded as it was written. The check looks at the form only, and no model catalog is asked.
 
-- `opencode`: an OpenRouter ID, `vendor/model`. The prefix `openrouter/` before it is allowed and does not count as the vendor.
+- `opencode`: an OpenRouter ID, `vendor/model`. The prefix `openrouter/` before it is allowed and does not count as the vendor. So a model of the vendor `openrouter` is written with the prefix twice, for example `openrouter/openrouter/auto`.
 - `codex`: the ID as the OpenAI API names the model. It has no `/`.
 - `claude-code`: the ID as the Anthropic API names the model, for example `claude-sonnet-5-5`, or an alias of Claude Code. It has no `/`.
 
@@ -97,6 +97,7 @@ A launch reads only the variable of the route of its harness, and only that key 
 | The variable is unset or empty. | `Set OPENAI_API_KEY to an OpenAI API key.` |
 | `codex` or `claude-code` with an ID that has a `/`. | `Model openai/example is an OpenRouter model ID. OpenRouter models run with the harness opencode. The harness codex runs OpenAI models: give the model ID as the OpenAI API names it.` |
 | `opencode` with an ID that is not a vendor, a `/` and a model, after an optional prefix `openrouter/`: `example`, `vendor/` or `openrouter/example`. | `Model example is not an OpenRouter model ID: OpenRouter IDs have the form vendor/model. OpenAI models run with the harness codex, and Anthropic models run with the harness claude-code.` |
+| `opencode` with an ID that has only the prefix `openrouter/` before its model: `openrouter/auto`. | The sentence above, and then: `The prefix openrouter/ is not counted as the vendor: a model of the vendor openrouter is written openrouter/openrouter/auto.` |
 
 ## The workspace
 

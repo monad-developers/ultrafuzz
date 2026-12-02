@@ -76,7 +76,9 @@ export const modelRefusal = (route: Route, model: string): string | undefined =>
   if (route.provider === ID_NAMES_ITS_VENDOR) {
     if (VENDOR_THEN_MODEL.test(model.replace(OPTIONAL_PREFIX_OF_THE_ID, ""))) return undefined
     const others = PROVIDERS.filter((provider) => provider !== ID_NAMES_ITS_VENDOR).map(runsWith).join(", and ")
-    return `Model ${model} is not an ${vendor} model ID: ${vendor} IDs have the form vendor/model. ${others}.`
+    const refusal = `Model ${model} is not an ${vendor} model ID: ${vendor} IDs have the form vendor/model. ${others}.`
+    if (!OPTIONAL_PREFIX_OF_THE_ID.test(model) || !VENDOR_THEN_MODEL.test(model)) return refusal
+    return `${refusal} The prefix openrouter/ is not counted as the vendor: a model of the vendor openrouter is written openrouter/${model}.`
   }
   if (!namesItsVendor) return undefined
   const provider = PROVIDER_NAMES[route.provider]

@@ -91,10 +91,24 @@ test("the form of a model ID is checked against the provider of the harness, by 
   expect(modelRefusal(routeFor("claude-code"), "anthropic/claude-sonnet-5-5")).toBe(OPENROUTER_ID_REFUSED["claude-code"])
   expect(modelRefusal(routeFor("opencode"), "gpt-example")).toBe(NATIVE_ID_REFUSED("gpt-example"))
   expect(modelRefusal(routeFor("opencode"), "claude-sonnet-5-5")).toBe(NATIVE_ID_REFUSED("claude-sonnet-5-5"))
-  for (const withoutVendor of ["openrouter/gpt-example", "openrouter/", "openrouter//model", "/model", "vendor/", "/"]) {
+  for (const withoutVendor of ["openrouter/", "openrouter//model", "/model", "vendor/", "/"]) {
     expect([withoutVendor, modelRefusal(routeFor("opencode"), withoutVendor)]).toEqual([withoutVendor, NATIVE_ID_REFUSED(withoutVendor)])
   }
   expect(modelRefusal(routeFor("opencode"), "openrouter/openrouter/auto")).toBeUndefined()
+})
+
+test("an ID that has only the prefix openrouter/ before its model is refused with the way to write a model of the vendor openrouter, and that way passes", () => {
+  for (const onlyThePrefix of ["openrouter/auto", "openrouter/gpt-example", "openrouter/auto:free"]) {
+    const written = `openrouter/${onlyThePrefix}`
+    expect([onlyThePrefix, modelRefusal(routeFor("opencode"), onlyThePrefix)]).toEqual([
+      onlyThePrefix,
+      `${NATIVE_ID_REFUSED(onlyThePrefix)} The prefix openrouter/ is not counted as the vendor: a model of the vendor openrouter is written ${written}.`
+    ])
+    expect([written, modelRefusal(routeFor("opencode"), written)]).toEqual([written, undefined])
+  }
+  expect(modelRefusal(routeFor("opencode"), "openrouter/auto")).toBe(
+    "Model openrouter/auto is not an OpenRouter model ID: OpenRouter IDs have the form vendor/model. OpenAI models run with the harness codex, and Anthropic models run with the harness claude-code. The prefix openrouter/ is not counted as the vendor: a model of the vendor openrouter is written openrouter/openrouter/auto."
+  )
 })
 
 const everyRoute = engineOnCloud({ results: "none" })
