@@ -4,7 +4,7 @@ import { basename, join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { Clock, Effect, FileSystem, PlatformError } from "effect"
 import { parse } from "yaml"
-import { collectedOutputs, packaged } from "./support/artifacts"
+import { collectedOutputs, finishedRecord, packaged, redactedInPlace } from "./support/artifacts"
 import * as it from "./support/effect"
 import { TestTime } from "./support/time"
 
@@ -190,4 +190,106 @@ live("a staging directory that cannot be removed does not replace the refusal of
     }
     const failure = yield* Effect.flip(Effect.provideService(packaged({ source, destination }), FileSystem.FileSystem, whoseRemovalOfTheStageIsRefused))
     expect([failure._tag, failure.message]).toEqual(["PackagingFailed", refusal("raw/profile/tool.bin", "not valid UTF-8 text")])
+  }))
+
+live("a file that an interrupted redaction pass left is not packaged and does not fail the package, also when its name starts like a mandatory artifact", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "raw/transcript.jsonl.ultrafuzz-redact-4242.tmp"), '{"message":"half')
+    expect(yield* redactedInPlace(source, ["half"])).toBe(0)
+    const result = yield* packaged({ source, destination })
+    expect(result.omitted).toEqual([{ path: "raw/transcript.jsonl.ultrafuzz-redact-4242.tmp", reason: "file of an interrupted redaction pass excluded" }])
+    expect((yield* fs.readDirectory(join(destination, "raw"))).sort()).toEqual(["report.md", "transcript.jsonl"])
+  }))
+
+live("an OpenRouter key in a transcript is redacted in the package without the launch environment", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    const key = `sk-or-v1-${"a1".repeat(32)}`
+    yield* put(join(source, "raw/transcript.jsonl"), `${JSON.stringify({ output: `Bearer ${key}` })}\n`)
+    expect((yield* packaged({ source, destination })).redactions).toBe(1)
+    expect(yield* fs.readFileString(join(destination, "raw/transcript.jsonl"))).toBe('{"output":"Bearer [REDACTED]"}\n')
+  }))
+
+const largeOutputs = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const { root, source, destination } = yield* collectedOutputs
+  yield* put(join(source, "raw/workspace/corpus/input.json"), "{}\n")
+  yield* put(join(source, "raw/workspace/binary.bin"), Uint8Array.from([0, 255, 1]))
+  yield* fs.symlink(join(root, "outside"), join(source, "raw/workspace/link"))
+  yield* put(join(source, "raw/transcript.jsonl"), "x".repeat(10 * MiB + 1))
+  yield* put(join(source, "raw/private-note.txt"), "known-secret")
+  return { source, destination, result: yield* packaged({ source, destination, secrets: ["known-secret"] }) }
+})
+
+const LEFT_OUT_OF_LARGE_OUTPUTS = ["raw/workspace/binary.bin", "raw/workspace/corpus/input.json", "raw/workspace/link"]
+
+live("the package keeps the bytes of the prompt, compresses a text over 10 MiB, redacts its own copy only, and lists each file that it left out in its result and in run.yml", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination, result } = yield* largeOutputs
+    expect(result.omitted.map((item) => item.path).sort()).toEqual(LEFT_OUT_OF_LARGE_OUTPUTS)
+    expect(result.redactions).toBe(1)
+    expect(yield* fs.readFileString(join(destination, "prompt.txt"))).toBe("Review the supplied source.\n")
+    expect(gunzipSync(yield* fs.readFile(join(destination, "raw/transcript.jsonl.gz"))).length).toBe(10 * MiB + 1)
+    expect(yield* fs.readFileString(join(source, "raw/private-note.txt"))).toBe("known-secret")
+    const run = parse(yield* fs.readFileString(join(destination, "run.yml")))
+    expect(run.omitted).toEqual(result.omitted)
+    expect(run.redactions).toBe(1)
+  }), 30_000)
+
+live("a second package of a record that lists the files that the first one left out lists each of them once", () =>
+  Effect.gen(function*() {
+    const { source, destination, result } = yield* largeOutputs
+    const again = yield* packaged({ source, destination, record: { ...finishedRecord(), omitted: result.omitted }, secrets: ["known-secret"] })
+    expect(again.omitted).toEqual(result.omitted)
+  }), 30_000)
+
+live("a package that is refused for a mandatory artifact leaves the earlier package and the collected outputs as they are", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* packaged({ source, destination })
+    yield* put(join(source, "raw/report.md"), Uint8Array.from([0, 1, 255]))
+    expect((yield* Effect.flip(packaged({ source, destination }))).message).toBe(refusal("raw/report.md", "not valid UTF-8 text"))
+    expect(yield* fs.readFileString(join(destination, "raw/report.md"))).toContain("No findings")
+    expect((yield* fs.readFile(join(source, "raw/report.md"))).length).toBe(3)
+  }))
+
+live("run.yml is the same after a later observation, collection and publication of the run, and it has the executor of the run and no path of this machine", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    const run = finishedRecord()
+    yield* packaged({ source, destination, record: run })
+    const before = yield* fs.readFileString(join(destination, "run.yml"))
+    const artifacts = "/home/operator/.ultrafuzz/runs/x/artifacts"
+    const later: typeof run = {
+      ...run,
+      last_observed_at: "2026-11-03T14:00:00Z",
+      publication: { ...run.publication, state: "published", pr_url: "https://github.com/example/results/pull/1" },
+      collection: { state: "collected", path: artifacts, report: `${artifacts}/raw/report.md` }
+    }
+    yield* packaged({ source, destination, record: later })
+    expect(yield* fs.readFileString(join(destination, "run.yml"))).toBe(before)
+    expect(before).not.toContain("/home/operator")
+    expect(parse(before).executor).toEqual(run.executor)
+    expect(parse(before).collection).toBeUndefined()
+  }))
+
+live("a secret is redacted in the path of an artifact, in the path of a file that is left out and in run.yml", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "raw/known-secret.txt"), "Notes\n")
+    yield* put(join(source, "raw/known-secret.bin"), Uint8Array.from([0, 255]))
+    const record = { ...finishedRecord(), inputs: [{ name: "input", path: "/tmp/known-secret", sha256: "a".repeat(64) }] }
+    const result = yield* packaged({ source, destination, record, secrets: ["known-secret"] })
+    expect(yield* fs.readFileString(join(destination, "raw/[REDACTED].txt"))).toBe("Notes\n")
+    expect(JSON.stringify(result.omitted)).not.toContain("known-secret")
+    const metadata = yield* fs.readFileString(join(destination, "run.yml"))
+    expect(metadata).not.toContain("known-secret")
+    expect(parse(metadata).redactions).toBe(result.redactions)
   }))

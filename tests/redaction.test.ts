@@ -1,9 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
-import { Clock, Effect, FileSystem, PlatformError } from "effect"
-import { isRedactionTemporary, redactText } from "../src/redaction"
+import { Clock, Effect, FileSystem, Option, PlatformError } from "effect"
+import { environmentSecrets, isRedactionTemporary, redactDirectory, redactText } from "../src/redaction"
 import { collectedOutputs, redactedInPlace } from "./support/artifacts"
 import * as it from "./support/effect"
 import { TestTime } from "./support/time"
@@ -97,4 +97,155 @@ timed("the removal of the temporary file of a redacted file that could not be pu
     expect(failure.message).toBe("ENOSPC: no space left on device, rename")
     expect((yield* Clock.currentTimeMillis) - started).toBe(10_000)
     expect(yield* fs.readFileString(join(source, "raw/a-first.txt"))).toBe("known-secret\n")
+  }))
+
+const VALID_MNEMONIC = "legal winner thank year wave sausage worth useful legal winner thank yellow"
+
+const TWELVE_WORDS_THAT_ARE_NO_MNEMONIC = "abandon ".repeat(12).trim()
+
+const KEY_OF_64_HEX_DIGITS = "9".repeat(64)
+
+test("a valid mnemonic is redacted, and the public development mnemonic and twelve words that are no mnemonic stay", () => {
+  expect(redactText(`${VALID_MNEMONIC}\n${DEVELOPMENT_MNEMONIC}\n${TWELVE_WORDS_THAT_ARE_NO_MNEMONIC}`)).toEqual({
+    text: `[REDACTED MNEMONIC]\n${DEVELOPMENT_MNEMONIC}\n${TWELVE_WORDS_THAT_ARE_NO_MNEMONIC}`,
+    count: 1
+  })
+})
+
+test("a private key is redacted behind its label, with 0x or without, and a hash without such a label and the first Anvil key stay", () => {
+  const kept = `hash: ${KEY_OF_64_HEX_DIGITS}\nprivate_key: 0x${ANVIL_FIRST_KEY}`
+  expect(redactText(`private_key: 0x${KEY_OF_64_HEX_DIGITS}\nprivate_key: ${KEY_OF_64_HEX_DIGITS}\n${kept}`)).toEqual({
+    text: `private_key: [REDACTED PRIVATE KEY]\nprivate_key: [REDACTED PRIVATE KEY]\n${kept}`,
+    count: 2
+  })
+})
+
+test("an exact secret of the caller is redacted beside the secrets that the patterns find, and each one counts", () => {
+  const text = `${VALID_MNEMONIC}\nprivate_key: 0x${KEY_OF_64_HEX_DIGITS}\nknown-secret`
+  expect(redactText(text, ["known-secret"])).toEqual({ text: "[REDACTED MNEMONIC]\nprivate_key: [REDACTED PRIVATE KEY]\n[REDACTED]", count: 3 })
+})
+
+test("a Google key, a Modal token ID, a Modal token secret and a signed token are redacted, and text that only starts like a signed token stays", () => {
+  const signed = `${Buffer.from('{"alg":"HS256"}').toString("base64url")}.${Buffer.from('{"sub":"user"}').toString("base64url")}.abcdef0123456789`
+  expect(redactText(`AIza${"a".repeat(35)} ak-${"x".repeat(30)} as-${"y".repeat(30)} ${signed} eyJbad.notjson.signature`)).toEqual({
+    text: "[REDACTED] [REDACTED] [REDACTED] [REDACTED JWT] eyJbad.notjson.signature",
+    count: 4
+  })
+})
+
+test("an OpenRouter key is redacted without the launch environment, and the first letters of such a key in a sentence stay", () => {
+  expect(redactText(`Bearer sk-or-v1-${"a1".repeat(32)}`)).toEqual({ text: "Bearer [REDACTED]", count: 1 })
+  expect(redactText("Set sk-or-v1-... in your environment").count).toBe(0)
+})
+
+test("the pattern of a Modal token leaves words with hyphens alone", () => {
+  const texts = [
+    "See https://example.org/findings/shares-can-be-used-as-collateral-without-a-health-check",
+    "treats-as-settled-any-pending-withdrawal",
+    "the-loan-is-marked-ak-collateralised-before-the-check-runs",
+    "known_as-abcdefghijklmnopqrstuvwxyz"
+  ]
+  expect(texts.map((text) => redactText(text))).toEqual(texts.map((text) => ({ text, count: 0 })))
+})
+
+test("the pattern of a Modal token finds a token ID and a token secret in each usual place", () => {
+  const id = `ak-${"A1b2C3d4E5".repeat(2)}xy`
+  const secret = `as-${"Z9y8X7w6V5".repeat(2)}uv`
+  const places = [`MODAL_TOKEN_ID=${id}`, `token_secret: "${secret}"`, `'${secret}'`, `(${id})`, `id ${id}, secret ${secret}.`, `${id}\n${secret}`]
+  for (const text of places) {
+    const result = redactText(text)
+    expect(result.text).not.toContain(id.slice(3))
+    expect(result.text).not.toContain(secret.slice(3))
+    expect([text, result.count]).toEqual([text, text.split(/a[ks]-[A-Z]/).length - 1])
+  }
+})
+
+test("a value of the host environment is a secret only when its variable names a credential and it has eight characters or more", () => {
+  const environment = {
+    KEYTIMEOUT: "1",
+    TOKENIZERS_PARALLELISM: "false",
+    ANSIBLE_HOST_KEY_CHECKING: "False",
+    PASSWORD_STORE_CLIP_TIME: "45",
+    SHORT_SECRET: "1234567",
+    OPENROUTER_API_KEY: "sk-or-v1-example",
+    MODAL_TOKEN_ID: "ak-example-id",
+    MODAL_TOKEN_SECRET: "as-example-secret",
+    GH_TOKEN: "ghp_example",
+    GITHUB_TOKEN: "github_pat_example",
+    AWS_SECRET_ACCESS_KEY: "aws-secret-example",
+    DB_PASSWORD: "12345678",
+    PATH: "/usr/bin:/bin",
+    HOME: "/home/operator",
+    EMPTY_KEY: "",
+    UNSET_TOKEN: undefined
+  }
+  expect(environmentSecrets(environment).sort()).toEqual([
+    "12345678",
+    "ak-example-id",
+    "as-example-secret",
+    "aws-secret-example",
+    "ghp_example",
+    "github_pat_example",
+    "sk-or-v1-example"
+  ])
+})
+
+test("an exact secret of the caller is redacted also when it is shorter than eight characters", () => {
+  expect(redactText("key=short", ["short"]).text).toBe("key=[REDACTED]")
+})
+
+const SECRET_FILES = ["a.txt", "b.txt", "c.txt"]
+
+const stoppedBeforeTheThirdFile = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const { source } = yield* collectedOutputs
+  for (const name of SECRET_FILES) yield* fs.writeFileString(join(source, name), "known-secret\n")
+  yield* fs.chmod(join(source, "a.txt"), 0o644)
+  const inodes = Effect.forEach([...SECRET_FILES, "prompt.txt"], (name) => Effect.map(fs.stat(join(source, name)), (info) => Option.getOrThrow(info.ino)), { concurrency: 1 })
+  const before = yield* inodes
+  const asked = { times: 0 }
+  const redacted = yield* redactDirectory({ root: source, secrets: ["known-secret"], stopBeforeNextFile: Effect.sync(() => ++asked.times > 2) })
+  return { source, redacted, before, after: yield* inodes }
+})
+
+live("a redaction pass that is told to stop before a file redacts the files before it and leaves that file and the later ones as they are", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, redacted } = yield* stoppedBeforeTheThirdFile
+    expect(redacted).toBe(2)
+    expect(yield* Effect.forEach(SECRET_FILES, (name) => fs.readFileString(join(source, name)), { concurrency: 1 })).toEqual(["[REDACTED]\n", "[REDACTED]\n", "known-secret\n"])
+    expect((yield* fs.readDirectory(source)).sort()).toEqual(["a.txt", "b.txt", "c.txt", "prompt.txt", "raw"])
+  }))
+
+live("a redacted file is replaced whole by a new file with the mode of the old one, and a file that needs no redaction is not replaced", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, before, after } = yield* stoppedBeforeTheThirdFile
+    expect(after.map((inode, index) => inode !== before[index])).toEqual([true, true, false, false])
+    expect((yield* fs.stat(join(source, "a.txt"))).mode & 0o777).toBe(0o644)
+  }))
+
+live("a redaction pass does not write through a link at the name of its temporary file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, source } = yield* collectedOutputs
+    const outside = join(root, "outside.txt")
+    yield* fs.writeFileString(join(source, "c.txt"), "known-secret\n")
+    yield* fs.writeFileString(outside, "untouched")
+    yield* fs.symlink(outside, join(source, `c.txt.ultrafuzz-redact-${process.pid}.tmp`))
+    expect(yield* redactedInPlace(source, ["known-secret"])).toBe(1)
+    expect(yield* fs.readFileString(outside)).toBe("untouched")
+    expect(yield* fs.readFileString(join(source, "c.txt"))).toBe("[REDACTED]\n")
+  }))
+
+live("a redaction pass does not follow a symbolic link to a file outside the directory", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, source } = yield* collectedOutputs
+    yield* fs.writeFileString(join(root, "outside.txt"), "known-secret")
+    yield* fs.symlink(join(root, "outside.txt"), join(source, "outside-link"))
+    yield* fs.writeFile(join(source, "raw/session.jsonl.gz"), gzipSync('{"key":"known-secret"}\n'))
+    expect(yield* redactedInPlace(source, ["known-secret"])).toBe(1)
+    expect(gunzipSync(yield* fs.readFile(join(source, "raw/session.jsonl.gz"))).toString()).toContain("[REDACTED]")
+    expect(yield* fs.readFileString(join(root, "outside.txt"))).toBe("known-secret")
   }))
