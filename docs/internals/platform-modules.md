@@ -1,6 +1,6 @@
 # Platform modules
 
-Five modules in `src/` wrap the foreign APIs for child processes, lock files, file system failures, process output and the process entry. The other modules build on them, and `src/application.ts` connects the modules for the command line. This page states the facts that each module rests on. The tests of each module pin the behaviour of the module. The facts about Bun and about the lock library are the reasons for that behaviour, and no test here pins the library itself.
+Six modules in `src/` wrap the foreign APIs for child processes, lock files, file system failures, process output, the terminal of the operator and the process entry. The other modules build on them, and `src/application.ts` connects the modules for the command line. This page states the facts that each module rests on. The tests of each module pin the behaviour of the module. The facts about Bun and about the lock library are the reasons for that behaviour, and no test here pins the library itself.
 
 ## Child processes: `src/subprocess.ts`
 
@@ -62,6 +62,15 @@ The code reads and writes files through the `FileSystem` service of Effect, with
 - The console of Bun does not write through `process.stdout.write`. A test that replaces that function sees nothing from the default console.
 - `log`, `info` and `debug` go to stdout. `error` and `warn` go to stderr. Each call ends with one newline. A value that is not a string is shown as `Bun.inspect` shows it, which can take more than one line.
 - Every other method of the `Console`, such as `dir`, `table`, `trace`, `assert`, `group`, `time` and `count`, fails with an error that names the method. The console of Bun would write its output past the two write functions.
+
+## The terminal of the operator: `src/operator.ts`
+
+`Operator` is a reference with three facts and one question: whether stdin is a terminal, whether stderr is a terminal, whether the variable `CI` is set to a text that is not empty, and `answer`, which writes a question and reads one line. It is the only code that reads `process.stdin` and the only user of `node:readline`. A test replaces the reference, so no test reads a terminal.
+
+- The question is written to stderr, so stdout holds only the result of the command.
+- The end of the input without a line is the empty answer. This is what a closed stdin and Ctrl-D give.
+- On a terminal, `node:readline` takes Ctrl-C itself: it reads the key in raw mode and emits `SIGINT` on its interface, and the process gets no signal. Without a listener for that event, the interface of Bun 1.4.4 pauses and closes, which looks like the end of the input, so Ctrl-C would be read as the empty answer. The module therefore listens for that event, closes the interface without an answer and sends SIGINT to its own process. The entry runner then interrupts the command, which ends with code 130. A caller thus cannot take Ctrl-C for a no. Both facts were seen on a pseudo terminal with Bun 1.4.4.
+- An interruption of the command while the question waits closes the interface.
 
 ## Process entry: `src/runtime.ts`
 

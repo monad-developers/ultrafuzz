@@ -234,7 +234,7 @@ export class Engine extends Context.Service<Engine, {
   readonly watch: (options: WatchOptions) => Effect.Effect<Array<WatchRow>, RegistryFailure | EngineFailure>
   readonly cancel: (id: string) => Effect.Effect<RunRecord, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
   readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Recovery, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
-  readonly launch: (request: LaunchOptions) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
+  readonly launch: (request: LaunchOptions, beforeTheRunIsRecorded?: Effect.Effect<void>) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
 }>()("ultrafuzz/Engine") {
   static readonly layerOverReconciler = Layer.effect(
     Engine,
@@ -387,7 +387,7 @@ export class Engine extends Context.Service<Engine, {
         return inputs
       })
 
-      const launch = Effect.fn("Engine.launch")(function*(options: LaunchOptions) {
+      const launch = Effect.fn("Engine.launch")(function*(options: LaunchOptions, beforeTheRunIsRecorded: Effect.Effect<void> = Effect.void) {
         const repository = config.repositories[options.repository]
         if (!repository) return yield* failed(`Unknown repository ${options.repository}; add it to ultrafuzz.toml.`)
         if (!isLabel(options.label)) return yield* failed("--label is required; use letters, digits, dots, underscores or hyphens.")
@@ -415,6 +415,7 @@ export class Engine extends Context.Service<Engine, {
         if (!apiKey) return yield* failed(`Set ${keyName} to an OpenRouter API key.`)
         const model = options.model ?? config.defaults.model
         if (!model.trim()) return yield* failed("A model is required")
+        yield* beforeTheRunIsRecorded
 
         const createdAt = yield* DateTime.now
         const id = runIdAt(createdAt, randomBytes(4))
