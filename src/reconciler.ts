@@ -416,7 +416,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
           })
         }
         yield* registry.update(id, withPublicationOn(repository))
-        return yield* collectLocked({ id, downloadAgain: false, publishAgain: true })
+        return yield* collectLocked({ id, downloadAgain: false, publishAgain: read.state === "finished" })
       }, Effect.scoped)
 
       return RunReconciler.of({ status, collect, publish })

@@ -943,6 +943,31 @@ timed("publish of a run whose pull request was merged with other files leaves th
     expect(publications.attempts).toBe(2)
   }))
 
+timed("publish of a run that was launched with --publish and ended since the last command asks the publisher once", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, publications } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "ended-with-publish", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    const published = yield* engine.publish(run.id)
+    expect(published.publication).toEqual({ ...run.publication, state: "published", pr_url: pullRequestOf(run.id) })
+    expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([1, 1, 1])
+    expect(yield* engine.publish(run.id)).toEqual(published)
+    expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([1, 1, 2])
+  }))
+
+timed("publish of a run that ended since the last command and whose pull request was merged with other files tells it in one line", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, launch, publications } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "ended-and-merged", publish: true })
+    const request = "https://github.com/owner/private-results/pull/41"
+    publications.failure = mergedResultsDiffer({ id: run.id, pr_url: request })
+    cloud.finish(run.id, { report: "# Report" })
+    const closed = yield* printedBy(engine.publish(run.id))
+    expect(closed.lines).toEqual([mergedLine({ id: run.id, url: request, artifacts: join(home, "runs", run.id, "artifacts") })])
+    expect(closed.value.publication).toMatchObject({ state: "published", pr_url: request, error: mergedResultsDiffer({ id: run.id }).message })
+    expect([cloud.downloads, publications.attempts]).toEqual([1, 1])
+  }))
+
 interface HeldPublication {
   readonly publisher: Layer.Layer<Publisher>
   readonly entered: Deferred.Deferred<void>
