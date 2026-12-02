@@ -248,6 +248,12 @@ live("launch takes the auth mode from --auth: a word that is no mode is refused 
     expect(yield* launch("--auth", "subscription", "--harness", "codex", "--model", "gpt-example")).toEqual(
       refusal("The harness codex does not offer the auth mode subscription. It offers: api-key.")
     )
+    expect(yield* launch("--auth", "subscription", "--harness", "claude-code", "--model", "sonnet")).toEqual(
+      refusal("Credential source anthropic.token_env is not configured. Add an [anthropic] table with token_env to ultrafuzz.toml, or pass --key-env at launch.")
+    )
+    expect(yield* launch("--auth", "subscription", "--harness", "claude-code", "--model", "sonnet", "--key-env", "UNSET_TOKEN_VARIABLE")).toEqual(
+      refusal("Set UNSET_TOKEN_VARIABLE to a token from claude setup-token.")
+    )
     expect(yield* launch("--harness", "codex", "--model", "gpt-example")).toEqual(
       refusal("Credential source openai.key_env is not configured. Add an [openai] table with key_env to ultrafuzz.toml, or pass --key-env at launch.")
     )

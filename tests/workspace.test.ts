@@ -371,8 +371,8 @@ live("the configuration template is its frozen text", () =>
     const workspace = yield* workspaceAt(home)
     yield* workspace.init
     const template = yield* fs.readFile(join(home, "ultrafuzz.toml"))
-    expect(template.length).toBe(2554)
-    expect(createHash("sha256").update(template).digest("hex")).toBe("d622ad383f935b75dd847aa9b742f8fa4286be3e1da0af42e2ea778f5db0ee9e")
+    expect(template.length).toBe(2850)
+    expect(createHash("sha256").update(template).digest("hex")).toBe("00c83159ae04dd5c6a976965925a158fe4fdcd873474d592ed187d0f36868db8")
   }))
 
 live("init installs each bundled profile file and directory with the name, the type and the mode that it has in the package", () =>
@@ -403,7 +403,7 @@ live("two inits of one workspace at the same time both succeed", () =>
     const workspace = yield* workspaceAt(home)
     yield* Effect.all([workspace.init, workspace.init, workspace.init], { concurrency: 3 })
     expect(yield* tree(join(home, "prompts"))).toEqual(yield* tree(bundledProfiles))
-    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(2554)
+    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(2850)
   }))
 
 const initFrom = Effect.fn("initFrom")(function*(bundle: string, home: string) {
@@ -634,6 +634,44 @@ const inCheckOrder: ReadonlyArray<readonly [toml: string, sentence: string]> = [
 live("of several faults in one file, the one that comes first in the frozen check order is reported", () =>
   Effect.gen(function*() {
     for (const [toml, sentence] of inCheckOrder) {
+      expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])
+    }
+  }))
+
+const tokenOnly = `[anthropic]\ntoken_env = "CLAUDE_TOKEN_EXAMPLE"\n`
+const keyAfterToken = `[anthropic]\ntoken_env = "CLAUDE_TOKEN_EXAMPLE"\nkey_env = "ANTHROPIC_EXAMPLE"\n`
+
+live("the anthropic table takes token_env beside key_env or alone, and the loaded table holds key_env first", () =>
+  Effect.gen(function*() {
+    expect(JSON.stringify(yield* loadedFrom(tokenOnly + base + docker))).toBe(
+      `{${dockerDefaults},${dockerTable},${key},"anthropic":{"token_env":"CLAUDE_TOKEN_EXAMPLE"},"repositories":{}}`
+    )
+    expect(JSON.stringify(yield* loadedFrom(keyAfterToken + base + docker))).toBe(
+      `{${dockerDefaults},${dockerTable},${key},"anthropic":{"key_env":"ANTHROPIC_EXAMPLE","token_env":"CLAUDE_TOKEN_EXAMPLE"},"repositories":{}}`
+    )
+  }))
+
+const tokenFaults: ReadonlyArray<readonly [toml: string, sentence: string]> = [
+  [tokenOnly.replace('"CLAUDE_TOKEN_EXAMPLE"', "5") + base + docker, "Config anthropic.token_env must be a non-empty string."],
+  [tokenOnly.replace('"CLAUDE_TOKEN_EXAMPLE"', '""') + base + docker, "Config anthropic.token_env must be a non-empty string."],
+  [tokenOnly.replace('"CLAUDE_TOKEN_EXAMPLE"', "true") + base + docker, "Config anthropic.token_env must be a non-empty string."],
+  [tokenOnly.replace('"CLAUDE_TOKEN_EXAMPLE"', '"CLAUDE TOKEN"') + base + docker, "Config anthropic.token_env must name an environment variable."],
+  [tokenOnly.replace('"CLAUDE_TOKEN_EXAMPLE"', '"sk-ant-oat01-abcdefghijklmnopqrstuvwxyz"') + base + docker, "Config anthropic.token_env must name an environment variable."],
+  [keyAfterToken.replace('"CLAUDE_TOKEN_EXAMPLE"', "5") + base + docker, "Config anthropic.token_env must be a non-empty string."],
+  [`[anthropic]\n` + base + docker, "Config anthropic.key_env must be a non-empty string."],
+  [`[openai]\ntoken_env = "CLAUDE_TOKEN_EXAMPLE"\nkey_env = "OPENAI_EXAMPLE"\n` + base + docker, "Unknown config openai field: token_env"],
+  [base + `token_env = "CLAUDE_TOKEN_EXAMPLE"\n` + docker, "Unknown config openrouter field: token_env"],
+  [inDefaults(`token_env = "CLAUDE_TOKEN_EXAMPLE"`) + docker, "Unknown config defaults field: token_env"],
+  [keyAfterToken.replace('"CLAUDE_TOKEN_EXAMPLE"', '"1TOKEN"').replace('"ANTHROPIC_EXAMPLE"', '"1KEY"') + base + docker, "Config anthropic.key_env must name an environment variable."],
+  [`[openai]\nkey_env = "1KEY"\n` + tokenOnly.replace('"CLAUDE_TOKEN_EXAMPLE"', '"1TOKEN"') + base + docker, "Config openai.key_env must name an environment variable."],
+  [tokenOnly.replace('"CLAUDE_TOKEN_EXAMPLE"', '"1TOKEN"') + badModel + docker, "Config anthropic.token_env must name an environment variable."],
+  [tokenOnly.replace('"CLAUDE_TOKEN_EXAMPLE"', '"1TOKEN"') + base + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."],
+  [tokenOnly.replace('"CLAUDE_TOKEN_EXAMPLE"', '"1TOKEN"') + base + docker.replace("cpu = 2", "cpu = 0"), "Config docker.cpu must be a positive number."]
+]
+
+live("a fault of anthropic.token_env has its sentence and its place in the check order after anthropic.key_env, and no other table takes the key", () =>
+  Effect.gen(function*() {
+    for (const [toml, sentence] of tokenFaults) {
       expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])
     }
   }))

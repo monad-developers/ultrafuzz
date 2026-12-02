@@ -230,6 +230,24 @@ live("Claude Code runs on the Anthropic API with the key as ANTHROPIC_API_KEY, w
     expect([context.env["DISABLE_AUTOUPDATER"], context.env["DISABLE_TELEMETRY"]]).toEqual(["1", "1"])
   }))
 
+live("Claude Code runs on a Claude subscription with the token as CLAUDE_CODE_OAUTH_TOKEN, without an API key, a bearer token or a base address, and the token is in no file that the worker makes", () =>
+  Effect.gen(function*() {
+    const token = `sk-ant-oat01-${"tK7_".repeat(24)}`
+    const staged = yield* stagedJob("claude-code", "subscription")
+    const context = yield* preparedHarness(staged, token)
+    expect(Object.entries(context.env).filter(([name]) => /ANTHROPIC|OPENROUTER|CODEX|OPENAI|CLAUDE|KEY|TOKEN|AUTH/.test(name))).toEqual([
+      ["CLAUDE_CODE_OAUTH_TOKEN", token],
+      ["CLAUDE_CONFIG_DIR", context.nativeHome],
+      ["ANTHROPIC_DEFAULT_OPUS_MODEL", "claude-example"],
+      ["ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-example"],
+      ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "claude-example"],
+      ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"]
+    ])
+    expect(["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"].filter((variable) => variable in context.env)).toEqual([])
+    expect(yield* textsBelow(staged.root)).not.toContain(token)
+    expect(yield* (yield* FileSystem.FileSystem).exists(join(context.nativeHome, ".credentials.json"))).toBe(false)
+  }).pipe(Effect.provideService(WorkerEnvironment, { ANTHROPIC_API_KEY: "key-of-the-worker", ANTHROPIC_AUTH_TOKEN: "bearer-of-the-worker", ANTHROPIC_BASE_URL: "https://gateway.invalid", PATH: "/bin/of/the/worker" })))
+
 live("OpenCode runs on OpenRouter with the key as OPENROUTER_API_KEY, which its configuration reads from the environment", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

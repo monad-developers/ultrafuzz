@@ -651,25 +651,6 @@ for (const [harness, variable] of ROUTE_VARIABLES) {
       }
     }), 20_000)
 
-  live(`a ${harness} run whose record holds an auth mode without a route ends as failed with the sentence of the route table, also when the worker holds the key of every route, and the harness is not started`, () =>
-    Effect.gen(function*() {
-      const fs = yield* FileSystem.FileSystem
-      const ofEveryRoute = Object.fromEntries(ROUTE_VARIABLES.map(([, name]) => [name, FIXTURE_KEY]))
-      const staged = yield* stagedRun({ harness, afterVersion: ({ raw }) => `echo started > '${raw}/started.txt'` })
-      const asked = { ...staged.job.record.harness, auth: "subscription" as const }
-      yield* fs.writeFileString(join(staged.root, "job.json"), JSON.stringify({ ...staged.job, record: { ...staged.job.record, harness: asked } }))
-      const record = yield* workerOn(staged, { credentials: ofEveryRoute })
-      expect(record).toMatchObject({
-        state: "finished",
-        status: "failed",
-        end: "error",
-        error: `The harness ${harness} does not offer the auth mode subscription. It offers: api-key.`,
-        started_at: null
-      })
-      expect(record.harness).toEqual(asked)
-      expect(yield* fs.exists(join(staged.raw, "started.txt"))).toBe(false)
-    }), 20_000)
-
   live(`the ${harness} harness is started with ${variable} as its one credential, whatever else the environment of the worker holds`, () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
@@ -692,6 +673,92 @@ for (const [harness, variable] of ROUTE_VARIABLES) {
       expect((yield* fs.readFileString(join(staged.root, "length.txt"))).trim()).toBe(String(FIXTURE_KEY.length))
     }), 20_000)
 }
+
+for (const harness of ["opencode", "codex"] as const) {
+  live(`a ${harness} run whose record holds an auth mode without a route ends as failed with the sentence of the route table, also when the worker holds the key of every route, and the harness is not started`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const ofEveryRoute = Object.fromEntries(ROUTE_VARIABLES.map(([, name]) => [name, FIXTURE_KEY]))
+      const staged = yield* stagedRun({ harness, afterVersion: ({ raw }) => `echo started > '${raw}/started.txt'` })
+      const asked = { ...staged.job.record.harness, auth: "subscription" as const }
+      yield* fs.writeFileString(join(staged.root, "job.json"), JSON.stringify({ ...staged.job, record: { ...staged.job.record, harness: asked } }))
+      const record = yield* workerOn(staged, { credentials: ofEveryRoute })
+      expect(record).toMatchObject({
+        state: "finished",
+        status: "failed",
+        end: "error",
+        error: `The harness ${harness} does not offer the auth mode subscription. It offers: api-key.`,
+        started_at: null
+      })
+      expect(record.harness).toEqual(asked)
+      expect(yield* fs.exists(join(staged.raw, "started.txt"))).toBe(false)
+    }), 20_000)
+}
+
+const SUBSCRIPTION_TOKEN = "subscription-token-without-a-known-shape"
+
+const CLAUDE_SESSION = "c1a0de00-0000-4000-8000-0000000c0de2"
+
+const SUBSCRIPTION_ESTIMATE =
+  "Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. Claude Code latest cumulative result.total_cost_usd per session; estimate"
+
+live("a Claude Code run on a subscription without CLAUDE_CODE_OAUTH_TOKEN ends as failed with the name of the variable, also when the worker holds an Anthropic API key, and the harness is not started", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    for (const credentials of [{}, { ANTHROPIC_API_KEY: FIXTURE_KEY, ANTHROPIC_AUTH_TOKEN: FIXTURE_KEY }, { CLAUDE_CODE_OAUTH_TOKEN: "" }]) {
+      const staged = yield* stagedRun({ harness: "claude-code", auth: "subscription", afterVersion: ({ raw }) => `echo started > '${raw}/started.txt'` })
+      const record = yield* workerOn(staged, { credentials })
+      expect(record).toMatchObject({ state: "finished", status: "failed", end: "error", error: "CLAUDE_CODE_OAUTH_TOKEN is required", started_at: null })
+      expect(record.harness).toMatchObject({ provider: "anthropic", auth: "subscription" })
+      expect(yield* fs.exists(join(staged.raw, "started.txt"))).toBe(false)
+    }
+  }), 20_000)
+
+const textsOfFilesBelow = Effect.fn("textsOfFilesBelow")(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  const texts: Array<string> = []
+  for (const name of yield* fs.readDirectory(directory, { recursive: true })) {
+    if ((yield* fs.lstat(join(directory, name))).type === "File") texts.push(yield* fs.readFileString(join(directory, name)))
+  }
+  return texts.join("\n")
+})
+
+live("a Claude Code run on a subscription starts the harness with CLAUDE_CODE_OAUTH_TOKEN as its one credential, and the token that the harness prints and writes is in no output of the run", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({
+      harness: "claude-code",
+      auth: "subscription",
+      afterVersion: ({ root, raw }) =>
+        [
+          "cat >/dev/null",
+          `${CREDENTIAL_NAMES} > '${root}/names.txt'`,
+          `echo '{"type":"system","session_id":"${CLAUDE_SESSION}"}'`,
+          `printf 'token %s end\\n' "$CLAUDE_CODE_OAUTH_TOKEN"`,
+          `printf 'token %s end\\n' "$CLAUDE_CODE_OAUTH_TOKEN" >&2`,
+          `printf '%s\\n' "$CLAUDE_CODE_OAUTH_TOKEN" > '${raw}/note.txt'`,
+          `mkdir -p "$CLAUDE_CONFIG_DIR/projects"`,
+          `printf '{"token":"%s"}\\n' "$CLAUDE_CODE_OAUTH_TOKEN" > "$CLAUDE_CONFIG_DIR/projects/session.jsonl"`,
+          `printf '# Report\\n%s\\n' "$CLAUDE_CODE_OAUTH_TOKEN" > '${raw}/report.md'`,
+          `echo '{"type":"result","session_id":"${CLAUDE_SESSION}","total_cost_usd":0.5,"usage":{"input_tokens":6,"output_tokens":3}}'`
+        ].join("\n")
+    })
+    const ofTheWorker = { OPENROUTER_API_KEY: "key-of-openrouter", ANTHROPIC_API_KEY: "key-of-anthropic", ANTHROPIC_AUTH_TOKEN: "bearer-of-a-gateway", ANTHROPIC_BASE_URL: "https://gateway.invalid" }
+    const record = yield* workerOn(staged, { credentials: { ...ofTheWorker, CLAUDE_CODE_OAUTH_TOKEN: SUBSCRIPTION_TOKEN } })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed", session_id: CLAUDE_SESSION })
+    expect(record.harness).toMatchObject({ name: "claude-code", provider: "anthropic", auth: "subscription" })
+    expect(yield* fs.readFileString(join(staged.root, "names.txt"))).toBe("CLAUDE_CODE_OAUTH_TOKEN ")
+    expect((yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).split("\n")[1]).toBe("token [REDACTED] end")
+    expect(yield* fs.readFileString(join(staged.raw, "stderr.log"))).toBe("token [REDACTED] end\n")
+    expect(yield* fs.readFileString(join(staged.raw, "note.txt"))).toBe("[REDACTED]\n")
+    expect(yield* fs.readFileString(join(staged.raw, "report.md"))).toBe("# Report\n[REDACTED]\n")
+    expect(yield* fs.readFileString(join(staged.raw, "sessions/session.jsonl"))).toBe('{"token":"[REDACTED]"}\n')
+    const stored = `${yield* textsOfFilesBelow(staged.job.output_dir)}\n${yield* fs.readFileString(join(staged.root, "complete.json"))}\n${JSON.stringify(record)}`
+    expect(stored).not.toContain(SUBSCRIPTION_TOKEN)
+    expect(record.usage).toEqual({ input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: SUBSCRIPTION_ESTIMATE })
+    expect(yield* fs.readFileString(join(staged.job.output_dir, "usage.yml"))).toContain("cost_usd: 0.5\n")
+    expect(yield* fs.readFileString(join(staged.job.output_dir, "run.yml"))).toContain("  provider: anthropic\n  auth: subscription\n")
+  }), 20_000)
 
 const PROVIDER_SHAPED_KEYS = [
   `sk-ant-api03-${"aB3_".repeat(20)}-AA`,

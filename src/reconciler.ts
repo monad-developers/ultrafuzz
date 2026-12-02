@@ -1,14 +1,14 @@
 import { join } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
 import { packageOutputs } from "./artifacts"
-import { type Config, Workspace } from "./config"
+import { type Config, variableNamedBy, Workspace } from "./config"
 import { type ExecutorFailure, ExecutorRegistry, type Observation, type OmittedOutput, type ExecutorRefused } from "./executor"
 import { failInSystemWords, type FileSystemFailure, isFile, isNonemptyFile } from "./files"
 import { WorkspaceHome } from "./home"
 import type { LockFailed } from "./lock"
 import { type PublicationFailed, Publisher, type ResultsMerged } from "./publish"
 import { environmentSecrets, redactText } from "./redaction"
-import { PROVIDERS } from "./routes"
+import { CREDENTIAL_SOURCES } from "./routes"
 import { type RunBusy, type RunNotFound, RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure, sentenceOf, type Thrown } from "./thrown"
 import type { Collection, RunRecord } from "./types"
@@ -43,9 +43,9 @@ export const redactedSentence = (failure: unknown): string =>
   redactText(sentenceOf(failure), environmentSecrets()).text
 
 const credentialVariablesOf = (config: Config): ReadonlyArray<string> =>
-  PROVIDERS.flatMap((provider) => {
-    const source = config[provider]
-    return source === undefined ? [] : [source.key_env]
+  CREDENTIAL_SOURCES.flatMap((source) => {
+    const variable = variableNamedBy(config, source)
+    return variable === undefined ? [] : [variable]
   })
 
 const interruptionPoint = Effect.interruptible(Effect.void)
