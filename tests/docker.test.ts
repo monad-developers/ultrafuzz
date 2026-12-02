@@ -672,7 +672,7 @@ live("a completion record of another run in the volume of the run fails the stat
 
 const unusableCompletionRecords: ReadonlyArray<readonly [name: string, archive: Buffer, reason: string]> = [
   ["is not JSON", tarWithFile("complete.json", "{not json"), ""],
-  ["is JSON behind a byte order mark", tarWithFile("complete.json", `﻿${JSON.stringify(finished)}`), ""],
+  ["is JSON behind a byte order mark", tarWithFile("complete.json", `\uFEFF${JSON.stringify(finished)}`), ""],
   ["has another schema", tarWithFile("complete.json", { schema: "ultrafuzz.run.v1" }), "Invalid v0.2 run record"],
   ["is a symbolic link", tarOf(tarEntry({ path: "complete.json", type: "SymbolicLink", linkpath: "/etc/hostname" })), "Invalid stored run record"],
   ["is a hard link", tarOf(tarEntry({ path: "complete.json", type: "Link", linkpath: "complete.json" })), "Invalid stored run record"],
