@@ -191,6 +191,50 @@ live("status shows no route line for a run whose record has no provider or no au
     )
   }))
 
+const CLAUDE_USAGE = { input_tokens: 6, output_tokens: 3, cost_usd: 1.234, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" }
+
+const subscribed = { name: "claude-code", model: "sonnet", provider: "anthropic", auth: "subscription" } as const
+
+live("status shows the cost of a subscription run as an estimate, in one line after the route, and wait, collect, list and the JSON output do not change", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const record = yield* settledRun(home, { harness: subscribed, usage: CLAUDE_USAGE })
+    const report = reportOf(home)
+    expect(yield* cli(home, "status", id)).toEqual({
+      code: 0,
+      err: "",
+      out: `${id}  baseline  succeeded (completed)\nModel route: anthropic, subscription\nCost: ≈ $1.23 (subscription estimate)\nReport: ${report}\n`
+    })
+    for (const command of ["wait", "collect"]) {
+      expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${report}\n` })
+    }
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  succeeded (completed)  ${report}\n`)
+    for (const command of ["status", "wait", "collect"]) {
+      const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+      expect(Object.keys(json)).toEqual(["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"])
+      expect(json.run.usage).toEqual(record.usage)
+    }
+  }))
+
+live("status shows no cost line for a subscription run without a cost, for a run with an API key and for a record without a route, and never a cost of zero", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const report = reportOf(home)
+    const withoutCost = `${id}  baseline  succeeded (completed)\nModel route: anthropic, subscription\nReport: ${report}\n`
+    yield* settledRun(home, { harness: subscribed, usage: { ...CLAUDE_USAGE, cost_usd: null } })
+    expect((yield* cli(home, "status", id)).out).toBe(withoutCost)
+    yield* writeRecord(home, finished(home, { harness: subscribed, usage: { ...CLAUDE_USAGE, cost_usd: 0 } }))
+    expect((yield* cli(home, "status", id)).out).toBe(withoutCost)
+    yield* writeRecord(home, finished(home, { harness: { ...subscribed, auth: "api-key" }, usage: CLAUDE_USAGE }))
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nModel route: anthropic, api-key\nReport: ${report}\n`)
+    yield* writeRecord(home, finished(home, { usage: CLAUDE_USAGE }))
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nReport: ${report}\n`)
+    yield* writeRecord(home, finished(home, { harness: subscribed, usage: { ...CLAUDE_USAGE, cost_usd: 0.005 } }))
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nModel route: anthropic, subscription\nCost: ≈ $0.01 (subscription estimate)\nReport: ${report}\n`)
+    yield* writeRecord(home, finished(home, { harness: subscribed, usage: { ...CLAUDE_USAGE, cost_usd: 0.004 } }))
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nModel route: anthropic, subscription\nCost: < $0.01 (subscription estimate)\nReport: ${report}\n`)
+  }))
+
 live("launch takes the auth mode from --auth: a word that is no mode is refused by the command line, and a mode that the harness does not offer by the launch, before a run is recorded", () =>
   Effect.gen(function*() {
     const home = yield* workspace

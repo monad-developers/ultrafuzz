@@ -748,7 +748,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
 
   const exportRedactAndComplete = Effect.gen(function*() {
     yield* endHeartbeatUnlessOneFailed
-    record.usage = usageFromEvents(record.harness.name, events)
+    record.usage = usageFromEvents(record.harness, events)
     const planned = reached.plan?.export ?? (yield* Clock.currentTimeMillis) + EXPORT_TIME_WITHOUT_A_PLAN_MS
     const currentExportDeadline = (): number =>
       Math.min(planned, stop.requestedAt === undefined ? Number.POSITIVE_INFINITY : stop.requestedAt + graceMs * EXPORT_SHARE_OF_GRACE)

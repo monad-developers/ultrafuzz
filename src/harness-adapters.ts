@@ -1,5 +1,6 @@
 import { resolve } from "node:path"
 import { absurd, Option, Predicate, Result, Schema } from "effect"
+import type { AuthMode } from "./routes"
 import type { Harness, Usage } from "./types"
 
 export type JsonObject = { [key: PropertyKey]: unknown }
@@ -48,7 +49,19 @@ const usageOfOpenCodeEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
   return usageOfOpenCodeSteps([...lastOfEachStep.values()], "OpenCode completed lead step_finish.cost; estimate, subagents may be absent")
 }
 
-const usageOfClaudeEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
+const CLAUDE_ESTIMATE = "Claude Code latest cumulative result.total_cost_usd per session; estimate"
+const NOT_A_CHARGE = "Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token."
+const ZERO_IS_UNKNOWN = "Claude Code reported a cost of zero, which is recorded as unknown"
+
+const costOfClaudeResults = (results: ReadonlyArray<HarnessEvent>, auth: AuthMode | undefined): Pick<Usage, "cost_usd" | "cost_provenance"> => {
+  const reported = totalWhenAllCounted(results.map((result) => countOrNull(result["total_cost_usd"])))
+  if (results.length === 0) return { cost_usd: reported, cost_provenance: "unavailable" }
+  if (auth !== "subscription") return { cost_usd: reported, cost_provenance: CLAUDE_ESTIMATE }
+  if (reported === 0) return { cost_usd: null, cost_provenance: `${NOT_A_CHARGE} ${ZERO_IS_UNKNOWN}` }
+  return { cost_usd: reported, cost_provenance: `${NOT_A_CHARGE} ${CLAUDE_ESTIMATE}` }
+}
+
+const usageOfClaudeEvents = (events: ReadonlyArray<HarnessEvent>, auth: AuthMode | undefined): Usage => {
   const lastResultOfEachSession = new Map<unknown, HarnessEvent>()
   for (const event of events) if (event["type"] === "result") lastResultOfEachSession.set(event["session_id"] ?? "main", event)
   const results = [...lastResultOfEachSession.values()]
@@ -61,8 +74,7 @@ const usageOfClaudeEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
   return {
     input_tokens: totalWhenAllCounted(results.map((result) => tokens(result, { perModel: "inputTokens", total: "input_tokens" }))),
     output_tokens: totalWhenAllCounted(results.map((result) => tokens(result, { perModel: "outputTokens", total: "output_tokens" }))),
-    cost_usd: totalWhenAllCounted(results.map((result) => countOrNull(result["total_cost_usd"]))),
-    cost_provenance: results.length > 0 ? "Claude Code latest cumulative result.total_cost_usd per session; estimate" : "unavailable"
+    ...costOfClaudeResults(results, auth)
   }
 }
 
@@ -111,7 +123,7 @@ export interface HarnessAdapter {
   readonly taskGuard: "registered-in-config" | "not-used"
   readonly arguments: (settings: HarnessSettings, sessionId: string | undefined) => ReadonlyArray<string>
   readonly sessionIdOf: (event: HarnessEvent) => unknown
-  readonly usageOf: (events: ReadonlyArray<HarnessEvent>) => Usage
+  readonly usageOf: (events: ReadonlyArray<HarnessEvent>, auth: AuthMode | undefined) => Usage
   readonly sessionExport: SessionExport
 }
 
@@ -241,7 +253,8 @@ export const sessionFromEvent = (harness: Harness, event: HarnessEvent): string 
   return typeof id === "string" && SESSION_ID_SAFE_AS_AN_ARGUMENT.test(id) ? id : null
 }
 
-export const usageFromEvents = (harness: Harness, events: ReadonlyArray<HarnessEvent>): Usage => adapterOf(harness).usageOf(events)
+export const usageFromEvents = (harness: { readonly name: Harness; readonly auth?: AuthMode | undefined }, events: ReadonlyArray<HarnessEvent>): Usage =>
+  adapterOf(harness.name).usageOf(events, harness.auth)
 
 const ACCOUNTING_EVENT_TYPES: ReadonlyArray<unknown> = ["result", "step_finish", "turn.completed"]
 
