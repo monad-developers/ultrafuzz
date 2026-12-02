@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { dirname, join, relative } from "node:path"
 import { Cause, Clock, Console, Deferred, type Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
-import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent } from "./files"
+import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, notRegularFile } from "./files"
 import { asThrownByTheSystem, pathExists } from "./harnesses"
 import type { WalkStep } from "./redaction"
 import { FAILURE_EXIT_CODE, ProcessExit, Stop } from "./runtime"
@@ -93,6 +93,8 @@ const linkRefused = (path: string): FileSystemFailure => {
   return new FileSystemFailure({ reason, code: "ELOOP", cause: new Error(reason) })
 }
 
+const typesLeftToTheOpen = new Set<FileSystem.File.Type>(["File", "Directory"])
+
 const typeUnlessLink = Effect.fn("ExportChild.typeUnlessLink")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem
   const found = yield* ifPresent(fs.lstat(path))
@@ -138,8 +140,10 @@ const writeTextWithoutLinks = Effect.fn("ExportChild.writeTextWithoutLinks")(
   function*(below: string, step: Extract<FileStep, { readonly _tag: "WriteText" }>) {
     const fs = yield* FileSystem.FileSystem
     yield* directoryWithoutLinks(below, dirname(step.path))
-    yield* typeUnlessLink(step.path)
-    const file = yield* fs.open(step.path, { flag: "w", noFollow: true, ...(step.mode === undefined ? {} : { mode: step.mode }) })
+    const seen = yield* typeUnlessLink(step.path)
+    if (Option.isSome(seen) && !typesLeftToTheOpen.has(seen.value)) return yield* notRegularFile(step.path)
+    const file = yield* fs.open(step.path, { flag: "w+", noFollow: true, ...(step.mode === undefined ? {} : { mode: step.mode }) })
+    if ((yield* file.stat).type !== "File") return yield* notRegularFile(step.path)
     yield* file.writeAll(new TextEncoder().encode(step.text))
   },
   Effect.scoped,

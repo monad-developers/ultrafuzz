@@ -2082,6 +2082,48 @@ for (const end of PIPE_ENDS) {
     }), 30_000)
 }
 
+for (const end of PIPE_ENDS) {
+  for (const name of ["usage.yml", "run.yml"]) {
+    live(`a named pipe that the harness left at ${name} (${end}) is not opened: the worker ends with the refusal, without a completion record, and nothing is written into the pipe`, () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const staged = yield* openCodeRun(({ root, raw }) => `${pipeAt(`${root}/outputs/${name}`, root, end)}; ${reportIn(raw)}`)
+        const refusal = notOpened(join(staged.job.output_dir, name))
+        expect(yield* workerProcessOn(staged)).toEqual({ cutoff: "none", code: 1, stderr: `${refusal}\n` })
+        expect(yield* isThere(join(staged.root, "complete.json"))).toBe(false)
+        expect((yield* fs.lstat(join(staged.job.output_dir, name))).type).toBe("FIFO")
+        if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+      }), 30_000)
+  }
+
+  live(`a named pipe that the harness left at raw/continuation.txt (${end}) is not opened: no continuation is sent, the refusal is the error of the run, and the worker completes`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* openCodeRun(({ root, raw }) => pipeAt(`${raw}/continuation.txt`, root, end))
+      expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+      const refusal = notOpened(join(staged.raw, "continuation.txt"))
+      expect(yield* completionOf(staged)).toMatchObject({ state: "finished", status: "failed", end: "error", error: refusal })
+      expect((yield* textOf(join(staged.raw, "transcript.jsonl"))).split("ses_test").length - 1).toBe(1)
+      expect((yield* fs.lstat(join(staged.raw, "continuation.txt"))).type).toBe("FIFO")
+      if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+    }), 30_000)
+}
+
+live("a named pipe that the harness left at the file of an exported session is not opened: the sessions are not exported, and the worker completes", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ root, raw }) =>
+      `if [ "$1" = "export" ]; then echo "{\\"id\\":\\"$2\\"}"; exit 0; fi\nmkdir -p '${raw}/sessions'; ${pipeAt(`${raw}/sessions/ses_piped.json`, root, "no-other-end")}\n${reportIn(raw)}`
+    )
+    yield* openCodeSessions(staged.root, ["ses_piped"])
+    expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+    const completion = yield* completionOf(staged)
+    expect(completion).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(completion.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Session export incomplete; native state retained in the run store: Error: ${notOpened(join(staged.raw, "sessions/ses_piped.json"))}\n`
+    )
+  }), 30_000)
+
 live("a named pipe at raw/transcript.jsonl is refused before any open: a process that waits at the pipe for a writer stays waiting", () =>
   Effect.gen(function*() {
     const staged = yield* openCodeRun(({ root, raw }) => {
