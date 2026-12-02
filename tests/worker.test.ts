@@ -549,7 +549,7 @@ live("an exported session is written as the harness printed it, with a leading b
   }), 20_000)
 
 const ROLLOUT = [
-  '{"type":"session_meta","payload":{"id":"0199c0de-0000-7000-8000-00000000e902","model":"vendor/model"}}',
+  '{"type":"session_meta","payload":{"id":"0199c0de-0000-7000-8000-00000000e902","model":"gpt-example"}}',
   '{"type":"token_usage_record","payload":{"response_id":"resp_1","usage":{"input_tokens":1000,"cached_input_tokens":200,"output_tokens":100}}}'
 ]
 
@@ -559,7 +559,7 @@ const codexRun = stagedRun({
     `cat >/dev/null\n${CODEX_THREAD}\nmkdir -p "$CODEX_HOME/sessions"\nprintf '%s\\n' ${ROLLOUT.map((line) => `'${line}'`).join(" ")} > "$CODEX_HOME/sessions/rollout-a.jsonl"\necho '# Report' > '${raw}/report.md'`
 })
 
-const catalogAnswers = (answer: () => Promise<Response>) =>
+const networkAnswers = (answer: () => Promise<Response>) =>
   Effect.acquireRelease(
     Effect.sync(() => {
       const requests: Array<{ readonly url: string; readonly timed: boolean }> = []
@@ -574,40 +574,30 @@ const catalogAnswers = (answer: () => Promise<Response>) =>
   )
 
 const catalog = (pricing: Readonly<Record<string, string>>) => () =>
-  Promise.resolve(Response.json({ data: [{ id: "vendor/other", pricing: { prompt: "9", completion: "9" } }, { id: "vendor/model", pricing }] }))
+  Promise.resolve(Response.json({ data: [{ id: "vendor/other", pricing: { prompt: "9", completion: "9" } }, { id: "gpt-example", pricing }] }))
 
-const TOKENS_ONLY = { input_tokens: 1000, output_tokens: 100, cost_usd: null, cost_provenance: "Codex native response usage across sessions; catalog cost unavailable" }
+const TOKENS_WITHOUT_A_PRICE = {
+  input_tokens: 1000,
+  output_tokens: 100,
+  cost_usd: null,
+  cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
+}
 
-live("the cost of a Codex run is its native tokens at the catalog prices, and the prices are kept beside the outputs", () =>
+live("a Codex run has its native tokens and no cost, its usage says where the charge is, and the worker makes no request to the network and keeps no price file", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
-    const pricing = { prompt: "0.000002", completion: "0.00001", input_cache_read: "0.0000005" }
-    const { requests } = yield* catalogAnswers(catalog(pricing))
+    const { requests } = yield* networkAnswers(catalog({ prompt: "0.000002", completion: "0.00001", input_cache_read: "0.0000005" }))
     const staged = yield* codexRun
     const record = yield* workerOn(staged)
-    expect(requests).toEqual([{ url: "https://openrouter.ai/api/v1/models", timed: true }])
-    expect(record.usage).toEqual({
-      input_tokens: 1000,
-      output_tokens: 100,
-      cost_usd: 800 * 0.000002 + 200 * 0.0000005 + 100 * 0.00001,
-      cost_provenance: "Codex native response tokens × captured OpenRouter catalog prices; estimate"
-    })
-    const kept = yield* fs.readFileString(join(staged.raw, "pricing.json"))
-    const { observed_at, ...rest } = JSON.parse(kept)
-    expect(rest).toEqual({ model: "vendor/model", source: "https://openrouter.ai/api/v1/models", pricing })
-    expect(kept).toBe(JSON.stringify({ model: "vendor/model", observed_at, source: "https://openrouter.ai/api/v1/models", pricing }, null, 2))
-    expect(DateTime.formatIso(DateTime.makeUnsafe(observed_at))).toBe(observed_at)
-    expect(yield* modeOf(join(staged.raw, "pricing.json"))).toBe(0o600)
-  }), 20_000)
-
-live("cached Codex tokens cost the prompt price when the catalog has no price for a cache read", () =>
-  Effect.gen(function*() {
-    yield* catalogAnswers(catalog({ prompt: "0.000002", completion: "0.00001" }))
-    const record = yield* workerOn(yield* codexRun)
-    expect(record.usage.cost_usd).toBe(800 * 0.000002 + 200 * 0.000002 + 100 * 0.00001)
+    expect(requests).toEqual([])
+    expect(record.usage).toEqual(TOKENS_WITHOUT_A_PRICE)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(yield* fs.exists(join(staged.raw, "pricing.json"))).toBe(false)
+    expect(yield* fs.readFileString(join(staged.job.output_dir, "usage.yml"))).toContain("cost_usd: null\n")
   }), 20_000)
 
 for (const [title, answer] of [
+  ["a catalog that prices the model", catalog({ prompt: "0.000002", completion: "0.00001" })],
   ["a request that fails", () => Promise.reject(new Error("offline"))],
   ["an answer that is not a success", () => Promise.resolve(new Response("unavailable", { status: 503 }))],
   ["an answer that is not JSON", () => Promise.resolve(new Response("<html>"))],
@@ -615,14 +605,14 @@ for (const [title, answer] of [
   ["a price that is not a number", catalog({ prompt: "free", completion: "0.00001" })],
   ["a negative price", catalog({ prompt: "0.000002", completion: "-1" })]
 ] as const) {
-  live(`a failed price lookup leaves the cost unavailable: ${title}`, () =>
+  live(`the usage of a Codex run does not depend on what the network would answer: ${title}`, () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
-      const { requests } = yield* catalogAnswers(answer)
+      const { requests } = yield* networkAnswers(answer)
       const staged = yield* codexRun
       const record = yield* workerOn(staged)
-      expect(requests.length).toBe(1)
-      expect(record.usage).toEqual(TOKENS_ONLY)
+      expect(requests).toEqual([])
+      expect(record.usage).toEqual(TOKENS_WITHOUT_A_PRICE)
       expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
       expect(yield* fs.exists(join(staged.raw, "pricing.json"))).toBe(false)
     }), 20_000)
@@ -631,19 +621,14 @@ for (const [title, answer] of [
 live("a run of the bundled Pareto profile on Codex with another model than its review defaults keeps its tokens and gets no cost, and no price is looked up", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
-    const { requests } = yield* catalogAnswers(catalog({ prompt: "0.000002", completion: "0.00001" }))
+    const { requests } = yield* networkAnswers(catalog({ prompt: "0.000002", completion: "0.00001" }))
     const staged = yield* codexRun
     const profiles = yield* catalogAt(bundledProfiles)
     yield* fs.remove(staged.job.profile_dir, { recursive: true })
     yield* profiles.stage(yield* profiles.load("v2/pareto", "codex"), staged.job.profile_dir)
     const record = yield* workerOn(staged)
     expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
-    expect(record.usage).toEqual({
-      input_tokens: 1000,
-      output_tokens: 100,
-      cost_usd: null,
-      cost_provenance: "Codex native response usage; cost unavailable because multiple models were configured or observed"
-    })
+    expect(record.usage).toEqual(TOKENS_WITHOUT_A_PRICE)
     expect(requests).toEqual([])
     expect(yield* fs.exists(join(staged.raw, "pricing.json"))).toBe(false)
   }), 20_000)

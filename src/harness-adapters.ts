@@ -76,43 +76,12 @@ const usageOfCodexEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
   }
 }
 
-interface CodexResponseUsage {
-  readonly tokens: Usage
-  readonly cachedInputTokens: number
-}
-
-export const usageOfCodexResponses = (responses: ReadonlyArray<unknown>): CodexResponseUsage => ({
-  tokens: {
-    input_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "input_tokens")))),
-    output_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "output_tokens")))),
-    cost_usd: null,
-    cost_provenance: "Codex native response usage across sessions; catalog cost unavailable"
-  },
-  cachedInputTokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "cached_input_tokens")))) ?? 0
+export const usageOfCodexResponses = (responses: ReadonlyArray<unknown>): Usage => ({
+  input_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "input_tokens")))),
+  output_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "output_tokens")))),
+  cost_usd: null,
+  cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
 })
-
-export const priceOrNull = (prices: unknown, name: string): number | null => {
-  const listed = fieldOf(prices, name)
-  return listed === undefined ? null : countOrNull(Number(listed))
-}
-
-export const codexPricingModelMatches = (seen: {
-  readonly selected: string
-  readonly configs: ReadonlyArray<unknown>
-  readonly observed: ReadonlyArray<string>
-}): boolean => {
-  const selected = withoutProviderPrefix(seen.selected)
-  const namesOnlyTheSelectedModel = (value: unknown): boolean =>
-    !Predicate.isObject(value) ||
-    Object.entries(value).every(([key, child]) =>
-      key === "model" && typeof child === "string"
-        ? withoutProviderPrefix(child) === selected
-        : Array.isArray(child)
-        ? child.every(namesOnlyTheSelectedModel)
-        : namesOnlyTheSelectedModel(child)
-    )
-  return seen.configs.every(namesOnlyTheSelectedModel) && seen.observed.every((model) => withoutProviderPrefix(model) === selected)
-}
 
 interface HarnessSettings {
   readonly model: string
