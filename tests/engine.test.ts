@@ -103,21 +103,21 @@ timed("a run that was launched without --publish has nothing to publish, also wh
 
 timed("a launch with --publish for a repository without a results repository is refused before the executor is asked", () =>
   Effect.gen(function*() {
-    const { cloud, launch } = yield* local
+    const { cloud, launch, requested } = yield* local
     const refused = yield* Effect.flip(launch({ repository: "example", label: "publish", publish: true }))
     expect(refused.message).toBe(
       "--publish needs a results repository. Set results_repository under [repositories.example] in ultrafuzz.toml, or launch without --publish to keep the report on this machine."
     )
-    expect(cloud.launches).toBe(0)
+    expect([cloud.launches, requested]).toEqual([0, []])
   }))
 
 timed("a publish option that is no boolean is refused before the executor is asked", () =>
   Effect.gen(function*() {
-    const { cloud, launch } = yield* local
+    const { cloud, launch, requested } = yield* local
     // @ts-expect-error: the publish option is a boolean
     const refused = yield* Effect.flip(launch({ repository: "example", label: "publish", publish: "on" }))
     expect(refused.message).toBe("publish must be true or false.")
-    expect(cloud.launches).toBe(0)
+    expect([cloud.launches, requested]).toEqual([0, []])
   }))
 
 timed("a run records the executor that it was launched on, with the resources of its table, the time that was asked for and the handles of the platform", () =>
@@ -227,12 +227,12 @@ timed("a run ID as properties stages the collected report of that run as an inpu
 
 timed("a launch of a profile that requires properties without them, or for a harness that the profile does not support, is refused before the executor is asked", () =>
   Effect.gen(function*() {
-    const { cloud, launch } = yield* local
+    const { cloud, launch, requested } = yield* local
     const withoutProperties = yield* Effect.flip(launch({ repository: "example", label: "no-input", audit_profile: "v2/stateful-fuzzing" }))
     expect(withoutProperties.message).toBe("v2/stateful-fuzzing requires --properties <file | run-id>.")
     const otherHarness = yield* Effect.flip(launch({ repository: "example", label: "pareto", audit_profile: "v2/pareto", harness: "codex" }))
     expect(otherHarness.message).toBe("Profile v2/pareto does not support codex. Supported: opencode")
-    expect(cloud.launches).toBe(0)
+    expect([cloud.launches, requested]).toEqual([0, []])
   }))
 
 timed("a properties file that holds only white space is refused before the executor is asked to launch", () =>
@@ -548,9 +548,9 @@ timed("the failure for an unknown run ID has the tag RunNotFound, and the regist
 
 timed("a wait for a run ID that the workspace does not have fails at once, before the executor is asked", () =>
   Effect.gen(function*() {
-    const { cloud, modal, engine } = yield* local
+    const { cloud, modal, engine, requested } = yield* local
     expect((yield* Effect.flip(engine.wait("20200101-000000-00000000")))._tag).toBe("RunNotFound")
-    expect(cloud.observations + modal.observations).toBe(0)
+    expect([cloud.observations + modal.observations, requested]).toEqual([0, []])
   }))
 
 timed("a launch whose properties name a run that the workspace does not have fails with the sentence of that run, does not ask the executor to launch, and leaves its own failed record only", () =>
