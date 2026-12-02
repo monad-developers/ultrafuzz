@@ -2000,6 +2000,7 @@ test("through the real SDK, a sandbox without a result is alive after one wait r
     const running = yield* observedThroughTheSdk(() => ({ result: undefined }))
     expect(running.seen).toEqual({ _tag: "Alive", runtimeId: "sb-0123456789" })
     expect(running.calls[0]).toEqual({ method: "sandboxWaitV2", request: { sandboxId: "sb-0123456789", timeout: 0 } })
+    expect(running.calls.filter((call) => call.method === "sandboxWaitV2")).toHaveLength(1)
     expect(running.calls.map((call) => call.method)).not.toContain("volumeGetOrCreate")
   }))
 
