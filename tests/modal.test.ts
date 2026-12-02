@@ -100,6 +100,18 @@ const expectReader = (box: FakeSandbox, volume = ID): void => {
   expect(box.detached).toBe(1)
 }
 
+const expectNoRequest = (modal: FakeModal): void => {
+  expect(modal.appRequests).toEqual([])
+  expect(modal.builds).toEqual([])
+  expect(modal.imageIds).toEqual([])
+  expect(modal.secretEntries).toEqual([])
+  expect(modal.volumeRequests).toEqual([])
+  expect(modal.deleted).toEqual([])
+  expect(modal.boxes).toEqual([])
+  expect(modal.lookups).toEqual([])
+  expect(modal.listRequests).toEqual([])
+}
+
 const refusingNamedSandboxes = (failure: Error) => (params: { readonly name?: string }): Error | undefined => params.name ? failure : undefined
 
 test("prepare builds the worker image once from the Dockerfile of the package, and the launch after it builds nothing", () =>
@@ -455,15 +467,26 @@ test("a staged entry that is no file, directory or link is refused before a sand
     expect(modal.boxes).toEqual([])
   }))
 
-test("a record of the Docker executor, a Volume name with a space and a run ID that is a path are refused before any request", () =>
+test("a launch of a record of the Docker executor is refused before any request", () =>
   Effect.gen(function*() {
-    const { executor, launch, modal } = yield* modalWorld
+    const { launch, modal } = yield* modalWorld
     expect((yield* Effect.flip(launch(DOCKER_RECORD))).message).toBe(`Run ${ID} belongs to the docker executor, not Modal.`)
+    expectNoRequest(modal)
+  }))
+
+test("an observation of a record whose Volume name has a space is refused before any request", () =>
+  Effect.gen(function*() {
+    const { executor, modal } = yield* modalWorld
     expect((yield* Effect.flip(executor.observe(record({ modal: { volume_name: "bad name" } })))).message).toBe(`Run ${ID} has invalid Modal resource names.`)
+    expectNoRequest(modal)
+  }))
+
+test("a download for a run ID that is a path is refused before any request", () =>
+  Effect.gen(function*() {
+    const { executor, modal } = yield* modalWorld
     const escaping = { record: { ...record(), id: "../escape" }, destination: (yield* temporaryDirectory) }
     expect((yield* Effect.flip(executor.downloadOutputs(escaping))).message).toBe("Run ../escape has invalid Modal resource names.")
-    expect(modal.boxes).toEqual([])
-    expect(modal.volumeRequests).toEqual([])
+    expectNoRequest(modal)
   }))
 
 test("a secret that cannot be made, also with an error that a new try can repair, leaves no worker request: the Volume is removed, and the launch did not start", () =>
