@@ -307,3 +307,77 @@ live("a secret is redacted in the path of an artifact, in the path of a file tha
     expect(metadata).not.toContain("known-secret")
     expect(parse(metadata).redactions).toBe(result.redactions)
   }))
+
+const runYmlOf = (destination: string) => Effect.map(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(join(destination, "run.yml"))), (yaml) => parse(yaml))
+
+const LONG_LINE = "A sentence of the prompt that is longer than one line of a terminal. ".repeat(6).trimEnd()
+
+const PROMPT_TEXTS = [
+  "Review the supplied source.",
+  "Prüfe den Vertrag: 契約を監査する 🦊 Ünïcödé",
+  "First paragraph.\n\n\nSecond paragraph after two blank lines.",
+  "    indented first line\n        deeper\nback at the margin",
+  "\tA tab starts this line\n  and two spaces this one",
+  "Windows line one\r\nWindows line two\r\n",
+  "\uFEFFA byte order mark starts this prompt\nand a second line",
+  `${LONG_LINE}\n\n${LONG_LINE}`,
+  "# A heading\n- key: value\n- 'quoted' and \"double\"\n> quoted block | pipe",
+  "a line that ends with spaces   \nnext",
+  "\n\na blank line starts this prompt",
+  " ",
+  ""
+]
+
+live("the prompt in run.yml is the text of prompt.txt, character for character: Unicode, blank lines, indentation, CRLF, a byte order mark and zero to three newlines at the end", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    for (const body of PROMPT_TEXTS) {
+      for (const ending of ["", "\n", "\n\n", "\n\n\n"]) {
+        const prompt = `${body}${ending}`
+        const { source, destination } = yield* collectedOutputs
+        yield* put(join(source, "prompt.txt"), prompt)
+        yield* packaged({ source, destination })
+        const run = yield* runYmlOf(destination)
+        expect(run.prompt).toBe(prompt)
+        expect(Buffer.from(yield* fs.readFile(join(destination, "prompt.txt"))).equals(Buffer.from(run.prompt))).toBe(true)
+        expect("prompt_redactions" in run).toBe(false)
+      }
+    }
+  }), 60_000)
+
+live("a prompt of several lines is a literal block in run.yml, and its long lines are not folded", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "prompt.txt"), `${LONG_LINE}\n\n  indented\n`)
+    yield* packaged({ source, destination })
+    expect(yield* fs.readFileString(join(destination, "run.yml"))).toContain(`\nprompt: |\n  ${LONG_LINE}\n\n    indented\nredactions: 0\n`)
+  }))
+
+live("a secret in the prompt is redacted in run.yml as in prompt.txt, and run.yml counts the redactions of the prompt", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "prompt.txt"), "Use known-secret to read the fork.\nThen forget known-secret.\n")
+    const result = yield* packaged({ source, destination, secrets: ["known-secret"] })
+    const run = yield* runYmlOf(destination)
+    expect(run.prompt).toBe("Use [REDACTED] to read the fork.\nThen forget [REDACTED].\n")
+    expect(run.prompt).toBe(yield* fs.readFileString(join(destination, "prompt.txt")))
+    expect([run.prompt_redactions, run.redactions, result.redactions]).toEqual([2, 2, 2])
+    expect(Object.keys(run).slice(-3)).toEqual(["prompt", "prompt_redactions", "redactions"])
+    expect(yield* fs.readFileString(join(source, "prompt.txt"))).toContain("known-secret")
+  }))
+
+live("a package without prompt.txt has no prompt in run.yml, and the continuation message is never part of the prompt", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "raw/continuation.txt"), "Continue. Your run stopped before report.md was written.")
+    yield* packaged({ source, destination })
+    expect((yield* runYmlOf(destination)).prompt).toBe("Review the supplied source.\n")
+    yield* fs.remove(join(source, "prompt.txt"))
+    yield* packaged({ source, destination })
+    const run = yield* runYmlOf(destination)
+    expect(["prompt" in run, "prompt_redactions" in run]).toEqual([false, false])
+    expect(yield* filesBelow(destination)).toEqual(["raw/continuation.txt", "raw/report.md", "raw/transcript.jsonl", "run.yml", "usage.yml"])
+  }))

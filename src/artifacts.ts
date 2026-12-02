@@ -1,7 +1,7 @@
 import { dirname, join, resolve } from "node:path"
 import { gzipSync } from "node:zlib"
 import { Effect, Exit, FileSystem, Option, Schema } from "effect"
-import { stringify } from "yaml"
+import { Document, isScalar, parse, Scalar, stringify } from "yaml"
 import { failInSystemWords, isInside, isText, TREE_REMOVAL_LIMIT } from "./files"
 import { OWNERSHIP_MANIFEST } from "./publish"
 import { asBuffer, eachOutputInNameOrder, gunzipped, isRedactionTemporary, type OutputEntry, redactText } from "./redaction"
@@ -32,6 +32,19 @@ const reasonToExclude = (path: string): string | null => {
 const executionFields = (record: RunRecord) => {
   const { publication: _publication, collection: _collection, last_observed_at: _observed, usage: _usage, ...execution } = record
   return execution
+}
+
+const PROMPT_FILE = "prompt.txt"
+
+const yamlWithExactPrompt = (fields: object): string => {
+  const document = new Document(fields)
+  const prompt = document.get("prompt", true)
+  if (!isScalar(prompt)) return document.toString()
+  prompt.type = Scalar.BLOCK_LITERAL
+  const literal = document.toString()
+  if (parse(literal).prompt === prompt.value) return literal
+  prompt.type = Scalar.QUOTE_DOUBLE
+  return document.toString()
 }
 
 export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(function*(request: {
@@ -69,6 +82,7 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   }
   const packagedPaths = new Set<string>()
   const found = { redactions: 0 }
+  const inline: { prompt: Option.Option<{ readonly text: string; readonly count: number }> } = { prompt: Option.none() }
 
   const leaveOutOrRefuse = (path: string, reason: { readonly whenMandatory: string; readonly whenOptional: string }) =>
     isMandatory(path) ? Effect.fail(refusedArtifact(path, reason.whenMandatory)) : Effect.sync(() => omit(path, reason.whenOptional))
@@ -88,6 +102,7 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
     if (!isText(content.value)) return yield* leaveOutOrRefuse(entry.path, { whenMandatory: "not valid UTF-8 text", whenOptional: "binary artifact excluded" })
     const sanitized = redactText(content.value.toString("utf8"), secrets)
     found.redactions += sanitized.count
+    if (entry.path === PROMPT_FILE) inline.prompt = Option.some(sanitized)
     const text = Buffer.from(sanitized.text)
     const output = safeName.text
     if (packagedPaths.has(output)) return yield* refusedArtifact(entry.path, `packaged path collides with ${output}`)
@@ -99,11 +114,15 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   yield* eachOutputInNameOrder(source, (entry) => Effect.as(stageOne(entry), "continue"))
 
   omitted.sort((a, b) => a.path.localeCompare(b.path))
-  const runFields = { ...executionFields(record), omitted }
+  const promptFields = Option.match(inline.prompt, {
+    onNone: () => ({}),
+    onSome: ({ text, count }) => ({ prompt: text, ...(count > 0 ? { prompt_redactions: count } : {}) })
+  })
+  const runFields = { ...executionFields(record), ...promptFields, omitted }
   const before = (record.redactions ?? 0) + found.redactions
-  const preliminary = redactText(stringify({ ...runFields, redactions: before }), secrets)
+  const preliminary = redactText(yamlWithExactPrompt({ ...runFields, redactions: before }), secrets)
   const usage = redactText(stringify(record.usage), secrets)
-  const run = redactText(stringify({ ...runFields, redactions: before + preliminary.count + usage.count }), secrets)
+  const run = redactText(yamlWithExactPrompt({ ...runFields, redactions: before + preliminary.count + usage.count }), secrets)
   found.redactions += run.count + usage.count
   yield* fs.writeFileString(join(stage, "run.yml"), run.text, { mode: 0o600 })
   yield* fs.writeFileString(join(stage, "usage.yml"), usage.text, { mode: 0o600 })
