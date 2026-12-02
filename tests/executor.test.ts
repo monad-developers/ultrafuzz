@@ -44,8 +44,6 @@ const recordOn = (settings: Config, request: { readonly name: ExecutorName; read
 
 const OPERATIONS = ["prepare", "launch", "observe", "downloadOutputs", "cancel", "recoverRecords"] as const
 
-const noExecutor: ExecutorName = JSON.parse('"kubernetes"')
-
 live("the registry of this machine has the Docker and the Modal executor, each with the operations of the contract, and no other executor", () =>
   Effect.gen(function*() {
     const registry = yield* Effect.provide(Effect.map(ExecutorRegistry, (service) => service), applicationLayer)
@@ -53,7 +51,9 @@ live("the registry of this machine has the Docker and the Modal executor, each w
       const executor = yield* registry.get(name)
       expect([name, OPERATIONS.map((operation) => typeof executor[operation])]).toEqual([name, OPERATIONS.map(() => "function")])
     }
-    expect((yield* Effect.flip(registry.get(noExecutor))).message).toBe("Unknown executor kubernetes. Use one of: docker, modal.")
+    // @ts-expect-error: kubernetes is no executor
+    const refused = yield* Effect.flip(registry.get("kubernetes"))
+    expect(refused.message).toBe("Unknown executor kubernetes. Use one of: docker, modal.")
   }))
 
 const loadedModulesOf = Effect.fn("loadedModulesOf")(function*(executor: ExecutorName) {
@@ -92,7 +92,8 @@ it.effect("the registry loads an executor at its first use, once, and never the 
 it.effect("the registry refuses a name that is no executor with the sentence that names the executors", () =>
   Effect.gen(function*() {
     const registry = yield* Effect.provide(Effect.map(ExecutorRegistry, (service) => service), ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executorThatIsNeverAsked)))
-    const refused = yield* Effect.flip(registry.get(noExecutor))
+    // @ts-expect-error: kubernetes is no executor
+    const refused = yield* Effect.flip(registry.get("kubernetes"))
     expect(refused.message).toBe("Unknown executor kubernetes. Use one of: docker, modal.")
   }))
 

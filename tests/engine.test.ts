@@ -6,7 +6,7 @@ import { afterFailedPoll, Engine, HostEnvironment, statusFailureSentence } from 
 import { type CancelAnswer, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
 import { settled, type StatusFailure } from "../src/reconciler"
 import { RunBusy, RunRegistry } from "../src/store"
-import { checked, type ExecutorName, type LaunchOptions, type RunRecord, WorkerJob } from "../src/types"
+import { checked, type RunRecord, WorkerJob } from "../src/types"
 import {
   API_KEY,
   committed,
@@ -114,8 +114,9 @@ timed("a launch with --publish for a repository without a results repository is 
 timed("a publish option that is no boolean is refused before the executor is asked", () =>
   Effect.gen(function*() {
     const { cloud, launch } = yield* local
-    const withText: LaunchOptions = JSON.parse('{"repository":"example","label":"publish","publish":"on"}')
-    expect((yield* Effect.flip(launch(withText))).message).toBe("publish must be true or false.")
+    // @ts-expect-error: the publish option is a boolean
+    const refused = yield* Effect.flip(launch({ repository: "example", label: "publish", publish: "on" }))
+    expect(refused.message).toBe("publish must be true or false.")
     expect(cloud.launches).toBe(0)
   }))
 
@@ -159,9 +160,12 @@ timed("each later command of a run goes to the executor that the run was launche
 timed("an executor name that is none is refused by launch and by recover, before an executor is asked", () =>
   Effect.gen(function*() {
     const { cloud, modal, engine, launch, requested } = yield* local
-    const noExecutor: ExecutorName = JSON.parse('"kubernetes"')
-    expect((yield* Effect.flip(launch({ repository: "example", label: "bad", executor: noExecutor }))).message).toBe("--executor must be one of docker, modal.")
-    expect((yield* Effect.flip(engine.recover({ executor: noExecutor }))).message).toBe("--executor must be one of docker, modal.")
+    // @ts-expect-error: kubernetes is no executor
+    const launched = yield* Effect.flip(launch({ repository: "example", label: "bad", executor: "kubernetes" }))
+    // @ts-expect-error: kubernetes is no executor
+    const recovered = yield* Effect.flip(engine.recover({ executor: "kubernetes" }))
+    expect(launched.message).toBe("--executor must be one of docker, modal.")
+    expect(recovered.message).toBe("--executor must be one of docker, modal.")
     expect([cloud.launches + modal.launches, requested]).toEqual([0, []])
   }))
 
