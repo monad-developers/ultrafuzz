@@ -1264,7 +1264,7 @@ live("an interruption while the executor is in the part that it marks as interru
     }).pipe(onExecutor({ home, executor }))
   }))
 
-live("a launch that the executor settles as not started after an interruption was requested leaves the record launching, without the error", () =>
+live("a launch that the executor settles as not started after an interruption was requested ends the run with the error, before the interruption takes effect", () =>
   Effect.gen(function*() {
     const { home } = yield* dockerOnly
     const asked = yield* Deferred.make<void>()
@@ -1286,8 +1286,8 @@ live("a launch that the executor settles as not started after an interruption wa
       expect(Exit.hasInterrupts(exit)).toBe(true)
       expect(platform.settled).toBe(true)
       const [stored] = yield* engine.list
-      expect(stored).toMatchObject({ label: "settled", state: "launching", end: null, executor: { runtime_id: null } })
-      expect(stored?.error).toBeUndefined()
+      expect(stored).toMatchObject({ label: "settled", state: "finished", end: "error", executor: { runtime_id: null } })
+      expect(stored?.error).toBe("docker start failed (exit 125)")
     }).pipe(onExecutor({ home, executor }))
   }))
 

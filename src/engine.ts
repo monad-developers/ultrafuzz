@@ -488,7 +488,7 @@ export class Engine extends Context.Service<Engine, {
         const stagingDirectory = join(runDirectory, "staging")
         const handOver = { reachedExecutor: false }
 
-        const stageAndSubmit = Effect.gen(function*() {
+        const stage = Effect.gen(function*() {
           yield* fs.makeDirectory(stagingDirectory, { recursive: true })
           const platform = yield* executors.get(executor.name)
           yield* platform.prepare(draft)
@@ -530,26 +530,26 @@ export class Engine extends Context.Service<Engine, {
             if (current.end === "cancelled") return endedWithNothingOnExecutor(draft, { end: "cancelled", at: handedOverAt })
             return current.state === "finished" ? current : { ...draft, state: "launching", started_at: handedOverAt }
           })
-          if (launching.state === "finished") return launching
-          handOver.reachedExecutor = true
-          return yield* Effect.uninterruptible(Effect.gen(function*() {
-            const launched = yield* platform.launch({ record: launching, stagingDirectory, credential })
-            const acceptedAt = yield* nowIso
-            const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
-              ...current,
-              state: "running",
-              status: "pending",
-              end: current.end === "cancelled" ? "cancelled" : null,
-              exit_code: null,
-              started_at: acceptedAt,
-              finished_at: null,
-              collection: { ...NOTHING_COLLECTED },
-              executor: withHandlesOf(current.executor, launched)
-            }))
-            if (running.end === "cancelled") yield* platform.cancel(running)
-            return running
+          return { platform, launching }
+        })
+
+        const submit = Effect.fn("Engine.submit")(function*(staged: Effect.Success<typeof stage>) {
+          const launched = yield* staged.platform.launch({ record: staged.launching, stagingDirectory, credential })
+          const acceptedAt = yield* nowIso
+          const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
+            ...current,
+            state: "running",
+            status: "pending",
+            end: current.end === "cancelled" ? "cancelled" : null,
+            exit_code: null,
+            started_at: acceptedAt,
+            finished_at: null,
+            collection: { ...NOTHING_COLLECTED },
+            executor: withHandlesOf(current.executor, launched)
           }))
-        }).pipe(failInSystemWords)
+          if (running.end === "cancelled") yield* staged.platform.cancel(running)
+          return running
+        })
 
         const recordFailedLaunch = Effect.fn("Engine.recordFailedLaunch")(function*(failure: unknown) {
           const detail = redactText(redactedSentence(failure), secretValuesOf(route, credential.value)).text
@@ -566,7 +566,13 @@ export class Engine extends Context.Service<Engine, {
           return yield* failed(`Run ${id}: ${detail}${platformMayHaveAcceptedRun ? " Use status to reconcile a possibly accepted launch." : ""}`)
         })
 
-        return yield* stageAndSubmit.pipe(Effect.catch(recordFailedLaunch), Effect.catchDefect(recordFailedLaunch))
+        const failureRecorded = <A, E, R>(step: Effect.Effect<A, E, R>) =>
+          step.pipe(failInSystemWords, Effect.catch(recordFailedLaunch), Effect.catchDefect(recordFailedLaunch))
+
+        const staged = yield* failureRecorded(stage)
+        if (staged.launching.state === "finished") return staged.launching
+        handOver.reachedExecutor = true
+        return yield* Effect.uninterruptible(failureRecorded(submit(staged)))
       })
 
       const wait = Effect.fn("Engine.wait")(function*(id: string) {
