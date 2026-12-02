@@ -1,11 +1,11 @@
-import { afterAll, onTestFinished, test } from "bun:test"
-import { Cause, Effect, Exit, Fiber, Layer, ManagedRuntime, type Scope } from "effect"
+import { onTestFinished, test } from "bun:test"
+import { Cause, Effect, Exit, Fiber, Layer, type Scope } from "effect"
 import { TestConsole } from "effect/testing"
 import * as TestTime from "./time"
 
-export const TestEnv = Layer.mergeAll(TestTime.layer, TestConsole.layer)
+const TestEnv = Layer.mergeAll(TestTime.layer, TestConsole.layer)
 
-export const unwrap = <A, E>(exit: Exit.Exit<A, E>): A => {
+const unwrap = <A, E>(exit: Exit.Exit<A, E>): A => {
   if (Exit.isSuccess(exit)) return exit.value
   const error = Cause.squash(exit.cause)
   if (exit.cause.reasons.length === 1 && error instanceof Error) throw error
@@ -48,12 +48,6 @@ export const liveLayer = <R, LE>(services: Layer.Layer<R, LE>) => tester<R, LE>(
 
 export const layer = <R, LE>(services: Layer.Layer<R, LE>) =>
   tester<R | Env, LE>((self) => Effect.provide(self, Layer.provideMerge(services, TestEnv)))
-
-export const sharedLayer = <R, LE>(services: Layer.Layer<R, LE>) => {
-  const runtime = ManagedRuntime.make(Layer.provideMerge(services, TestEnv))
-  afterAll(() => runtime.dispose())
-  return tester<R | Env, LE>((self) => Effect.flatMap(runtime.contextEffect, (context) => Effect.provide(self, context)))
-}
 
 const text = (lines: ReadonlyArray<unknown>): string => lines.map((line) => `${String(line)}\n`).join("")
 

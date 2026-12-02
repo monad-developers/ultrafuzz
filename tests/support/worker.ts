@@ -1,14 +1,14 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { chmodSync, lstatSync, mkdirSync, readFileSync, type Stats, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
-import { ByteSize, DateTime, Deferred, Duration, Effect, FileSystem, Layer, Option, PlatformError, Result } from "effect"
+import { DateTime, Duration, Effect, FileSystem, Layer } from "effect"
 import { c as createTar } from "tar"
-import * as HarnessAdapters from "../../src/harness-adapters"
 import { prepareHarness as prepareHarnessInEffect, WorkerEnvironment } from "../../src/harnesses"
-import { Stop, type StopSignal } from "../../src/runtime"
+import type { Stop } from "../../src/runtime"
 import { Subprocess } from "../../src/subprocess"
 import type { Harness, RunRecord, WorkerJob } from "../../src/types"
 import * as Worker from "../../src/worker"
+import { neverStopped } from "./stop"
 
 export const FIXTURE_KEY = "test-secret-never-publish"
 
@@ -22,7 +22,7 @@ export interface StagedRun {
   readonly syncCalls: string
 }
 
-export interface StagingPlan {
+interface StagingPlan {
   readonly harness?: Harness
   readonly afterVersion: (place: { readonly root: string; readonly raw: string }) => string
   readonly sources?: Readonly<Record<string, string>>
@@ -101,7 +101,7 @@ export const stagedRun = Effect.fn("stagedRun")(function*(plan: StagingPlan) {
   return staged
 })
 
-export interface TestLimits {
+interface TestLimits {
   readonly grace?: number
   readonly sync?: number
   readonly exit?: (code: number) => void
@@ -121,29 +121,7 @@ const limitsOf = (limits: TestLimits): Layer.Layer<never> =>
     }))
   )
 
-const listenForStopSignals = Effect.acquireRelease(
-  Effect.sync(() => {
-    const received = Deferred.makeUnsafe<StopSignal>()
-    const deliver = (signal: StopSignal) => (): void => {
-      Deferred.doneUnsafe(received, Effect.succeed(signal))
-    }
-    const listeners = { SIGTERM: deliver("SIGTERM"), SIGINT: deliver("SIGINT") }
-    process.on("SIGTERM", listeners.SIGTERM)
-    process.on("SIGINT", listeners.SIGINT)
-    return { received, listeners }
-  }),
-  ({ listeners }) =>
-    Effect.sync(() => {
-      process.off("SIGTERM", listeners.SIGTERM)
-      process.off("SIGINT", listeners.SIGINT)
-    })
-)
-
-export const StopSignalsOfThisProcess = Layer.succeed(Stop, Stop.of({ claim: Effect.map(listenForStopSignals, ({ received }) => received) }))
-
-const platform = Layer.mergeAll(BunFileSystem.layer, Subprocess.layer, StopSignalsOfThisProcess)
-
-export interface WorkerSetting {
+interface WorkerSetting {
   readonly limits?: TestLimits
   readonly stop?: Layer.Layer<Stop>
   readonly files?: Layer.Layer<FileSystem.FileSystem>
@@ -157,7 +135,7 @@ export const workerOn = Effect.fn("workerOn")((staged: Pick<StagedRun, "root" | 
       Layer.succeed(WorkerEnvironment, { PATH: `${staged.bin}:/usr/bin:/bin`, OPENROUTER_API_KEY: FIXTURE_KEY }),
       setting.files ?? BunFileSystem.layer,
       Subprocess.layer,
-      setting.stop ?? StopSignalsOfThisProcess
+      setting.stop ?? neverStopped
     )
   )
 )
@@ -165,50 +143,3 @@ export const workerOn = Effect.fn("workerOn")((staged: Pick<StagedRun, "root" | 
 export const preparedHarness = Effect.fn("preparedHarness")((staged: { readonly root: string; readonly job: WorkerJob }, key: string) =>
   prepareHarnessInEffect({ root: staged.root, job: staged.job, key })
 )
-
-export const runWorker = (root: string, limits: TestLimits = {}): Promise<RunRecord> =>
-  Effect.runPromise(Effect.provide(Worker.runWorker(root), Layer.mergeAll(limitsOf(limits), platform)))
-
-const onDisk = <A, E>(effect: Effect.Effect<A, E, FileSystem.FileSystem>): Promise<A> => Effect.runPromise(Effect.provide(effect, BunFileSystem.layer))
-
-export const prepareHarness = (root: string, job: WorkerJob, key: string) => onDisk(prepareHarnessInEffect({ root, job, key }))
-
-export const removeProjectCustomizations = (root: string): Promise<void> => onDisk(Worker.removeHarnessAutoDiscoveryInputs(root))
-
-const typeOf = (stat: Stats): FileSystem.File.Type => stat.isFile() ? "File" : stat.isDirectory() ? "Directory" : stat.isSymbolicLink() ? "SymbolicLink" : "Unknown"
-
-const infoOf = (stat: Stats): FileSystem.File.Info => ({
-  type: typeOf(stat),
-  mtime: Option.some(stat.mtime),
-  atime: Option.some(stat.atime),
-  birthtime: Option.some(stat.birthtime),
-  dev: BigInt(stat.dev),
-  ino: Option.some(BigInt(stat.ino)),
-  mode: stat.mode,
-  nlink: Option.some(BigInt(stat.nlink)),
-  uid: Option.some(stat.uid),
-  gid: Option.some(stat.gid),
-  rdev: Option.some(BigInt(stat.rdev)),
-  size: ByteSize.bytes(stat.size),
-  blksize: Option.some(ByteSize.bytes(stat.blksize)),
-  blocks: Option.some(BigInt(stat.blocks))
-})
-
-const refusedBySystem = (method: string) => (cause: unknown): PlatformError.PlatformError =>
-  PlatformError.systemError({ _tag: "Unknown", module: "FileSystem", method, cause })
-
-const FilesReadWithoutWaiting = FileSystem.layerNoop({
-  lstat: (path) => Effect.try({ try: () => infoOf(lstatSync(path)), catch: refusedBySystem("lstat") }),
-  readFileString: (path) => Effect.try({ try: () => readFileSync(path, "utf8"), catch: refusedBySystem("readFileString") })
-})
-
-export const nonemptyReport = (path: string): boolean => Effect.runSync(Effect.provide(Worker.nonemptyReport(path), FilesReadWithoutWaiting))
-
-export const deadlines = (start: number, end: number, configuredDuration = end - start): Worker.Deadlines =>
-  Result.getOrThrow(Worker.deadlines({ start, end, configuredDuration }))
-
-export const profileEnvironment = (name: Harness, fragment: HarnessAdapters.JsonObject): Record<string, string> =>
-  Result.getOrThrow(HarnessAdapters.profileEnvironment(name, fragment))
-
-export const codexPricingModelMatches = (selected: string, configs: ReadonlyArray<unknown>, observed: ReadonlyArray<string>): boolean =>
-  HarnessAdapters.codexPricingModelMatches({ selected, configs, observed })

@@ -39,10 +39,11 @@ import {
   withoutImage,
   withResources
 } from "./support/docker"
+import { workspaceWithSource } from "./support/cloud"
 import * as it from "./support/effect"
 import { engineWith } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
-import { temporaryDirectory, workspaceAt } from "./support/workspace"
+import { temporaryDirectory } from "./support/workspace"
 
 const live = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer, TestConsole.layer))
 
@@ -1191,21 +1192,11 @@ live("the executor that the application loads for docker runs the docker command
 const ENVIRONMENT = { ULTRAFUZZ_DOCKER_UNIT_KEY: KEY }
 
 const engineOnDocker = Effect.fn("engineOnDocker")(function*(resources: string) {
-  const fs = yield* FileSystem.FileSystem
-  const subprocess = yield* Subprocess
-  const root = yield* temporaryDirectory
-  const home = join(root, "home")
-  const source = join(root, "source")
-  yield* fs.makeDirectory(source)
-  yield* fs.writeFileString(join(source, "contract.sol"), "contract Example {}\n")
-  for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) {
-    expect((yield* subprocess.run(["git", ...args], { cwd: source })).ending).toEqual({ _tag: "Exited", code: 0 })
-  }
-  yield* (yield* workspaceAt(home)).init
-  yield* fs.writeFileString(
-    join(home, "ultrafuzz.toml"),
-    `[defaults]\nharness="opencode"\nmodel="provider/example"\naudit_profile="v2/pareto"\n[openrouter]\nkey_env="ULTRAFUZZ_DOCKER_UNIT_KEY"\n[docker]\n${resources}\ntimeout_seconds=3600\nimage="example/worker:1"\n[repositories.example]\nurl=${JSON.stringify(source)}\n`
-  )
+  const { home } = yield* workspaceWithSource({
+    tables: `[docker]\n${resources}\ntimeout_seconds=3600\nimage="example/worker:1"\n`,
+    results: "none",
+    keyVariable: "ULTRAFUZZ_DOCKER_UNIT_KEY"
+  })
   const { docker, executor } = yield* dockerHost()
   const executors = Layer.succeed(ExecutorRegistry, ExecutorRegistry.of({ get: () => Effect.succeed(executor) }))
   const services = yield* Layer.build(engineWith({ home, executors }))

@@ -79,7 +79,7 @@ interface OneExecutor {
 
 export const onExecutor = ({ home, executor, publisher, environment }: OneExecutor) => <A, E, R>(work: Effect.Effect<A, E, R>) =>
   work.pipe(
-    Effect.provide(engineWith(publisher === undefined ? { home, executors: only(executor) } : { home, executors: only(executor), publisher })),
+    Effect.provide(engineWith({ home, executors: only(executor), publisher })),
     Effect.provideService(HostEnvironment, environment ?? hostEnvironment)
   )
 

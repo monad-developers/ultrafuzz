@@ -8,7 +8,7 @@ import { PublicationFailed, Publisher } from "../../src/publish"
 import { ProcessExit } from "../../src/runtime"
 import type { RunRecord } from "../../src/types"
 import { printed } from "./effect"
-import { gitOfThisMachine } from "./platform-fakes"
+import { gitOfThisMachine } from "./engine"
 import { neverStopped } from "./stop"
 import { registryAt, temporaryDirectory, workspaceAt } from "./workspace"
 
@@ -100,7 +100,7 @@ const sectionOf = (help: string, title: string): ReadonlyArray<string> => {
   return start < 0 ? [] : lines.slice(start + 1, lines.indexOf("", start))
 }
 
-export interface DocumentedFlag {
+interface DocumentedFlag {
   readonly name: string
   readonly takesValue: boolean
 }

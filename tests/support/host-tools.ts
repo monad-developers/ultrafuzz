@@ -22,7 +22,7 @@ export const withEnvironment = Effect.fn("withEnvironment")(function*(values: Re
   )
 })
 
-export interface RecordedCall {
+interface RecordedCall {
   readonly args: ReadonlyArray<string>
   readonly cwd: string
   readonly input: string

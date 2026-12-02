@@ -11,6 +11,7 @@ import { type Executor, ExecutorRegistry, type Observation, WORKER_COMMAND } fro
 import { contextFreeDockerInstructions } from "../src/modal"
 import type { RunRecord, WorkerJob } from "../src/types"
 import { processOutput } from "./support/capture"
+import { workspaceWithSource } from "./support/cloud"
 import * as it from "./support/effect"
 import { engineWith } from "./support/engine"
 import {
@@ -31,7 +32,7 @@ import {
   type StoreFiles
 } from "./support/fake-modal"
 import * as TestTime from "./support/time"
-import { registryAt, temporaryDirectory, workspaceAt } from "./support/workspace"
+import { registryAt, temporaryDirectory } from "./support/workspace"
 
 const test = it.layer(BunFileSystem.layer)
 
@@ -1808,16 +1809,7 @@ test("a listing fails when a reader cannot reach its sandbox", () =>
 const KEY_VARIABLE = "ULTRAFUZZ_MODAL_UNIT_KEY"
 
 const workspaceWith = Effect.fn("workspaceWith")(function*(config: (source: string) => string) {
-  const root = yield* temporaryDirectory
-  const home = join(root, "home")
-  const source = join(root, "source")
-  const commit = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]
-  mkdirSync(source)
-  writeFileSync(join(source, "contract.sol"), "contract Example {}\n")
-  for (const args of [["init", "-q"], ["add", "."], commit]) {
-    expect(Bun.spawnSync(["git", ...args], { cwd: source, stdout: "ignore", stderr: "ignore" }).exitCode).toBe(0)
-  }
-  yield* (yield* workspaceAt(home)).init
+  const { home, source } = yield* workspaceWithSource()
   writeFileSync(join(home, "ultrafuzz.toml"), config(source))
   return home
 })
@@ -2170,6 +2162,11 @@ live("the test image of the Modal integration test passes the same check, and it
     expect(lstatSync(target).mode & 0o777).toBe(0o755)
     expect(Bun.spawnSync([target, "--version"]).stdout.toString()).toBe("0.0.0-test\n")
   }))
+
+plain("the instructions that a Modal image takes from a Dockerfile are its base and its RUN commands, without COPY and CMD", () => {
+  const dockerfile = "FROM debian:bookworm-slim\nRUN apt-get update \\\n && true\nCOPY dist/worker.js /opt/ultrafuzz/worker.js\nCMD [\"bun\"]\n"
+  expect(instructionsOf(dockerfile)).toEqual({ base: "debian:bookworm-slim", commands: ["RUN apt-get update   && true"] })
+})
 
 plain("comment lines, blank lines and the ENTRYPOINT are left out of the instructions for Modal", () => {
   expect(instructionsOf("# comment\nFROM debian:bookworm-slim\n\nENV A=1\nUSER root\nENTRYPOINT [\"sh\"]\n")).toEqual({ base: "debian:bookworm-slim", commands: ["ENV A=1", "USER root"] })

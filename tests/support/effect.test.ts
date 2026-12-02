@@ -86,21 +86,7 @@ describe("layer per test", () => {
     }))
 })
 
-describe("layer shared by a describe block", () => {
-  const withStore = it.sharedLayer(Store.layer)
-  withStore("first test builds it", () =>
-    Effect.gen(function*() {
-      yield* Store
-      expect(log.splice(0)).toEqual(["store closed", "store open"])
-    }))
-  withStore("second test reuses it", () =>
-    Effect.gen(function*() {
-      yield* Store
-      expect(log).toEqual([])
-    }))
-})
-
-test("the shared layer is released by afterAll", () => {
+test("the layer of the last test is closed when that test ends", () => {
   expect(log.splice(0)).toEqual(["store closed"])
 })
 
