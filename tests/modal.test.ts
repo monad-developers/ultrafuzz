@@ -92,6 +92,8 @@ const noticesOf = Effect.fn("noticesOf")(function*<A, E, R>(work: Effect.Effect<
   return { value, printed: (yield* it.printed).err.slice(before) }
 })
 
+const firstCause = (failure: unknown): unknown => Predicate.hasProperty(failure, "cause") ? firstCause(failure.cause) : failure
+
 const jobIn = (store: string): WorkerJob => JSON.parse(readFileSync(join(store, "job.json"), "utf8"))
 
 const expectReader = (box: FakeSandbox, volume = ID): void => {
@@ -294,7 +296,9 @@ test("a build request that Modal refuses fails at once with the words of Modal",
     const { executor, modal } = yield* modalWorld
     const refusal = grpcFailure(7, "PERMISSION_DENIED: no access to the app")
     modal.buildFailure = refusal
-    expect((yield* Effect.flip(executor.prepare(record()))).message).toBe(refusal.message)
+    const failure = yield* Effect.flip(executor.prepare(record()))
+    expect(failure.message).toBe(refusal.message)
+    expect(firstCause(failure)).toBe(refusal)
     expect(modal.builds).toHaveLength(1)
   }))
 
@@ -533,7 +537,9 @@ test("two prepares at the same time get the failure of the one build that they s
     const both = yield* Effect.forkChild(Effect.all(prepares, { concurrency: 2 }))
     yield* bothAtTheBuild(modal)
     build.answer()
-    expect((yield* Fiber.join(both)).map((failure) => failure.message)).toEqual([refusal.message, refusal.message])
+    const failures = yield* Fiber.join(both)
+    expect(failures.map((failure) => failure.message)).toEqual([refusal.message, refusal.message])
+    for (const failure of failures) expect(firstCause(failure)).toBe(refusal)
     expect(modal.builds).toHaveLength(1)
     modal.buildFailure = undefined
     yield* executor.prepare(record())
@@ -1018,7 +1024,9 @@ test("a request for the completion record that fails stays an error with its own
       modal.store(ID, { "complete.json": finished() })
       const { run } = modal.worker({ exit: 0 })
       modal.beforeStat = () => Promise.reject(fault)
-      expect((yield* Effect.flip(executor.observe(run))).message).toBe(fault.message)
+      const failure = yield* Effect.flip(executor.observe(run))
+      expect(failure.message).toBe(fault.message)
+      expect(firstCause(failure)).toBe(fault)
       expectReader(modal.helperAt(0))
     }
     expect((yield* it.printed).err).toBe("")
