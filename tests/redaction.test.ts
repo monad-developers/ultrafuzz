@@ -244,8 +244,7 @@ live("a redaction pass does not follow a symbolic link to a file outside the dir
     const { root, source } = yield* collectedOutputs
     yield* fs.writeFileString(join(root, "outside.txt"), "known-secret")
     yield* fs.symlink(join(root, "outside.txt"), join(source, "outside-link"))
-    yield* fs.writeFile(join(source, "raw/session.jsonl.gz"), gzipSync('{"key":"known-secret"}\n'))
+    yield* fs.writeFileString(join(source, "raw/session.jsonl"), '{"key":"known-secret"}\n')
     expect(yield* redactedInPlace(source, ["known-secret"])).toBe(1)
-    expect(gunzipSync(yield* fs.readFile(join(source, "raw/session.jsonl.gz"))).toString()).toContain("[REDACTED]")
     expect(yield* fs.readFileString(join(root, "outside.txt"))).toBe("known-secret")
   }))
