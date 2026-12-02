@@ -80,3 +80,42 @@ jobs:
             solc-select use 0.8.30 --always-install
             solc --version | grep -F "0.8.30+commit"
           '
+      - name: Fuzz a new Foundry project with Chimera and Recon as the unprivileged user
+        env:
+          FORGE_STD_COMMIT: ""
+          CHIMERA_COMMIT: ""
+          SETUP_HELPERS_COMMIT: ""
+        run: |
+          for commit in "$FORGE_STD_COMMIT" "$CHIMERA_COMMIT" "$SETUP_HELPERS_COMMIT"; do
+            if ! printf "%s\n" "$commit" | grep -Eqx "[0-9a-f]{40}"; then
+              echo "Set FORGE_STD_COMMIT, CHIMERA_COMMIT and SETUP_HELPERS_COMMIT of this step to full commits (40 hexadecimal digits)."
+              exit 1
+            fi
+          done
+          docker run --rm --user 10001:10001 --env HOME=/tmp/home --env FORGE_STD_COMMIT --env CHIMERA_COMMIT --env SETUP_HELPERS_COMMIT --workdir /tmp --entrypoint sh ultrafuzz-worker:ci -ec '
+            set -x
+            mkdir -p /tmp/home
+            forge init --no-git --offline /tmp/smoke
+            cd /tmp/smoke
+            test -f foundry.toml
+            test ! -e lib/forge-std
+            pinned() {
+              git init --quiet "lib/$1"
+              git -C "lib/$1" fetch --quiet --depth 1 "https://github.com/$2" "$3"
+              git -C "lib/$1" checkout --quiet FETCH_HEAD
+              git -C "lib/$1" submodule update --init --recursive --depth 1
+              test "$(git -C "lib/$1" rev-parse HEAD)" = "$3"
+            }
+            pinned forge-std foundry-rs/forge-std "$FORGE_STD_COMMIT"
+            pinned chimera Recon-Fuzz/chimera "$CHIMERA_COMMIT"
+            pinned setup-helpers Recon-Fuzz/setup-helpers "$SETUP_HELPERS_COMMIT"
+            recon-generate
+            find test -name CryticTester.sol | grep .
+            test -f echidna.yaml
+            test "$(git -C lib/chimera rev-parse HEAD)" = "$CHIMERA_COMMIT"
+            test "$(git -C lib/setup-helpers rev-parse HEAD)" = "$SETUP_HELPERS_COMMIT"
+            forge build
+            recon --help
+            recon fuzz --help
+            timeout 600 recon fuzz . --contract CryticTester --config echidna.yaml --test-limit 20000
+          '
