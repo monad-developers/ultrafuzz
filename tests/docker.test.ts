@@ -1,936 +1,1310 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, dirname, join } from "node:path";
-import { Header, c as createTar, t as listTar, x as extractTar, type HeaderData } from "tar";
-import * as BunFileSystem from "@effect/platform-bun/BunFileSystem";
-import { Effect } from "effect";
-import { initWorkspace } from "./support/workspace";
-import { executorOfTheApplication as loadExecutor, executorOfThisHost, executorOver, runnerOfThisHost, type DockerOptions, type DockerResult, type DockerRunner } from "./support/docker";
-import { DOCKERFILE_SHA256_LABEL as IMAGE_LABEL, READER_RUN_ID_LABEL as READER_LABEL, RUN_ID_LABEL as RUN_LABEL, RECORD_SCHEMA_LABEL as SCHEMA_LABEL, createArguments as argumentsOfCreate } from "../src/docker";
-import { unpackDockerCopy } from "../src/docker-archive";
-import { LaunchNotStarted, WORKER_COMMAND } from "../src/executor";
-import { engineOverPromiseExecutors as createEngine } from "./support/engine";
-import { settled } from "../src/reconciler";
-import { readRun } from "./support/workspace";
-import type { Config } from "../src/config";
-import type { RunRecord, WorkerJob } from "../src/types";
-import { runWorker } from "./support/worker";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { expect } from "bun:test"
+import { tmpdir } from "node:os"
+import { basename, dirname, join } from "node:path"
+import { Clock, Context, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, PlatformError } from "effect"
+import { TestConsole } from "effect/testing"
+import { applicationLayer } from "../src/application"
+import type { Config } from "../src/config"
+import { CleanupTimeLimit } from "../src/docker"
+import { type DockerAnswer, DockerCli, DockerClientFailed, type DockerCommand, DockerCommandNotFound } from "../src/docker-cli"
+import { Engine, HostEnvironment } from "../src/engine"
+import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, WORKER_COMMAND } from "../src/executor"
+import { settled } from "../src/reconciler"
+import { RunRegistry } from "../src/store"
+import { Subprocess } from "../src/subprocess"
+import type { RunRecord } from "../src/types"
+import {
+  CONTAINER_ID,
+  dockerHost,
+  dockerRun,
+  type DockerCall,
+  executorOver,
+  exited,
+  exits,
+  fileOfStdin,
+  fileOfStdout,
+  KEY,
+  listing,
+  NAME,
+  OTHER_RUN,
+  packageRoot,
+  RUN,
+  type Script,
+  stagedRun,
+  tarEntry,
+  tarOf,
+  tarWithFile,
+  textOfRegularFiles,
+  withoutImage,
+  withResources
+} from "./support/docker"
+import * as it from "./support/effect"
+import { engineWith } from "./support/engine"
+import { withEnvironment } from "./support/host-tools"
+import { temporaryDirectory, workspaceAt } from "./support/workspace"
 
-const temporary: string[] = [];
-const saved = { path: process.env.PATH, key: process.env.OPENROUTER_API_KEY };
-afterEach(() => {
-  for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
-  for (const [name, value] of [["PATH", saved.path], ["OPENROUTER_API_KEY", saved.key]] as const) {
-    if (value === undefined) delete process.env[name]; else process.env[name] = value;
-  }
-  delete process.env.ULTRAFUZZ_DOCKER_UNIT_KEY;
-});
-async function notices(action: () => Promise<unknown>): Promise<string> {
-  const write = process.stderr.write; let printed = "";
-  process.stderr.write = ((chunk: string) => { printed += chunk; return true; }) as typeof process.stderr.write;
-  try { await action(); } finally { process.stderr.write = write; }
-  return printed;
-}
-const scratch = (): string => { const path = mkdtempSync(join(tmpdir(), "ultrafuzz-docker-test-")); temporary.push(path); return path; };
-const createArguments = (id: string, docker: Parameters<typeof argumentsOfCreate>[0]["docker"], image: string) => argumentsOfCreate({ id, docker, image });
-const unpack = (archive: string, destination: string, top: string, _partsAboveTheDestination: 1) => Effect.runPromise(Effect.provide(unpackDockerCopy({ archive, destination, copied: { _tag: "Directory", name: top } }), BunFileSystem.layer));
+const live = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer, TestConsole.layer))
 
-const id = "20261103-120000-aabbccdd", other = "20261103-130000-11223344";
-const key = "test-key-that-must-stay-out-of-every-argument";
-const containerId = "c0ffee".repeat(10) + "abcd";
+const OTHER_NAME = `ultrafuzz-${OTHER_RUN}`
+const COMPLETION_RECORD = `${NAME}:/run-data/complete.json`
+const NO_DOCKER_COMMAND = "The docker command was not found. Install Docker Engine and make sure docker is on PATH, or use another executor (--executor modal)."
+const NEVER_STARTS = exits({ code: 125, stderr: "Error response from daemon: failed to create task" })
+const MEBIBYTE = 1024 * 1024
 
-function record(changes: Partial<RunRecord> = {}, run = id): RunRecord {
-  return {
-    schema: "ultrafuzz.run.v2", id: run, label: "baseline", ultrafuzz_version: "0.2.0",
-    source: { repository: "https://github.com/example/source", commit: "a".repeat(40) },
-    profile: { name: "v2/pareto", sha256: "b".repeat(64) }, harness: { name: "opencode", model: "example/model" },
-    state: "launching", status: "pending", end: null, exit_code: null, created_at: "2026-11-03T12:00:00Z", started_at: null, finished_at: null, last_observed_at: null, session_id: null, continuation: null, inputs: [], omitted: [],
-    usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
-    executor: { name: "docker", cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "example/worker:1", container_name: `ultrafuzz-${run}`, volume_name: `ultrafuzz-${run}`, runtime_id: null },
-    collection: { state: "pending", path: null, report: null },
-    publication: { state: "disabled", repository: null, branch: `ultrafuzz/${run}`, path: `attempts/baseline/runs/${run}`, pr_url: null },
-    ...changes,
-  };
-}
-const withoutImage = (run = id): RunRecord => {
-  const value = record({}, run);
-  delete value.executor.image;
-  return value;
-};
+const finished = dockerRun({ state: "finished", status: "succeeded", end: "completed", exit_code: 0 })
 
-function entry(header: HeaderData, body = ""): Buffer {
-  const data = Buffer.from(body), block = Buffer.alloc(512);
-  new Header({ mode: 0o600, uid: 10001, gid: 10001, mtime: new Date(0), type: "File", ...header, size: data.length }).encode(block, 0);
-  return Buffer.concat([block, data, Buffer.alloc((512 - data.length % 512) % 512)]);
-}
-const archive = (...entries: Buffer[]): Buffer => Buffer.concat([...entries, Buffer.alloc(1024)]);
-const fileArchive = (name: string, value: unknown): Buffer => archive(entry({ path: name }, typeof value === "string" ? value : JSON.stringify(value)));
-
-function listing(directory: string, prefix = ""): string[] {
-  return readdirSync(join(directory, prefix), { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name)).flatMap(item => {
-    const path = prefix ? `${prefix}/${item.name}` : item.name;
-    return item.isDirectory() ? [`${path}/`, ...listing(directory, path)] : [path];
-  });
-}
-function contents(directory: string): string {
-  return listing(directory).filter(path => !path.endsWith("/") && lstatSync(join(directory, path)).isFile()).map(path => readFileSync(join(directory, path), "latin1")).join("\n");
-}
-
-class FakeDocker {
-  calls: Array<{ args: string[]; options?: DockerOptions | undefined }> = [];
-  info: Partial<DockerResult> = { stdout: "8 16777216000 linux\n" };
-  images = new Set<string>(["example/worker:1"]);
-  containers = new Map<string, { id: string; status: string; exit: number; run: string; volume?: string }>();
-  volumes = new Map<string, string>();
-  store = new Map<string, Buffer>();
-  start: Partial<DockerResult> = {};
-  started = "running";
-  uploads: Array<{ target: string; files: string[]; text: string; owners: string[]; job?: WorkerJob; run?: RunRecord }> = [];
-  builds: Array<{ files: string[]; dockerfile: string }> = [];
-  failing = new Map<string, Partial<DockerResult>>();
-  missing = false;
-  loads = true;
-
-  verbs(): string[] { return this.calls.map(call => ["container", "volume", "image"].includes(call.args[0]!) ? call.args.slice(0, 2).join(" ") : call.args[0]!); }
-  find(verb: string) { return this.calls.filter((_, index) => this.verbs()[index] === verb); }
-
-  runner: DockerRunner = async (args, options) => {
-    this.calls.push({ args: [...args], options });
-    if (this.missing) throw Object.assign(new Error("spawn docker ENOENT"), { code: "ENOENT" });
-    const answer = this.answer(args, options);
-    return { code: 0, stdout: "", stderr: "", ...answer };
-  };
-
-  private answer(args: string[], options?: DockerOptions): Partial<DockerResult> {
-    const verb = ["container", "volume", "image"].includes(args[0]!) ? args.slice(0, 2).join(" ") : args[0]!;
-    if (this.failing.has(verb)) return this.failing.get(verb)!;
-    const last = args.at(-1)!, label = (name: string) => args.find(arg => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? "";
-    switch (verb) {
-      case "info": return this.info;
-      case "image inspect": return this.images.has(last) ? { stdout: "sha256:1\n" } : { code: 1, stderr: `Error response from daemon: No such image: ${last}` };
-      case "pull": this.images.add(last); return {};
-      case "build":
-        this.builds.push({ files: listing(last), dockerfile: readFileSync(join(last, "Dockerfile"), "utf8") });
-        if (this.loads) this.images.add(args[args.indexOf("--tag") + 1]!);
-        return {};
-      case "volume create": this.volumes.set(last, label(RUN_LABEL)); return { stdout: `${last}\n` };
-      case "volume inspect": return this.volumes.has(last) ? { stdout: `${this.volumes.get(last)}\n` } : { code: 1, stderr: `Error response from daemon: get ${last}: no such volume` };
-      case "volume ls": {
-        const filter = args[args.indexOf("--filter") + 1]!.replace(/^label=/, ""), [name, value] = filter.split("=");
-        expect(name).toBe(RUN_LABEL);
-        return { stdout: [...this.volumes].filter(([, run]) => run && (!value || run === value)).map(([volume, run]) => `${volume} ${run}`).join("\n") };
-      }
-      case "volume rm": return this.volumes.delete(last) ? {} : { code: 1, stderr: "no such volume" };
-      case "create": {
-        const name = args[args.indexOf("--name") + 1]!, reader = label(READER_LABEL);
-        if (this.containers.has(name)) return { code: 1, stderr: `Conflict. The container name "/${name}" is already in use` };
-        const volume = args[args.indexOf("--mount") + 1]!.match(/source=([^,]+),/)![1]!;
-        this.containers.set(name, { id: reader ? `reader-${name}` : containerId, status: "created", exit: 0, run: label(RUN_LABEL), volume });
-        return { stdout: `${reader ? `reader-${name}` : containerId}\n` };
-      }
-      case "start": this.containers.get(last)!.status = this.started; return { stdout: `${last}\n`, ...this.start };
-      case "container inspect": {
-        const container = this.containers.get(last);
-        return container ? { stdout: `${container.id} ${container.status} ${container.exit} ${container.run}\n` } : { code: 1, stderr: `Error response from daemon: No such container: ${last}` };
-      }
-      case "cp": {
-        if (last === "-") {
-          const [name, path] = args[1]!.split(":") as [string, string];
-          const container = this.containers.get(name);
-          if (!container) return { code: 1, stderr: `Error response from daemon: No such container: ${name}` };
-          const bytes = this.store.get(`${container.volume}:${path}`);
-          if (!bytes) return { code: 1, stderr: `Error response from daemon: Could not find the file ${path} in container ${name}` };
-          writeFileSync(options!.output!, bytes);
-          return {};
-        }
-        expect(args[1]).toBe("-");
-        const local = scratch(), owners = new Set<string>();
-        listTar({ file: options!.input!, sync: true, onReadEntry: item => { owners.add(`${item.uid ?? 0}:${item.gid ?? 0}`); } });
-        extractTar({ file: options!.input!, cwd: local, sync: true });
-        const read = (name: string) => existsSync(join(local, name)) ? JSON.parse(readFileSync(join(local, name), "utf8")) : undefined;
-        this.uploads.push({ target: last, files: listing(local), text: contents(local), owners: [...owners], job: read("job.json"), run: read("run.json") });
-        return {};
-      }
-      case "rm": return this.containers.delete(last) ? {} : { code: 1, stderr: `Error response from daemon: No such container: ${last}` };
-      case "exec": case "stop": return {};
-    }
-    throw new Error(`The fake Docker has no answer for: ${args.join(" ")}`);
-  }
-
-  finished(run: RunRecord, complete: RunRecord | null, outputs?: Buffer, exit = 0): void {
-    if (run.executor.name !== "docker") throw new Error("not a Docker run");
-    const volume = run.executor.volume_name;
-    this.containers.set(run.executor.container_name, { id: containerId, status: "exited", exit, run: run.id, volume });
-    this.volumes.set(volume, run.id);
-    if (complete) this.store.set(`${volume}:/run-data/complete.json`, fileArchive("complete.json", complete));
-    if (outputs) this.store.set(`${volume}:/run-data/outputs`, outputs);
-  }
-}
-
-function packageRoot(dockerfile = "FROM scratch\n"): string {
-  const root = scratch();
-  writeFileSync(join(root, "Dockerfile"), dockerfile);
-  mkdirSync(join(root, "dist")); writeFileSync(join(root, "dist/worker.js"), "// worker bundle\n");
-  mkdirSync(join(root, "plugins")); writeFileSync(join(root, "plugins/guard.js"), "// plugin\n");
-  writeFileSync(join(root, "secret.env"), "must not enter the build context\n");
-  return root;
-}
-function staging(run: RunRecord): string {
-  const directory = join(scratch(), "staging");
-  mkdirSync(join(directory, "profile/skills"), { recursive: true }); mkdirSync(join(directory, "reference/notes"), { recursive: true });
-  writeFileSync(join(directory, "source.tar.gz"), "archive");
-  writeFileSync(join(directory, "prompt.txt"), "Audit the source.");
-  writeFileSync(join(directory, "profile/skills/SKILL.md"), "skill", { mode: 0o600 });
-  writeFileSync(join(directory, "reference/notes/a.md"), "note");
-  symlinkSync("a.md", join(directory, "reference/notes/link.md"));
-  const job: WorkerJob = { record: run, deadline_at: "2000-01-01T00:00:00.000Z", workspace: "/run-data/workspace", output_dir: "/run-data/outputs", profile_dir: "/run-data/profile", reference_dir: "/run-data/reference", prompt_path: "/run-data/prompt.txt" };
-  writeFileSync(join(directory, "job.json"), JSON.stringify(job));
-  return directory;
-}
-function setup(dockerfile?: string) {
-  const docker = new FakeDocker(), root = packageRoot(dockerfile);
-  return { docker, root, executor: executorOver(docker.runner, root) };
-}
 const config: Config = {
   defaults: { executor: "docker", harness: "opencode", model: "example/model", audit_profile: "v2/pareto" },
   docker: { cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "example/worker:1" },
-  openrouter: { key_env: "EXAMPLE_KEY" }, repositories: {},
-};
+  openrouter: { key_env: "EXAMPLE_KEY" },
+  repositories: {}
+}
 
-describe("launch", () => {
-  test("creates one labelled volume and one detached container with exact arguments", async () => {
-    const { docker, executor } = setup(), run = record(), stage = staging(run);
-    const before = Date.now();
-    expect(await executor.launch(run, stage, key)).toBe(containerId);
-    expect(docker.verbs()).toEqual(["info", "image inspect", "volume create", "create", "cp", "cp", "start"]);
-    expect(docker.find("volume create")[0]!.args).toEqual(["volume", "create", "--label", `${RUN_LABEL}=${id}`, "--label", `${SCHEMA_LABEL}=ultrafuzz.run.v2`, `ultrafuzz-${id}`]);
-    const create = docker.find("create")[0]!;
-    expect(create.args).toEqual([
-      "create", "--name", `ultrafuzz-${id}`,
-      "--label", `ultrafuzz.run=${id}`, "--label", "ultrafuzz.schema=ultrafuzz.run.v2",
-      "--mount", `type=volume,source=ultrafuzz-${id},target=/run-data`,
-      "--cpus", "2", "--memory", "4096m",
-      "--env", "OPENROUTER_API_KEY",
-      "--user", "0:0", "--workdir", "/run-data", "--init", "--stop-timeout", "300",
-      "--entrypoint", "timeout", "example/worker:1",
-      "-s", "TERM", "-k", "300", "3720", ...WORKER_COMMAND,
-    ]);
-    expect(create.options?.env).toEqual({ OPENROUTER_API_KEY: key });
-    expect(docker.calls.filter(call => call.options?.env)).toHaveLength(1);
-    expect(docker.find("start")[0]!.args).toEqual(["start", `ultrafuzz-${id}`]);
-    expect(docker.containers.get(`ultrafuzz-${id}`)!.status).toBe("running");
+const launchOf = Effect.fn("launchOf")(function*(executor: Executor, record: RunRecord) {
+  return yield* executor.launch({ record, stagingDirectory: yield* stagedRun(record), apiKey: KEY })
+})
 
-    const [inputs, start] = docker.uploads;
-    expect(docker.find("cp").map(call => call.args)).toEqual([["cp", "-", `ultrafuzz-${id}:/run-data`], ["cp", "-", `ultrafuzz-${id}:/run-data`]]);
-    expect(docker.find("cp")[0]!.options).toEqual({ input: `${stage}.tar` });
-    expect(existsSync(`${stage}.tar`)).toBe(false);
-    expect(existsSync(docker.find("cp")[1]!.options!.input!)).toBe(false);
-    const startArchive = docker.find("cp")[1]!.options!.input!;
-    expect(dirname(startArchive)).not.toBe(tmpdir());
-    expect(dirname(dirname(startArchive))).toBe(tmpdir());
-    expect(basename(dirname(startArchive))).toMatch(/^ultrafuzz-start-.{6}$/);
-    expect(existsSync(dirname(startArchive))).toBe(false);
-    expect(docker.uploads.map(upload => upload.owners)).toEqual([["0:0"], ["0:0"]]);
-    expect(inputs!.files).toEqual(["job.json", "profile/", "profile/skills/", "profile/skills/SKILL.md", "prompt.txt", "reference/", "reference/notes/", "reference/notes/a.md", "reference/notes/link.md", "runtime/", "runtime/plugins/", "runtime/plugins/guard.js", "runtime/worker.js", "source.tar.gz"]);
-    expect(start!.files).toEqual(["job.json", "run.json"]);
-    expect(Date.parse(start!.job!.deadline_at)).toBeGreaterThanOrEqual(before + 3600_000);
-    expect(start!.job!.record.state).toBe("launching");
-    expect(start!.run).toEqual(start!.job!.record);
-    expect(lstatSync(join(stage, "profile/skills/SKILL.md")).mode & 0o777).toBe(0o644);
-  });
+const argsOf = (calls: ReadonlyArray<DockerCall>): ReadonlyArray<ReadonlyArray<string>> => calls.map((call) => call.args)
 
-  test("gives the container no privilege, no Docker socket and no host directory", async () => {
-    const { docker, executor } = setup(), run = record();
-    await executor.launch(run, staging(run), key);
+const errorLinesOf = Effect.fn("errorLinesOf")(function*<A, E, R>(action: Effect.Effect<A, E, R>) {
+  const before = (yield* TestConsole.errorLines).length
+  const result = yield* action
+  return { result, lines: (yield* TestConsole.errorLines).slice(before).map(String) }
+})
+
+const statOf = Effect.fn("statOf")(function*(path: string) {
+  const info = yield* (yield* FileSystem.FileSystem).lstat(path)
+  return { type: info.type, mode: info.mode & 0o7777, links: Option.getOrUndefined(info.nlink), inode: Option.getOrUndefined(info.ino), size: Number(info.size) }
+})
+
+live("a launch makes a labelled volume and a container that mounts only it, gives the key to the client that creates the container and to no other, and starts it", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    expect(yield* launchOf(executor, dockerRun())).toBe(CONTAINER_ID)
+    expect(docker.verbs()).toEqual(["info", "image inspect", "volume create", "create", "cp", "cp", "start"])
+    expect(argsOf(docker.find("volume create"))).toEqual([["volume", "create", "--label", `ultrafuzz.run=${RUN}`, "--label", "ultrafuzz.schema=ultrafuzz.run.v2", NAME]])
+    expect(docker.calls.filter((call) => call.clientEnvironment !== undefined)).toEqual([{
+      args: [
+        "create",
+        "--name",
+        NAME,
+        "--label",
+        `ultrafuzz.run=${RUN}`,
+        "--label",
+        "ultrafuzz.schema=ultrafuzz.run.v2",
+        "--mount",
+        `type=volume,source=${NAME},target=/run-data`,
+        "--cpus",
+        "2",
+        "--memory",
+        "4096m",
+        "--env",
+        "OPENROUTER_API_KEY",
+        "--user",
+        "0:0",
+        "--workdir",
+        "/run-data",
+        "--init",
+        "--stop-timeout",
+        "300",
+        "--entrypoint",
+        "timeout",
+        "example/worker:1",
+        "-s",
+        "TERM",
+        "-k",
+        "300",
+        "3720",
+        ...WORKER_COMMAND
+      ],
+      clientEnvironment: { OPENROUTER_API_KEY: KEY }
+    }])
+    expect(argsOf(docker.find("start"))).toEqual([["start", NAME]])
+    expect(docker.containers.get(NAME)?.status).toBe("running")
+  }))
+
+live("a launch uploads the staged inputs and then the job with a new deadline, as archives owned by root, and leaves no archive on the host", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    const stagingDirectory = yield* stagedRun(run)
+    const before = yield* Clock.currentTimeMillis
+    yield* executor.launch({ record: run, stagingDirectory, apiKey: KEY })
+    const [inputs, start] = docker.uploads
+    const [, copyOfStart] = docker.find("cp")
+    const startArchive = fileOfStdin(copyOfStart)
+    expect(docker.find("cp")).toEqual([
+      { args: ["cp", "-", `${NAME}:/run-data`], stdin: { file: `${stagingDirectory}.tar` } },
+      { args: ["cp", "-", `${NAME}:/run-data`], stdin: { file: startArchive } }
+    ])
+    expect(dirname(dirname(startArchive))).toBe(tmpdir())
+    expect(basename(dirname(startArchive))).toMatch(/^ultrafuzz-start-.{6}$/)
+    expect([yield* fs.exists(`${stagingDirectory}.tar`), yield* fs.exists(startArchive), yield* fs.exists(dirname(startArchive))]).toEqual([false, false, false])
+    expect(docker.uploads.map((upload) => upload.owners)).toEqual([["0:0"], ["0:0"]])
+    expect(inputs?.files).toEqual([
+      "job.json",
+      "profile/",
+      "profile/skills/",
+      "profile/skills/SKILL.md",
+      "prompt.txt",
+      "reference/",
+      "reference/notes/",
+      "reference/notes/a.md",
+      "reference/notes/link.md",
+      "runtime/",
+      "runtime/plugins/",
+      "runtime/plugins/guard.js",
+      "runtime/worker.js",
+      "source.tar.gz"
+    ])
+    expect(start?.files).toEqual(["job.json", "run.json"])
+    expect(Date.parse(start?.job?.deadline_at ?? "")).toBeGreaterThanOrEqual(before + 3600_000)
+    expect(start?.job?.record.state).toBe("launching")
+    expect(start?.run).toEqual(start?.job?.record)
+    expect((yield* statOf(join(stagingDirectory, "profile/skills/SKILL.md"))).mode).toBe(0o644)
+  }))
+
+live("a launch gives the container no privilege, no Docker socket and no host directory", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    yield* launchOf(executor, dockerRun())
     for (const { args } of docker.calls) {
-      const line = args.join(" ");
-      expect(line).not.toContain("--privileged");
-      expect(line).not.toContain("docker.sock");
-      expect(line).not.toContain("--cap-add");
-      expect(line).not.toContain("--pid");
-      expect(line).not.toContain("--network");
-      expect(line).not.toContain("type=bind");
-      expect(args).not.toContain("-v");
-      expect(args).not.toContain("--volume");
-      expect(args).not.toContain("--rm");
+      const line = args.join(" ")
+      for (const word of ["--privileged", "docker.sock", "--cap-add", "--pid", "--network", "type=bind"]) expect(line).not.toContain(word)
+      for (const flag of ["-v", "--volume", "--rm"]) expect(args).not.toContain(flag)
     }
-    expect(docker.find("create")[0]!.args.filter(arg => arg === "--mount")).toHaveLength(1);
-  });
+    expect(docker.find("create")[0]?.args.filter((arg) => arg === "--mount")).toHaveLength(1)
+  }))
 
-  test("the key is in no argument, no label and no uploaded file", async () => {
-    const { docker, executor } = setup(), run = record();
-    await executor.launch(run, staging(run), key);
-    await executor.observe(run);
-    await executor.cancel(run);
-    expect(JSON.stringify(docker.calls.map(call => call.args))).not.toContain(key);
-    expect(JSON.stringify(docker.calls.map(call => call.args))).not.toContain("OPENROUTER_API_KEY=");
-    for (const upload of docker.uploads) expect(upload.text).not.toContain(key);
-    expect(docker.uploads.map(upload => upload.text).join("")).toContain("Audit the source.");
-  });
+live("the key is in no argument, no label and no uploaded file of a launch, a status check and a cancel", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    yield* launchOf(executor, run)
+    yield* executor.observe(run)
+    yield* executor.cancel(run)
+    const everyArgument = JSON.stringify(argsOf(docker.calls))
+    expect(everyArgument).not.toContain(KEY)
+    expect(everyArgument).not.toContain("OPENROUTER_API_KEY=")
+    for (const upload of docker.uploads) expect(upload.text).not.toContain(KEY)
+    expect(docker.uploads.map((upload) => upload.text).join("")).toContain("Audit the source.")
+  }))
 
-  test("builds the Dockerfile once for each content, from a context with only the runtime", async () => {
-    const { docker, root, executor } = setup("FROM scratch\n# one\n"), run = withoutImage();
-    expect(await notices(() => executor.launch(run, staging(run), key))).toContain("Building worker image ultrafuzz-worker:");
-    const build = docker.find("build")[0]!, tag = build.args[build.args.indexOf("--tag") + 1]!;
-    expect(tag).toMatch(/^ultrafuzz-worker:[a-f0-9]{16}$/);
-    expect(build.args.slice(0, 5)).toEqual(["build", "--tag", tag, "--label", expect.stringMatching(new RegExp(`^${IMAGE_LABEL}=${tag.split(":")[1]}[a-f0-9]{48}$`))]);
-    expect(build.args).toHaveLength(6);
-    expect(build.options).toEqual({ show: true });
-    expect(docker.builds[0]).toEqual({ files: ["dist/", "dist/worker.js", "Dockerfile", "plugins/", "plugins/guard.js"], dockerfile: "FROM scratch\n# one\n" });
-    expect(existsSync(build.args.at(-1)!)).toBe(false);
-    expect(docker.find("create")[0]!.args).toContain(tag);
-    expect(docker.verbs().slice(0, 4)).toEqual(["info", "image inspect", "build", "image inspect"]);
+live("a run without a configured image builds the Dockerfile of the package, from a context that holds only the runtime, and says so", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost("FROM scratch\n# one\n")
+    yield* launchOf(executor, withoutImage())
+    const [build] = docker.find("build")
+    const tag = build?.args[2] ?? ""
+    const context = build?.args.at(-1) ?? ""
+    expect(tag).toMatch(/^ultrafuzz-worker:[a-f0-9]{16}$/)
+    expect(build).toEqual({
+      args: ["build", "--tag", tag, "--label", expect.stringMatching(new RegExp(`^ultrafuzz\\.dockerfile=${tag.split(":")[1]}[a-f0-9]{48}$`)), context],
+      stdout: { _tag: "ShownOnStderr" }
+    })
+    expect(yield* TestConsole.errorLines).toEqual([`Building worker image ${tag}. The first build can take a long time.`])
+    expect(docker.builds).toEqual([{ files: ["dist/", "dist/worker.js", "Dockerfile", "plugins/", "plugins/guard.js"], dockerfile: "FROM scratch\n# one\n" }])
+    expect(yield* fs.exists(context)).toBe(false)
+    expect(docker.find("create")[0]?.args).toContain(tag)
+    expect(docker.verbs().slice(0, 4)).toEqual(["info", "image inspect", "build", "image inspect"])
+  }))
 
-    const again = withoutImage(other);
-    await executor.launch(again, staging(again), key);
-    expect(docker.find("build")).toHaveLength(1);
-    writeFileSync(join(root, "Dockerfile"), "FROM scratch\n# two\n");
-    docker.containers.clear();
-    await notices(() => executor.prepare(again));
-    expect(docker.find("build")).toHaveLength(2);
-    expect(docker.find("build")[1]!.args[2]).not.toBe(tag);
+live("the image of a Dockerfile is built once, and a Dockerfile with other content gets an image with another tag", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, root, executor } = yield* dockerHost("FROM scratch\n# one\n")
+    yield* launchOf(executor, withoutImage())
+    yield* launchOf(executor, withoutImage(OTHER_RUN))
+    expect(docker.find("build")).toHaveLength(1)
+    yield* fs.writeFileString(join(root, "Dockerfile"), "FROM scratch\n# two\n")
+    yield* executor.prepare(withoutImage(OTHER_RUN))
+    const tags = docker.find("build").map((build) => build.args[2])
+    expect(tags).toHaveLength(2)
+    expect(tags[1]).not.toBe(tags[0])
+  }))
 
-    docker.images.clear(); docker.loads = false;
-    await notices(async () => { await expect(executor.prepare(again)).rejects.toThrow("is not in the local image store"); });
-    docker.loads = true; docker.failing.set("build", { code: 1 });
-    await notices(async () => { await expect(executor.prepare(again)).rejects.toThrow("docker build failed (exit 1). The output of docker is above."); });
-  });
+live("a build that ends well and leaves no image in the local store is an error that names the builder", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.daemon.buildLoadsImage = false
+    const failure = yield* Effect.flip(executor.prepare(withoutImage()))
+    expect(failure.message).toBe(
+      `docker build finished, but image ${docker.find("build")[0]?.args[2]} is not in the local image store. Use the default docker builder, or set image under [docker] in ultrafuzz.toml.`
+    )
+  }))
 
-  test("a configured image is used as it is, and pulled only when it is absent", async () => {
-    const { docker, executor } = setup(), run = record();
-    await executor.prepare(run);
-    expect(docker.verbs()).toEqual(["info", "image inspect"]);
-    docker.images.clear();
-    expect(await notices(() => executor.prepare(run))).toBe("Pulling worker image example/worker:1.\n");
-    expect(docker.find("pull")[0]).toEqual({ args: ["pull", "example/worker:1"], options: { show: true } });
-    expect(docker.find("build")).toHaveLength(0);
-    docker.images.clear(); docker.failing.set("pull", { code: 1 });
-    await notices(async () => { await expect(executor.prepare(run)).rejects.toThrow("docker pull example/worker:1 failed (exit 1). Check image under [docker] in ultrafuzz.toml."); });
-  });
+live("a configured image is used as it is, and pulled with its output shown only when the local store does not have it", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    yield* executor.prepare(dockerRun())
+    expect(docker.verbs()).toEqual(["info", "image inspect"])
+    docker.images.clear()
+    yield* executor.prepare(dockerRun())
+    expect(yield* TestConsole.errorLines).toEqual(["Pulling worker image example/worker:1."])
+    expect(docker.find("pull")).toEqual([{ args: ["pull", "example/worker:1"], stdout: { _tag: "ShownOnStderr" } }])
+    expect(docker.find("build")).toHaveLength(0)
+  }))
 
-  test("a missing docker command and a silent daemon give clear errors", async () => {
-    const { docker, executor } = setup(), run = record();
-    docker.missing = true;
-    for (const operation of [() => executor.prepare(run), () => executor.launch(run, staging(run), key), () => executor.observe(run), () => executor.cancel(run), () => executor.download(run, join(scratch(), "out")), () => executor.recover(config)]) {
-      await expect(operation()).rejects.toThrow("The docker command was not found. Install Docker Engine and make sure docker is on PATH");
+const withoutDockerCommand = Layer.succeed(
+  DockerCli,
+  DockerCli.of({ run: () => Effect.fail(new DockerCommandNotFound()), startAndLeaveRunning: () => Effect.fail(new DockerCommandNotFound()) })
+)
+
+live("on a host without the docker command each operation fails with the advice to install Docker or to use another executor", () =>
+  Effect.gen(function*() {
+    const executor = yield* executorOver(withoutDockerCommand, yield* packageRoot())
+    const run = dockerRun()
+    const failures = [
+      yield* Effect.flip(executor.prepare(run)),
+      yield* Effect.flip(launchOf(executor, run)),
+      yield* Effect.flip(executor.observe(run)),
+      yield* Effect.flip(executor.cancel(run)),
+      yield* Effect.flip(executor.downloadOutputs({ record: run, destination: join(yield* temporaryDirectory, "out") })),
+      yield* Effect.flip(executor.recoverRecords({ config }))
+    ]
+    expect(failures.map((failure) => failure.message)).toEqual(Array.from({ length: 6 }, () => NO_DOCKER_COMMAND))
+  }))
+
+live("a daemon that does not answer is named as the cause, for docker info that fails or prints no capacity and for a refused socket, and nothing is created", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    const silent = "The Docker daemon did not answer. Start Docker, and check that this user may use it. Docker said: "
+    const refusedConnection = "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?"
+    const refusedSocket = "permission denied while trying to connect to the Docker daemon socket"
+    docker.scripts.set("info", exits({ code: 1, stderr: refusedConnection }))
+    expect((yield* Effect.flip(executor.prepare(run))).message).toBe(`${silent}${refusedConnection}`)
+    docker.scripts.set("info", exits({ stdout: "0 0 \n" }))
+    expect((yield* Effect.flip(launchOf(executor, run))).message).toBe(`${silent}Cannot connect to the Docker daemon (docker info printed: 0 0)`)
+    docker.scripts.set("container inspect", exits({ code: 1, stderr: refusedSocket }))
+    expect((yield* Effect.flip(executor.observe(run))).message).toBe(`${silent}${refusedSocket}`)
+    expect(docker.volumes.size + docker.containers.size).toBe(0)
+  }))
+
+live("a host with fewer CPUs or less memory than the run asks for, or with containers of another system, is refused after docker info and before anything else", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    const tooLittleMemory = "The Docker host has 2048 MiB of memory, but the run asks for 4096 MiB. Lower memory_mib under [docker] in ultrafuzz.toml."
+    docker.scripts.set("info", exits({ stdout: "1 16777216000 linux\n" }))
+    const tooFewCpus = yield* Effect.flip(launchOf(executor, run))
+    expect(tooFewCpus).toBeInstanceOf(LaunchNotStarted)
+    expect(tooFewCpus.message).toBe("The Docker host has 1 CPUs, but the run asks for 2. Lower cpu under [docker] in ultrafuzz.toml.")
+    docker.scripts.set("info", exits({ stdout: "8 2147483648 linux\n" }))
+    expect((yield* Effect.flip(launchOf(executor, run))).message).toBe(tooLittleMemory)
+    expect((yield* Effect.flip(executor.prepare(run))).message).toBe(tooLittleMemory)
+    docker.scripts.set("info", exits({ stdout: "8 16777216000 windows\n" }))
+    expect((yield* Effect.flip(executor.prepare(run))).message).toBe("This Docker Engine runs windows containers. Ultrafuzz needs Linux containers.")
+    expect(docker.verbs().every((verb) => verb === "info")).toBe(true)
+  }))
+
+live("an answer of docker info without an operating system is refused in the words that name it undefined", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.scripts.set("info", exits({ stdout: "8 16777216000\n" }))
+    expect((yield* Effect.flip(executor.prepare(dockerRun()))).message).toBe("This Docker Engine runs undefined containers. Ultrafuzz needs Linux containers.")
+  }))
+
+live("a launch whose container never started removes the container and its volume, and is LaunchNotStarted with what docker start said", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.scripts.set("start", NEVER_STARTS)
+    const failure = yield* Effect.flip(launchOf(executor, dockerRun()))
+    expect(failure).toBeInstanceOf(LaunchNotStarted)
+    expect(failure.message).toBe("docker start failed (exit 125): Error response from daemon: failed to create task")
+    expect(docker.verbs().slice(-3)).toEqual(["container inspect", "rm", "volume rm"])
+    expect(argsOf(docker.find("rm"))).toEqual([["rm", NAME]])
+    expect(docker.containers.size + docker.volumes.size).toBe(0)
+  }))
+
+live("a volume that Docker refuses to create is a launch that did not start, with what Docker said", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.scripts.set("volume create", exits({ code: 1, stderr: "Error response from daemon: no space left on device" }))
+    const failure = yield* Effect.flip(launchOf(executor, dockerRun()))
+    expect(failure).toBeInstanceOf(LaunchNotStarted)
+    expect(failure.message).toBe("docker volume create failed (exit 1): Error response from daemon: no space left on device")
+  }))
+
+live("when the volume of a container that never started cannot be removed, the launch is unconfirmed and the volume stays", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.scripts.set("start", NEVER_STARTS)
+    docker.scripts.set("volume rm", exits({ code: 1, stderr: "Error response from daemon: volume is in use" }))
+    const failure = yield* Effect.flip(launchOf(executor, dockerRun()))
+    expect(failure).toBeInstanceOf(LaunchUnconfirmed)
+    expect(failure.message).toBe("docker start failed (exit 125): Error response from daemon: failed to create task")
+    expect(docker.volumes.has(NAME)).toBe(true)
+  }))
+
+live("a failed launch keeps a container that ran, with its volume, and is unconfirmed", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.daemon.statusAfterStart = "exited"
+    docker.scripts.set("start", (_, usual) => Effect.as(usual, exited({ code: 1, stderr: "connection reset" })))
+    const failure = yield* Effect.flip(launchOf(executor, dockerRun()))
+    expect(failure).toBeInstanceOf(LaunchUnconfirmed)
+    expect(failure.message).toBe("docker start failed (exit 1): connection reset")
+    expect(docker.verbs().at(-1)).toBe("container inspect")
+    expect([docker.containers.has(NAME), docker.volumes.has(NAME)]).toEqual([true, true])
+  }))
+
+live("when Docker cannot be asked what a failed launch left, the launch error is kept and the launch is unconfirmed", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.scripts.set("start", NEVER_STARTS)
+    docker.scripts.set("container inspect", () => Effect.fail(new DockerCommandNotFound()))
+    const failure = yield* Effect.flip(launchOf(executor, dockerRun()))
+    expect(failure).toBeInstanceOf(LaunchUnconfirmed)
+    expect(failure.message).toBe("docker start failed (exit 125): Error response from daemon: failed to create task")
+    expect(docker.verbs().at(-1)).toBe("container inspect")
+  }))
+
+live("a staged input that is a link out of the staged run is refused before a volume is created", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    const stagingDirectory = yield* stagedRun(run)
+    for (const target of ["../../../outside", "/etc/hostname"]) {
+      yield* fs.symlink(target, join(stagingDirectory, "reference/escape"))
+      const failure = yield* Effect.flip(executor.launch({ record: run, stagingDirectory, apiKey: KEY }))
+      expect(failure.message).toBe("Input symlink escapes the staged run")
+      yield* fs.remove(join(stagingDirectory, "reference/escape"))
     }
-    docker.missing = false;
-    docker.info = { code: 1, stderr: "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" };
-    await expect(executor.prepare(run)).rejects.toThrow("The Docker daemon did not answer. Start Docker");
-    docker.info = { stdout: "0 0 \n" };
-    await expect(executor.launch(run, staging(run), key)).rejects.toThrow("The Docker daemon did not answer.");
-    docker.failing.set("container inspect", { code: 1, stderr: "permission denied while trying to connect to the Docker daemon socket" });
-    await expect(executor.observe(run)).rejects.toThrow("The Docker daemon did not answer.");
-    expect(docker.volumes.size + docker.containers.size).toBe(0);
-  });
+    expect(docker.verbs()).not.toContain("volume create")
+  }))
 
-  test("a host with too few CPUs or too little memory is refused before anything is created", async () => {
-    const { docker, executor } = setup(), run = record();
-    docker.info = { stdout: "1 16777216000 linux\n" };
-    await expect(executor.launch(run, staging(run), key)).rejects.toThrow("The Docker host has 1 CPUs, but the run asks for 2. Lower cpu under [docker] in ultrafuzz.toml.");
-    docker.info = { stdout: "8 2147483648 linux\n" };
-    await expect(executor.launch(run, staging(run), key)).rejects.toThrow("The Docker host has 2048 MiB of memory, but the run asks for 4096 MiB. Lower memory_mib under [docker] in ultrafuzz.toml.");
-    await expect(executor.prepare(run)).rejects.toThrow("Lower memory_mib under [docker]");
-    docker.info = { stdout: "8 16777216000 windows\n" };
-    await expect(executor.prepare(run)).rejects.toThrow("Ultrafuzz needs Linux containers.");
-    expect(docker.verbs().every(verb => verb === "info")).toBe(true);
-  });
+live("a failure before anything is created is LaunchNotStarted, and a record of another executor or with unusable names is unconfirmed", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.scripts.set("info", exits({ code: 1, stderr: "permission problem of another kind" }))
+    const stagingDirectory = yield* stagedRun(dockerRun())
+    const early = yield* Effect.flip(executor.launch({ record: dockerRun(), stagingDirectory, apiKey: KEY }))
+    expect(early).toBeInstanceOf(LaunchNotStarted)
+    expect(early.message).toBe("docker info failed (exit 1): permission problem of another kind")
+    const unusable: ReadonlyArray<readonly [RunRecord, string]> = [
+      [dockerRun({ id: "../escape" }), "Run ../escape has invalid Docker resource names."],
+      [withResources({ container_name: "-rm" }), `Run ${RUN} has invalid Docker resource names.`],
+      [withResources({ volume_name: "--volume=/:/host" }), `Run ${RUN} has invalid Docker resource names.`],
+      [
+        dockerRun({ executor: { name: "modal", app: "a", cpu: 1, memory_mib: 1, timeout_seconds: 1, volume_name: RUN, runtime_id: null } }),
+        `Run ${RUN} belongs to the modal executor, not Docker.`
+      ]
+    ]
+    for (const [record, sentence] of unusable) {
+      const refused = yield* Effect.flip(executor.launch({ record, stagingDirectory, apiKey: KEY }))
+      expect(refused).toBeInstanceOf(LaunchUnconfirmed)
+      expect(refused.message).toBe(sentence)
+    }
+    expect(docker.verbs()).toEqual(["info"])
+  }))
 
-  test("a failed launch removes the container that never started, and its volume, and is LaunchNotStarted unless a removal was not confirmed", async () => {
-    const { docker, executor } = setup(), run = record();
-    docker.start = { code: 125, stderr: "Error response from daemon: failed to create task" }; docker.started = "created";
-    const failure = await executor.launch(run, staging(run), key).then(() => new Error("the launch did not fail"), error => error as Error);
-    expect(failure.message).toBe("docker start failed (exit 125): Error response from daemon: failed to create task");
-    expect(failure).toBeInstanceOf(LaunchNotStarted);
-    expect(docker.verbs().slice(-3)).toEqual(["container inspect", "rm", "volume rm"]);
-    expect(docker.find("rm")[0]!.args).toEqual(["rm", `ultrafuzz-${id}`]);
-    expect(docker.containers.size + docker.volumes.size).toBe(0);
+live("the worker bundle must exist before a launch or a build", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, executor } = yield* dockerHost()
+    yield* fs.remove(join(root, "dist"), { recursive: true })
+    for (const failure of [yield* Effect.flip(launchOf(executor, dockerRun())), yield* Effect.flip(executor.prepare(withoutImage()))]) {
+      expect(failure.message).toBe("Worker bundle missing. Run bun run build before launching.")
+    }
+  }))
 
-    const small = setup();
-    small.docker.info = { stdout: "1 16777216000 linux\n" };
-    expect(await small.executor.launch(run, staging(run), key).catch(error => error)).toBeInstanceOf(LaunchNotStarted);
-    const refused = setup();
-    refused.docker.failing.set("volume create", { code: 1, stderr: "Error response from daemon: no space left on device" });
-    const early = await refused.executor.launch(run, staging(run), key).then(() => new Error("the launch did not fail"), error => error as Error);
-    expect(early).toBeInstanceOf(LaunchNotStarted);
-    expect(early.message).toContain("docker volume create failed (exit 1)");
+live("the container gets fractional CPUs, its memory in mebibytes and a timer that ends two minutes after the time limit of the run", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.images.add("image:tag")
+    yield* launchOf(executor, withResources({ cpu: 0.5, memory_mib: 512, timeout_seconds: 7200, image: "image:tag" }))
+    const args: ReadonlyArray<string> = docker.find("create")[0]?.args ?? []
+    expect(args.slice(args.indexOf("--cpus"), args.indexOf("--cpus") + 4)).toEqual(["--cpus", "0.5", "--memory", "512m"])
+    expect(args.slice(args.indexOf("image:tag"))).toEqual(["image:tag", "-s", "TERM", "-k", "300", "7320", ...WORKER_COMMAND])
+  }))
 
-    const stuck = setup();
-    stuck.docker.start = { code: 125, stderr: "Error response from daemon: failed to create task" }; stuck.docker.started = "created";
-    stuck.docker.failing.set("volume rm", { code: 1, stderr: "Error response from daemon: volume is in use" });
-    const unsure = await stuck.executor.launch(run, staging(run), key).then(() => new Error("the launch did not fail"), error => error as Error);
-    expect(unsure.message).toContain("docker start failed (exit 125)");
-    expect(unsure).not.toBeInstanceOf(LaunchNotStarted);
-    expect(stuck.docker.volumes.has(`ultrafuzz-${id}`)).toBe(true);
-  });
+live("launch returns the name of the container when docker create printed no container ID", () =>
+  Effect.gen(function*() {
+    const unnamed = yield* dockerHost()
+    unnamed.docker.scripts.set("create", (_, usual) => Effect.as(usual, exited({ stdout: "WARNING: no swap limit support\n" })))
+    expect(yield* launchOf(unnamed.executor, dockerRun())).toBe(NAME)
+    const named = yield* dockerHost()
+    named.docker.scripts.set("create", (_, usual) => Effect.as(usual, exited({ stdout: `WARNING: no swap limit support\n${CONTAINER_ID}\n` })))
+    expect(yield* launchOf(named.executor, dockerRun())).toBe(CONTAINER_ID)
+  }))
 
-  test("a failed launch keeps a container that ran, and is not LaunchNotStarted", async () => {
-    const { docker, executor } = setup(), run = record();
-    docker.start = { code: 1, stderr: "connection reset" }; docker.started = "exited";
-    const failure = await executor.launch(run, staging(run), key).then(() => new Error("the launch did not fail"), error => error as Error);
-    expect(failure.message).toBe("docker start failed (exit 1): connection reset");
-    expect(failure).not.toBeInstanceOf(LaunchNotStarted);
-    expect(docker.verbs().at(-1)).toBe("container inspect");
-    expect(docker.containers.has(`ultrafuzz-${id}`)).toBe(true);
-    expect(docker.volumes.has(`ultrafuzz-${id}`)).toBe(true);
-  });
+const latch = Effect.gen(function*() {
+  const reached = yield* Deferred.make<DockerCommand>()
+  const opened = yield* Deferred.make<void>()
+  const holds: Script = (command, usual) => Effect.andThen(Deferred.succeed(reached, command), Effect.andThen(Deferred.await(opened), usual))
+  return { reached: Deferred.await(reached), open: Deferred.succeed(opened, undefined), holds }
+})
 
-  test("inputs that could leave the store are refused before Docker is asked to create anything", async () => {
-    const { docker, executor } = setup(), run = record(), stage = staging(run);
-    symlinkSync("../../../outside", join(stage, "reference/escape"));
-    await expect(executor.launch(run, stage, key)).rejects.toThrow("Input symlink escapes the staged run");
-    rmSync(join(stage, "reference/escape"));
-    symlinkSync("/etc/hostname", join(stage, "reference/absolute"));
-    await expect(executor.launch(run, stage, key)).rejects.toThrow("Input symlink escapes the staged run");
-    expect(docker.verbs()).not.toContain("volume create");
-    const modal = record({ executor: { name: "modal", app: "ultrafuzz", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, volume_name: id, runtime_id: null } });
-    await expect(executor.launch(modal, stage, key)).rejects.toThrow("belongs to the modal executor, not Docker");
-    const hostile = record(); hostile.executor.volume_name = "--volume=/:/host";
-    await expect(executor.launch(hostile, stage, key)).rejects.toThrow("invalid Docker resource names");
-  });
+const interruptedWhile = Effect.fn("interruptedWhile")(function*<A, E, R>(work: Effect.Effect<A, E, R>, held: { readonly reached: Effect.Effect<DockerCommand>; readonly open: Effect.Effect<boolean> }) {
+  const fiber = yield* Effect.forkChild(work)
+  const command = yield* held.reached
+  const interruption = yield* Effect.forkChild(Fiber.interrupt(fiber))
+  yield* Effect.sleep("50 millis")
+  const stillWorks = fiber.pollUnsafe() === undefined
+  yield* held.open
+  yield* Fiber.join(interruption)
+  return { command, stillWorks, exit: yield* Fiber.await(fiber) }
+})
 
-  test("the worker bundle must exist before a launch or a build", async () => {
-    const { root, executor } = setup(), run = record();
-    rmSync(join(root, "dist"), { recursive: true });
-    await expect(executor.launch(run, staging(run), key)).rejects.toThrow("Worker bundle missing. Run bun run build before launching.");
-    await expect(executor.prepare(withoutImage())).rejects.toThrow("Worker bundle missing. Run bun run build before launching.");
-  });
+live("an interruption while the store is filled does not cut the launch: the container is started, and nothing is removed", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const upload = yield* latch
+    docker.scripts.set("cp", upload.holds)
+    const interrupted = yield* interruptedWhile(launchOf(executor, dockerRun()), upload)
+    expect(interrupted.stillWorks).toBe(true)
+    expect(docker.verbs()).toEqual(["info", "image inspect", "volume create", "create", "cp", "cp", "start"])
+    expect(Exit.hasInterrupts(interrupted.exit)).toBe(true)
+  }))
 
-  test("createArguments keeps fractional CPUs and the configured deadline", () => {
-    const run = record();
-    if (run.executor.name !== "docker") throw new Error("fixture");
-    const args = createArguments(id, { ...run.executor, cpu: 0.5, memory_mib: 512, timeout_seconds: 7200 }, "image:tag");
-    expect(args.slice(args.indexOf("--cpus"), args.indexOf("--cpus") + 4)).toEqual(["--cpus", "0.5", "--memory", "512m"]);
-    expect(args.slice(args.indexOf("image:tag"))).toEqual(["image:tag", "-s", "TERM", "-k", "300", "7320", ...WORKER_COMMAND]);
-  });
-});
+live("an interruption in the call that creates the container does not cut it either", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const creation = yield* latch
+    docker.scripts.set("create", creation.holds)
+    const interrupted = yield* interruptedWhile(launchOf(executor, dockerRun()), creation)
+    expect(interrupted.stillWorks).toBe(true)
+    expect(docker.verbs().slice(-4)).toEqual(["create", "cp", "cp", "start"])
+  }))
 
-describe("observe", () => {
-  test("a running container is alive and has no completion record yet", async () => {
-    const { docker, executor } = setup(), run = record();
-    docker.containers.set(`ultrafuzz-${id}`, { id: containerId, status: "running", exit: 0, run: id, volume: `ultrafuzz-${id}` });
-    expect(await executor.observe(run)).toEqual({ code: null, runtime_id: containerId, complete: null });
-    expect(docker.calls.map(call => call.args)).toEqual([
-      ["container", "inspect", "--format", '{{.Id}} {{.State.Status}} {{.State.ExitCode}} {{index .Config.Labels "ultrafuzz.run"}}', `ultrafuzz-${id}`],
-      ["cp", `ultrafuzz-${id}:/run-data/complete.json`, "-"],
-    ]);
+live("an interruption before the container is created ends the launch at once, and what exists is left for a later status", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const volume = yield* latch
+    docker.scripts.set("volume create", volume.holds)
+    const fiber = yield* Effect.forkChild(launchOf(executor, dockerRun()))
+    yield* volume.reached
+    const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)))
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(docker.verbs()).toEqual(["info", "image inspect", "volume create"])
+  }))
+
+live("a caller that allows no interruption, as the engine, gets the container ID of a launch that was asked to stop while the store was filled", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const upload = yield* latch
+    docker.scripts.set("cp", upload.holds)
+    const handedBack: Array<string> = []
+    const launchThenRecord = Effect.uninterruptible(Effect.tap(launchOf(executor, dockerRun()), (runtimeId) => Effect.sync(() => handedBack.push(runtimeId))))
+    const interrupted = yield* interruptedWhile(launchThenRecord, upload)
+    expect(interrupted.stillWorks).toBe(true)
+    expect(docker.verbs().slice(-4)).toEqual(["create", "cp", "cp", "start"])
+    expect(handedBack).toEqual([CONTAINER_ID])
+    expect(Exit.hasInterrupts(interrupted.exit)).toBe(true)
+  }))
+
+live("an interruption before the container is created ends the launch at once also for a caller that allows no interruption", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const volume = yield* latch
+    docker.scripts.set("volume create", volume.holds)
+    const handedBack: Array<string> = []
+    const stagingDirectory = yield* stagedRun(dockerRun())
+    const launch = executor.launch({ record: dockerRun(), stagingDirectory, apiKey: KEY })
+    const fiber = yield* Effect.forkChild(Effect.uninterruptible(Effect.tap(launch, (runtimeId) => Effect.sync(() => handedBack.push(runtimeId)))))
+    yield* volume.reached
+    const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)))
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(docker.verbs()).toEqual(["info", "image inspect", "volume create"])
+    expect(handedBack).toEqual([])
+  }))
+
+live("a launch that fails after a request to interrupt is still settled: the container that never started and its volume are removed", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const upload = yield* latch
+    docker.scripts.set("cp", upload.holds)
+    docker.scripts.set("start", NEVER_STARTS)
+    yield* interruptedWhile(launchOf(executor, dockerRun()), upload)
+    expect(docker.verbs().slice(-4)).toEqual(["start", "container inspect", "rm", "volume rm"])
+  }))
+
+live("a volume that docker refused to create is still settled after a request to interrupt: docker is asked for the container, and the volume is removed", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const inspection = yield* latch
+    docker.scripts.set("volume create", exits({ code: 1, stderr: "Error response from daemon: no space left on device" }))
+    docker.scripts.set("container inspect", inspection.holds)
+    const interrupted = yield* interruptedWhile(launchOf(executor, dockerRun()), inspection)
+    expect(interrupted.stillWorks).toBe(true)
+    expect(docker.verbs()).toEqual(["info", "image inspect", "volume create", "container inspect", "volume rm"])
+    expect(Exit.hasInterrupts(interrupted.exit)).toBe(true)
+  }))
+
+live("when the private directory of a launch cannot be made, the launch is unconfirmed although nothing was created", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, root } = yield* dockerHost()
+    const noSpace = PlatformError.systemError({
+      _tag: "Unknown",
+      module: "FileSystem",
+      method: "makeTempDirectory",
+      description: "no space",
+      cause: Object.assign(new Error("ENOSPC: no space left on device, mkdtemp"), { code: "ENOSPC" })
+    })
+    const fullTemporaryDirectory = Layer.succeed(FileSystem.FileSystem, { ...fs, makeTempDirectory: () => Effect.fail(noSpace) })
+    const executor = yield* Effect.provide(executorOver(docker.layer, root), fullTemporaryDirectory)
+    const failure = yield* Effect.flip(launchOf(executor, dockerRun()))
+    expect(failure).toBeInstanceOf(LaunchUnconfirmed)
+    expect(failure.message).toBe("ENOSPC: no space left on device, mkdtemp")
+    expect(docker.verbs()).toEqual(["info", "image inspect"])
+  }))
+
+live("a directory at the place of the archive of the staging tree is still there after the launch", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const stagingDirectory = yield* stagedRun(dockerRun())
+    const kept = join(`${stagingDirectory}.tar`, "keep.txt")
+    yield* fs.makeDirectory(dirname(kept))
+    yield* fs.writeFileString(kept, "not ours")
+    const failure = yield* Effect.flip(executor.launch({ record: dockerRun(), stagingDirectory, apiKey: KEY }))
+    expect(failure).toBeInstanceOf(LaunchNotStarted)
+    expect(docker.verbs()).toEqual(["info", "image inspect", "volume create", "create", "container inspect", "rm", "volume rm"])
+    expect(yield* fs.readFileString(kept)).toBe("not ours")
+  }))
+
+live("a running, a paused and a restarting container are alive, and the status check asks for the container and for its completion record", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    docker.holds(run)
+    expect(yield* executor.observe(run)).toEqual({ _tag: "Alive", runtimeId: CONTAINER_ID })
+    expect(docker.calls).toEqual([
+      { args: ["container", "inspect", "--format", '{{.Id}} {{.State.Status}} {{.State.ExitCode}} {{index .Config.Labels "ultrafuzz.run"}}', NAME] },
+      { args: ["cp", COMPLETION_RECORD, "-"], stdout: { _tag: "BoundedFile", file: expect.stringContaining("ultrafuzz-record-"), maxBytes: 17 * MEBIBYTE } }
+    ])
     for (const status of ["paused", "restarting"]) {
-      docker.containers.get(`ultrafuzz-${id}`)!.status = status;
-      expect((await executor.observe(run)).code).toBeNull();
+      docker.holds(run, { status })
+      expect(yield* executor.observe(run)).toEqual({ _tag: "Alive", runtimeId: CONTAINER_ID })
     }
-  });
+  }))
 
-  test("an exited container gives its exit code and the completion record from the volume", async () => {
-    const { docker, executor } = setup(), run = record();
-    const complete = record({ state: "finished", status: "succeeded", end: "completed", exit_code: 0 });
-    docker.finished(run, complete);
-    expect(await executor.observe(run)).toEqual({ code: undefined, runtime_id: containerId, complete });
-    docker.finished(run, null, undefined, 137); docker.store.clear();
-    expect(await executor.observe(run)).toEqual({ code: 137, runtime_id: containerId, complete: null });
-    docker.containers.get(`ultrafuzz-${id}`)!.status = "dead";
-    expect((await executor.observe(run)).code).toBe(137);
-    docker.failing.set("cp", { code: 1, stderr: `Error: No such container:path: ultrafuzz-${id}:/run-data/complete.json` });
-    expect((await executor.observe(run)).complete).toBeNull();
-    docker.failing.set("cp", { code: 1, stderr: "Error response from daemon: driver failed" });
-    await expect(executor.observe(run)).rejects.toThrow("docker cp failed (exit 1): Error response from daemon: driver failed");
-  });
-
-  test("a missing container is unknown; a kept volume is still read through a reader container", async () => {
-    const { docker, executor } = setup(), run = record();
-    expect(await executor.observe(run)).toEqual({ code: undefined, runtime_id: undefined, complete: null });
-    expect(docker.verbs()).toEqual(["container inspect", "volume inspect"]);
-
-    const complete = record({ state: "finished", status: "failed", end: "cancelled" });
-    docker.finished(run, complete); docker.containers.clear(); docker.calls.length = 0;
-    expect(await executor.observe(run)).toEqual({ code: undefined, runtime_id: undefined, complete });
-    expect(docker.verbs()).toEqual(["container inspect", "volume inspect", "image inspect", "create", "cp", "rm"]);
-    const create = docker.find("create")[0]!.args, reader = create[2]!;
-    expect(reader).toMatch(new RegExp(`^ultrafuzz-reader-${id}-[a-f0-9]{8}$`));
-    expect(create).toEqual(["create", "--name", reader, "--label", `${READER_LABEL}=${id}`, "--network", "none", "--mount", `type=volume,source=ultrafuzz-${id},target=/run-data,readonly`, "example/worker:1"]);
-    expect(docker.find("create")[0]!.options).toBeUndefined();
-    expect(docker.find("cp")[0]!.args[1]).toBe(`${reader}:/run-data/complete.json`);
-    expect(docker.find("rm")[0]!.args).toEqual(["rm", "--force", reader]);
-    expect(docker.containers.size).toBe(0);
-    expect(docker.volumes.has(`ultrafuzz-${id}`)).toBe(true);
-  });
-
-  test("a container that was created but never started is not a runtime", async () => {
-    const { docker, executor } = setup(), run = record();
-    docker.containers.set(`ultrafuzz-${id}`, { id: containerId, status: "created", exit: 0, run: id });
-    expect(await executor.observe(run)).toEqual({ code: undefined, runtime_id: undefined, complete: null });
-  });
-
-  test("resources of another owner and foreign completion records are refused", async () => {
-    const { docker, executor } = setup(), run = record();
-    docker.containers.set(`ultrafuzz-${id}`, { id: containerId, status: "running", exit: 0, run: other });
-    await expect(executor.observe(run)).rejects.toThrow(`Docker container ultrafuzz-${id} does not carry the label of run ${id}`);
-    await expect(executor.cancel(run)).rejects.toThrow("does not carry the label");
-    expect(docker.verbs()).not.toContain("stop");
-    docker.containers.clear(); docker.volumes.set(`ultrafuzz-${id}`, "");
-    await expect(executor.download(run, join(scratch(), "out"))).rejects.toThrow(`Docker volume ultrafuzz-${id} does not carry the label of run ${id}`);
-    docker.finished(run, record({ state: "finished" }, other));
-    await expect(executor.observe(run)).rejects.toThrow("Completion record belongs to another run");
-  });
-
-  test("a damaged or too large completion record ends the run as a run without one, as on Modal; a copy that this machine could not write stays an error", async () => {
-    const plants: Array<[Buffer, string]> = [
-      [fileArchive("complete.json", "{not json"), ""],
-      [fileArchive("complete.json", { schema: "ultrafuzz.run.v1" }), "Invalid v0.2 run record"],
-      [archive(entry({ path: "complete.json", type: "SymbolicLink", linkpath: "/etc/hostname" })), "Invalid stored run record"],
-      [archive(entry({ path: "complete.json", type: "Link", linkpath: "complete.json" })), "Invalid stored run record"],
-      [archive(entry({ path: "complete.json/", type: "Directory" }), entry({ path: "complete.json/a" }, JSON.stringify(record({ state: "finished" }))), entry({ path: "complete.json/b", type: "Link", linkpath: "complete.json/a" })), "Invalid stored run record"],
-      [archive(entry({ path: "complete.json" }, " ".repeat(16 * 1024 * 1024 + 1))), "Invalid stored run record"],
-    ];
-    for (const [bytes, reason] of plants) {
-      const { docker, executor } = setup(), run = record();
-      docker.finished(run, null, undefined, 1);
-      docker.store.set(`ultrafuzz-${id}:/run-data/complete.json`, bytes);
-      const printed = await notices(async () => { expect(await executor.observe(run)).toEqual({ code: 1, runtime_id: containerId, complete: null }); });
-      expect(printed).toStartWith(`The completion record of run ${id} cannot be used (${reason}`);
-      expect(printed).toEndWith("The run is handled as a run without one.\n");
-      expect(await notices(async () => { expect(await executor.observe({ ...run, state: "finished" })).toEqual({ code: 1, runtime_id: containerId, complete: null }); })).toBe("");
-      docker.containers.clear();
-      expect(await notices(async () => { expect((await executor.observe(run)).complete).toBeNull(); })).toContain("cannot be used");
-      expect(docker.containers.size).toBe(0);
-      expect(docker.find("cp").every(call => call.options?.limit === 17 * 1024 * 1024)).toBe(true);
+live("a container that ended is completed when its volume holds the completion record of the run, and exited with its code when it holds none", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    docker.ended(run, { complete: finished })
+    expect(yield* executor.observe(run)).toEqual({ _tag: "Completed", record: finished, runtimeId: CONTAINER_ID })
+    docker.store.clear()
+    for (const status of ["exited", "dead"]) {
+      docker.holds(run, { status, exit: 137 })
+      expect(yield* executor.observe(run)).toEqual({ _tag: "Exited", code: 137, runtimeId: CONTAINER_ID })
     }
-    const { docker, executor } = setup(), run = record();
-    docker.finished(run, null, undefined, 0);
-    docker.failing.set("cp", { code: 1, overflow: true });
-    expect(await notices(async () => { expect((await executor.observe(run)).complete).toBeNull(); })).toContain("cannot be used (Invalid stored run record)");
-    const full = setup(), good = record();
-    full.docker.finished(good, record({ state: "finished", status: "succeeded", end: "completed", exit_code: 0 }));
-    const unwritten: DockerRunner = async (args, options) => {
-      if (args[0] === "cp") throw new Error(`Could not write the output of the command to ${options!.output}: ENOSPC: no space left on device, write`);
-      return full.docker.runner(args, options);
-    };
-    let failure: unknown;
-    expect(await notices(async () => { failure = await executorOver(unwritten, full.root).observe(good).catch(error => error); })).toBe("");
-    expect((failure as Error).message).toContain("ENOSPC: no space left on device");
-    await expect(executorOver(unwritten, full.root).recover(config)).rejects.toThrow("ENOSPC");
-  });
-});
+    docker.scripts.set("cp", exits({ code: 1, stderr: `Error: No such container:path: ${COMPLETION_RECORD}` }))
+    expect(yield* executor.observe(run)).toEqual({ _tag: "Exited", code: 137, runtimeId: CONTAINER_ID })
+  }))
 
-describe("download", () => {
-  const outputs = () => archive(
-    entry({ path: "outputs/", type: "Directory", mode: 0o700 }),
-    entry({ path: "outputs/run.yml", mode: 0o600 }, "id: run\n"),
-    entry({ path: "outputs/raw/", type: "Directory", mode: 0o500 }),
-    entry({ path: "outputs/raw/report.md", mode: 0o4000 }, "# Report\n"),
-    entry({ path: "outputs/raw/outside-link", type: "SymbolicLink", linkpath: "/etc/hostname" }),
-    entry({ path: "outputs/raw/sessions", type: "SymbolicLink", linkpath: "../../../.." }),
-    entry({ path: "outputs/raw/sessions/planted.json" }, "{}"),
-    entry({ path: "outputs/raw/pipe", type: "FIFO" }),
-    entry({ path: "outputs/raw/device", type: "CharacterDevice" }),
-    entry({ path: "outputs/raw/again.md", type: "Link", linkpath: "outputs/raw/report.md" }),
-  );
+live("what docker says about a container decides what the run is: no object, never started, alive, ended", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const seen = Effect.fn("seen")(function*(answer: DockerAnswer) {
+      docker.scripts.set("container inspect", () => Effect.succeed(answer))
+      return yield* executor.observe(dockerRun())
+    })
+    docker.scripts.set("cp", exits({ code: 1, stderr: "Error: No such container:path: x" }))
+    expect(yield* seen(exited({ code: 1, stderr: "Error: No such object: x" }))).toEqual({ _tag: "Unknown" })
+    expect(yield* seen(exited({ stdout: `${CONTAINER_ID} created 0 ${RUN}\n` }))).toEqual({ _tag: "Unknown" })
+    expect(yield* seen(exited({ stdout: `${CONTAINER_ID} restarting 0 ${RUN}\n` }))).toEqual({ _tag: "Alive", runtimeId: CONTAINER_ID })
+    expect(yield* seen(exited({ stdout: `${CONTAINER_ID} removing 9 ${RUN}\n` }))).toEqual({ _tag: "Exited", code: 9, runtimeId: CONTAINER_ID })
+    const unexpected = yield* Effect.flip(seen(exited({ stdout: `${CONTAINER_ID} exited\n` })))
+    expect(unexpected.message).toBe(`docker container inspect returned an unexpected answer for ${NAME}.`)
+  }))
 
-  test("copies regular files and directories and records everything else as omitted", async () => {
-    const { docker, executor } = setup(), run = record({ state: "finished" });
-    const home = scratch(), destination = join(home, "collected");
-    docker.finished(run, null, outputs());
-    const omitted = await executor.download(run, destination);
-    expect(docker.calls.map(call => call.args)).toEqual([
-      ["container", "inspect", "--format", expect.any(String), `ultrafuzz-${id}`],
-      ["cp", `ultrafuzz-${id}:/run-data/outputs`, "-"],
-    ]);
-    expect(docker.find("cp")[0]!.options).toEqual({ output: `${destination}.tar` });
-    expect(listing(home)).toEqual(["collected/", "collected/raw/", "collected/raw/again.md", "collected/raw/report.md", "collected/raw/sessions/", "collected/raw/sessions/planted.json", "collected/run.yml"]);
-    expect(readFileSync(join(destination, "raw/report.md"), "utf8")).toBe("# Report\n");
-    expect(readFileSync(join(destination, "raw/again.md"), "utf8")).toBe("# Report\n");
-    expect(lstatSync(join(destination, "raw/again.md")).nlink).toBe(1);
-    expect(lstatSync(join(destination, "raw/again.md")).ino).not.toBe(lstatSync(join(destination, "raw/report.md")).ino);
-    expect(omitted.map(item => item.path).sort()).toEqual(["raw/device", "raw/outside-link", "raw/pipe", "raw/sessions"]);
-    expect(omitted.find(item => item.path === "raw/outside-link")!.reason).toBe("symbolic link excluded; the original stays in the Docker volume");
-    expect(omitted.find(item => item.path === "raw/pipe")!.reason).toContain("special file");
-    for (const path of listing(destination)) expect(lstatSync(join(destination, path)).mode & 0o7777).toBe(path.endsWith("/") ? 0o755 : 0o644);
-    for (const path of listing(destination)) expect(lstatSync(join(destination, path)).isSymbolicLink()).toBe(false);
-  });
+live("a run without a container and without a volume is unknown after two questions", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    expect(yield* executor.observe(dockerRun())).toEqual({ _tag: "Unknown" })
+    expect(docker.verbs()).toEqual(["container inspect", "volume inspect"])
+  }))
 
-  test("works after the container was removed, through a reader container", async () => {
-    const { docker, executor } = setup(), run = record({ state: "finished" }), destination = join(scratch(), "collected");
-    docker.finished(run, null, outputs()); docker.containers.clear();
-    expect(await executor.download(run, destination)).toHaveLength(4);
-    expect(docker.verbs()).toEqual(["container inspect", "volume inspect", "image inspect", "create", "cp", "rm"]);
-    expect(readFileSync(join(destination, "run.yml"), "utf8")).toBe("id: run\n");
-    docker.volumes.clear();
-    await expect(executor.download(run, destination)).rejects.toThrow(`Docker volume ultrafuzz-${id} was not found. The outputs of run ${id} cannot be collected.`);
-  });
+live("the completion record of a run whose container is gone is read through a reader container without network that mounts the volume read-only and is removed", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    const complete = dockerRun({ state: "finished", status: "failed", end: "cancelled" })
+    docker.ended(run, { complete })
+    docker.containers.clear()
+    expect(yield* executor.observe(run)).toEqual({ _tag: "Completed", record: complete, runtimeId: undefined })
+    expect(docker.verbs()).toEqual(["container inspect", "volume inspect", "image inspect", "create", "cp", "rm"])
+    const reader = docker.find("create")[0]?.args[2] ?? ""
+    expect(reader).toMatch(new RegExp(`^ultrafuzz-reader-${RUN}-[a-f0-9]{8}$`))
+    expect(docker.find("create")).toEqual([{
+      args: ["create", "--name", reader, "--label", `ultrafuzz.reader=${RUN}`, "--network", "none", "--mount", `type=volume,source=${NAME},target=/run-data,readonly`, "example/worker:1"]
+    }])
+    expect(docker.find("cp")[0]?.args[1]).toBe(`${reader}:/run-data/complete.json`)
+    expect(argsOf(docker.find("rm"))).toEqual([["rm", "--force", reader]])
+    expect(docker.containers.size).toBe(0)
+    expect(docker.volumes.has(NAME)).toBe(true)
+  }))
 
-  test("a report that is the second name of a hard-linked file is collected; a link without a file of this archive is omitted", async () => {
-    const { docker, executor } = setup(), run = record({ state: "finished" });
-    const home = scratch(), destination = join(home, "collected"), reason = "hard link excluded; the original stays in the Docker volume";
-    docker.finished(run, null, archive(
-      entry({ path: "outputs/", type: "Directory" }),
-      entry({ path: "outputs/raw/", type: "Directory" }),
-      entry({ path: "outputs/raw/report-draft.md", mode: 0o4755 }, "# Report\n"),
-      entry({ path: "outputs/raw/report.md", type: "Link", linkpath: "outputs/raw/report-draft.md" }),
-      entry({ path: "outputs/raw/deep/a/copy.md", type: "Link", linkpath: "outputs/raw/report-draft.md" }),
-      entry({ path: "outputs/raw/absent.md", type: "Link", linkpath: "outputs/raw/no-such-file.md" }),
-      entry({ path: "outputs/raw/host.md", type: "Link", linkpath: "/etc/hostname" }),
-      entry({ path: "outputs/raw/above.md", type: "Link", linkpath: "outputs/../../etc/hostname" }),
-      entry({ path: "outputs/raw/other.md", type: "Link", linkpath: "elsewhere/report.md" }),
-      entry({ path: "outputs/raw/pointer", type: "SymbolicLink", linkpath: "/etc/hostname" }),
-      entry({ path: "outputs/raw/through.md", type: "Link", linkpath: "outputs/raw/pointer" }),
-      entry({ path: "outputs/raw/folder.md", type: "Link", linkpath: "outputs/raw" }),
-      entry({ path: "outputs/raw/report-draft.md", type: "Link", linkpath: "outputs/raw/report-draft.md" }),
-      entry({ path: "outputs/raw/from-earlier.md", type: "Link", linkpath: "outputs/raw/earlier.md" }),
-    ));
-    mkdirSync(join(destination, "raw"), { recursive: true }); writeFileSync(join(destination, "raw/earlier.md"), "from an earlier download\n");
-    const omitted = await executor.download(run, destination);
-    expect(listing(destination)).toEqual(["raw/", "raw/deep/", "raw/deep/a/", "raw/deep/a/copy.md", "raw/earlier.md", "raw/report-draft.md", "raw/report.md"]);
+live("a container that carries the label of another run is left alone: a status check and a cancel fail, and nothing is stopped", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    docker.holds(run, { run: OTHER_RUN })
+    for (const failure of [yield* Effect.flip(executor.observe(run)), yield* Effect.flip(executor.cancel(run))]) {
+      expect(failure.message).toBe(`Docker container ${NAME} does not carry the label of run ${RUN}. It is left alone.`)
+    }
+    expect(docker.verbs()).not.toContain("stop")
+  }))
+
+live("a volume without the label of the run is left alone: its outputs are not downloaded", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.volumes.set(NAME, "")
+    const failure = yield* Effect.flip(executor.downloadOutputs({ record: dockerRun(), destination: join(yield* temporaryDirectory, "out") }))
+    expect(failure.message).toBe(`Docker volume ${NAME} does not carry the label of run ${RUN}. It is left alone.`)
+  }))
+
+live("a completion record of another run in the volume of the run fails the status check", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    docker.ended(run, { complete: dockerRun({ id: OTHER_RUN, state: "finished" }) })
+    expect((yield* Effect.flip(executor.observe(run))).message).toBe("Completion record belongs to another run")
+  }))
+
+const unusableCompletionRecords: ReadonlyArray<readonly [name: string, archive: Buffer, reason: string]> = [
+  ["is not JSON", tarWithFile("complete.json", "{not json"), ""],
+  ["is JSON behind a byte order mark", tarWithFile("complete.json", `\uFEFF${JSON.stringify(finished)}`), ""],
+  ["has another schema", tarWithFile("complete.json", { schema: "ultrafuzz.run.v1" }), "Invalid v0.2 run record"],
+  ["is a symbolic link", tarOf(tarEntry({ path: "complete.json", type: "SymbolicLink", linkpath: "/etc/hostname" })), "Invalid stored run record"],
+  ["is a hard link", tarOf(tarEntry({ path: "complete.json", type: "Link", linkpath: "complete.json" })), "Invalid stored run record"],
+  [
+    "is a directory",
+    tarOf(
+      tarEntry({ path: "complete.json/", type: "Directory" }),
+      tarEntry({ path: "complete.json/a" }, JSON.stringify(finished)),
+      tarEntry({ path: "complete.json/b", type: "Link", linkpath: "complete.json/a" })
+    ),
+    "Invalid stored run record"
+  ],
+  ["is over 16 MiB", tarOf(tarEntry({ path: "complete.json" }, " ".repeat(16 * MEBIBYTE + 1))), "Invalid stored run record"]
+]
+
+for (const [name, archive, reason] of unusableCompletionRecords) {
+  live(`a completion record that ${name} ends the run as a run without one, with one line on stderr unless the run has ended, also through a reader container`, () =>
+    Effect.gen(function*() {
+      const { docker, executor } = yield* dockerHost()
+      const run = dockerRun()
+      docker.ended(run, { exit: 1 })
+      docker.store.set(COMPLETION_RECORD, archive)
+      const first = yield* errorLinesOf(executor.observe(run))
+      expect(first.result).toEqual({ _tag: "Exited", code: 1, runtimeId: CONTAINER_ID })
+      expect(first.lines).toHaveLength(1)
+      expect(first.lines[0]).toStartWith(`The completion record of run ${RUN} cannot be used (${reason}`)
+      expect(first.lines[0]).toEndWith("). The run is handled as a run without one.")
+      expect(yield* errorLinesOf(executor.observe({ ...run, state: "finished" }))).toEqual({ result: { _tag: "Exited", code: 1, runtimeId: CONTAINER_ID }, lines: [] })
+      docker.containers.clear()
+      const throughReader = yield* errorLinesOf(executor.observe(run))
+      expect(throughReader.result).toEqual({ _tag: "Unknown" })
+      expect(throughReader.lines.join("\n")).toContain("cannot be used")
+      expect(docker.containers.size).toBe(0)
+      expect(docker.find("cp").every((copy) => copy.stdout?._tag === "BoundedFile" && copy.stdout.maxBytes === 17 * MEBIBYTE)).toBe(true)
+    }))
+}
+
+live("a copy of the completion record that reaches the limit of the copy ends the run as a run without one", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    docker.ended(run)
+    docker.scripts.set("cp", () => Effect.succeed({ _tag: "OutputLimitReached", stderr: "" }))
+    const seen = yield* errorLinesOf(executor.observe(run))
+    expect(seen.result).toEqual({ _tag: "Exited", code: 0, runtimeId: CONTAINER_ID })
+    expect(seen.lines.join("\n")).toContain("cannot be used (Invalid stored run record)")
+  }))
+
+live("a copy of a record that this machine could not write is an error of the status check and of recover, not a damaged record", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    docker.ended(run, { complete: finished })
+    docker.scripts.set("cp", (command) =>
+      Effect.fail(
+        new DockerClientFailed({ sentence: `Could not write the output of the command to ${fileOfStdout(command)}: ENOSPC: no space left on device, write`, cause: "test" })
+      ))
+    for (const failure of [yield* Effect.flip(executor.observe(run)), yield* Effect.flip(executor.recoverRecords({ config }))]) {
+      expect(failure.message).toContain("ENOSPC: no space left on device")
+    }
+    expect(yield* TestConsole.errorLines).toEqual([])
+  }))
+
+live("an archive of a completion record that the tar library refuses fails the status check at each read", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    docker.ended(run)
+    docker.store.set(COMPLETION_RECORD, Buffer.from("this is not a tar archive".repeat(100)))
+    for (const _ of [1, 2]) expect(yield* Effect.flip(executor.observe(run))).toBeInstanceOf(ExecutorFailure)
+    expect(yield* TestConsole.errorLines).toEqual([])
+  }))
+
+live("a failure of the copy of the completion record fails the status check with what docker said", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    docker.ended(run, { exit: 137 })
+    docker.scripts.set("cp", exits({ code: 1, stderr: "Error response from daemon: driver failed" }))
+    expect((yield* Effect.flip(executor.observe(run))).message).toBe("docker cp failed (exit 1): Error response from daemon: driver failed")
+  }))
+
+live("the read of a record never makes a copy for a link entry", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    const outside = yield* temporaryDirectory
+    docker.ended(run, { exit: 1 })
+    docker.store.set(
+      COMPLETION_RECORD,
+      tarOf(
+        tarEntry({ path: "complete.json/", type: "Directory" }),
+        tarEntry({ path: "complete.json/a" }, "x".repeat(4096)),
+        tarEntry({ path: "complete.json/empty" }),
+        tarEntry({ path: "complete.json/window/b", type: "Link", linkpath: "complete.json/a" }),
+        tarEntry({ path: "complete.json/window/c", type: "Link", linkpath: "complete.json/empty" })
+      )
+    )
+    const plantsALinkToTheOutside = Effect.fn("plantsALinkToTheOutside")(function*(command: DockerCommand) {
+      const files = join(dirname(fileOfStdout(command)), "files/complete.json")
+      yield* fs.makeDirectory(files, { recursive: true })
+      yield* fs.symlink(outside, join(files, "window"))
+    }, Effect.orDie)
+    docker.scripts.set("cp", (command, usual) => Effect.tap(usual, () => plantsALinkToTheOutside(command)))
+    const seen = yield* errorLinesOf(executor.observe(run))
+    expect(seen.result).toEqual({ _tag: "Exited", code: 1, runtimeId: CONTAINER_ID })
+    expect(seen.lines.join("\n")).toContain("cannot be used (Invalid stored run record)")
+    expect(yield* fs.readDirectory(outside)).toEqual([])
+  }))
+
+const withoutContainer = Effect.map(dockerHost(), (host) => {
+  host.docker.volumes.set(NAME, RUN)
+  return host
+})
+
+live("the reader container is removed after a read that failed, and a removal that fails does not replace the result", () =>
+  Effect.gen(function*() {
+    const failing = yield* withoutContainer
+    failing.docker.scripts.set("cp", exits({ code: 1, stderr: "Error response from daemon: driver failed" }))
+    failing.docker.scripts.set("rm", () => Effect.fail(new DockerClientFailed({ sentence: "the client broke", cause: "test" })))
+    const failure = yield* Effect.flip(failing.executor.observe(dockerRun()))
+    expect(failure).toBeInstanceOf(ExecutorFailure)
+    expect(failure.message).toBe("docker cp failed (exit 1): Error response from daemon: driver failed")
+    expect(failing.docker.verbs()).toEqual(["container inspect", "volume inspect", "image inspect", "create", "cp", "rm"])
+    const absent = yield* withoutContainer
+    absent.docker.scripts.set("cp", exits({ code: 1, stderr: "lstat /var/lib/docker/volumes/x/_data/complete.json: no such file or directory" }))
+    absent.docker.scripts.set("rm", exits({ code: 1, stderr: "removal refused" }))
+    expect(yield* absent.executor.observe(dockerRun())).toEqual({ _tag: "Unknown" })
+  }))
+
+live("a removal of the reader container that never ends is given up after the time limit of a cleanup", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* withoutContainer
+    docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", finished))
+    docker.scripts.set("rm", () => Effect.never)
+    const started = performance.now()
+    const seen = yield* executor.observe(dockerRun()).pipe(Effect.provideService(CleanupTimeLimit, "100 millis"))
+    expect(seen).toEqual({ _tag: "Completed", record: finished, runtimeId: undefined })
+    expect(performance.now() - started).toBeGreaterThanOrEqual(95)
+    expect(performance.now() - started).toBeLessThan(3000)
+  }))
+
+live("an interruption of a read removes the reader container and the private directory of the read", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* withoutContainer
+    const read = yield* latch
+    docker.scripts.set("cp", read.holds)
+    const fiber = yield* Effect.forkChild(executor.observe(dockerRun()))
+    const scratch = dirname(fileOfStdout(yield* read.reached))
+    expect([scratch.includes("ultrafuzz-record-"), yield* fs.exists(scratch)]).toEqual([true, true])
+    yield* Fiber.interrupt(fiber)
+    expect(docker.verbs()).toEqual(["container inspect", "volume inspect", "image inspect", "create", "cp", "rm"])
+    expect(docker.calls.at(-1)?.args.slice(0, 2)).toEqual(["rm", "--force"])
+    expect(yield* fs.exists(scratch)).toBe(false)
+  }))
+
+live("an interruption while the reader container is created ends the read at once and removes a reader that the daemon may have", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* withoutContainer
+    const creation = yield* latch
+    docker.scripts.set("create", creation.holds)
+    const fiber = yield* Effect.forkChild(executor.observe(dockerRun()))
+    const reader = (yield* creation.reached).args[2]
+    const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)))
+    expect(Exit.hasInterrupts(exit)).toBe(true)
+    expect(docker.verbs()).toEqual(["container inspect", "volume inspect", "image inspect", "create", "rm"])
+    expect(docker.calls.at(-1)?.args).toEqual(["rm", "--force", String(reader)])
+  }))
+
+live("a reader container that docker did not create is not removed", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* withoutContainer
+    docker.scripts.set("create", exits({ code: 125, stderr: "Error response from daemon: no such image" }))
+    const failure = yield* Effect.flip(executor.observe(dockerRun()))
+    expect(failure.message).toBe("docker create failed (exit 125): Error response from daemon: no such image")
+    expect(docker.verbs()).toEqual(["container inspect", "volume inspect", "image inspect", "create"])
+  }))
+
+live("a failed command, pull or build names the exit code of its client in its sentence, and none has the property code that callers read for a system code", () =>
+  Effect.gen(function*() {
+    const refused = (code: number) => exits({ code, stderr: "Error response from daemon: refused" })
+    const info = yield* dockerHost()
+    info.docker.scripts.set("info", refused(125))
+    const pull = yield* dockerHost()
+    pull.docker.images.clear()
+    pull.docker.scripts.set("pull", refused(7))
+    const build = yield* dockerHost()
+    build.docker.scripts.set("build", refused(9))
+    const failures = [
+      yield* Effect.flip(info.executor.prepare(dockerRun())),
+      yield* Effect.flip(pull.executor.prepare(dockerRun())),
+      yield* Effect.flip(build.executor.prepare(withoutImage()))
+    ]
+    for (const failure of failures) expect(failure.cause).not.toHaveProperty("code")
+    expect(failures.map((failure) => failure.message)).toEqual([
+      "docker info failed (exit 125): Error response from daemon: refused",
+      "docker pull example/worker:1 failed (exit 7). Check image under [docker] in ultrafuzz.toml. The output of docker is above.",
+      "docker build failed (exit 9). The output of docker is above."
+    ])
+  }))
+
+const outputsOfAWorker = (): Buffer =>
+  tarOf(
+    tarEntry({ path: "outputs/", type: "Directory", mode: 0o700 }),
+    tarEntry({ path: "outputs/run.yml", mode: 0o600 }, "id: run\n"),
+    tarEntry({ path: "outputs/raw/", type: "Directory", mode: 0o500 }),
+    tarEntry({ path: "outputs/raw/report.md", mode: 0o4000 }, "# Report\n"),
+    tarEntry({ path: "outputs/raw/outside-link", type: "SymbolicLink", linkpath: "/etc/hostname" }),
+    tarEntry({ path: "outputs/raw/sessions", type: "SymbolicLink", linkpath: "../../../.." }),
+    tarEntry({ path: "outputs/raw/sessions/planted.json" }, "{}"),
+    tarEntry({ path: "outputs/raw/pipe", type: "FIFO" }),
+    tarEntry({ path: "outputs/raw/device", type: "CharacterDevice" }),
+    tarEntry({ path: "outputs/raw/again.md", type: "Link", linkpath: "outputs/raw/report.md" })
+  )
+
+live("a download copies the regular files and the directories of the outputs, with modes 644 and 755, and records links and special files as omitted", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun({ state: "finished" })
+    const home = yield* temporaryDirectory
+    const destination = join(home, "collected")
+    docker.ended(run, { outputs: outputsOfAWorker() })
+    const omitted = yield* executor.downloadOutputs({ record: run, destination })
+    expect(docker.calls).toEqual([
+      { args: ["container", "inspect", "--format", expect.any(String), NAME] },
+      { args: ["cp", `${NAME}:/run-data/outputs`, "-"], stdout: { _tag: "File", file: `${destination}.tar` } }
+    ])
+    expect(yield* listing(home)).toEqual([
+      "collected/",
+      "collected/raw/",
+      "collected/raw/again.md",
+      "collected/raw/report.md",
+      "collected/raw/sessions/",
+      "collected/raw/sessions/planted.json",
+      "collected/run.yml"
+    ])
+    expect(yield* fs.readFileString(join(destination, "raw/report.md"))).toBe("# Report\n")
+    expect(yield* fs.readFileString(join(destination, "raw/again.md"))).toBe("# Report\n")
+    const secondName = yield* statOf(join(destination, "raw/again.md"))
+    expect(secondName.links).toBe(1n)
+    expect(secondName.inode).not.toBe((yield* statOf(join(destination, "raw/report.md"))).inode)
+    expect(omitted.map((item) => item.path).sort()).toEqual(["raw/device", "raw/outside-link", "raw/pipe", "raw/sessions"])
+    expect(omitted.find((item) => item.path === "raw/outside-link")?.reason).toBe("symbolic link excluded; the original stays in the Docker volume")
+    expect(omitted.find((item) => item.path === "raw/pipe")?.reason).toContain("special file")
+    for (const path of yield* listing(destination)) {
+      expect(yield* statOf(join(destination, path))).toMatchObject(path.endsWith("/") ? { type: "Directory", mode: 0o755 } : { type: "File", mode: 0o644 })
+    }
+  }))
+
+live("a download works after the container was removed, through a reader container", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun({ state: "finished" })
+    const destination = join(yield* temporaryDirectory, "collected")
+    docker.ended(run, { outputs: outputsOfAWorker() })
+    docker.containers.clear()
+    expect(yield* executor.downloadOutputs({ record: run, destination })).toHaveLength(4)
+    expect(docker.verbs()).toEqual(["container inspect", "volume inspect", "image inspect", "create", "cp", "rm"])
+    expect(yield* fs.readFileString(join(destination, "run.yml"))).toBe("id: run\n")
+  }))
+
+live("a download for a run without a container and without a volume says that the outputs cannot be collected", () =>
+  Effect.gen(function*() {
+    const { executor } = yield* dockerHost()
+    const failure = yield* Effect.flip(executor.downloadOutputs({ record: dockerRun(), destination: join(yield* temporaryDirectory, "collected") }))
+    expect(failure.message).toBe(`Docker volume ${NAME} was not found. The outputs of run ${RUN} cannot be collected.`)
+  }))
+
+live("a report that is the second name of a hard-linked file is collected as a file of its own; a link without a regular file of this archive is omitted", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun({ state: "finished" })
+    const home = yield* temporaryDirectory
+    const destination = join(home, "collected")
+    const reason = "hard link excluded; the original stays in the Docker volume"
+    docker.ended(run, {
+      outputs: tarOf(
+        tarEntry({ path: "outputs/", type: "Directory" }),
+        tarEntry({ path: "outputs/raw/", type: "Directory" }),
+        tarEntry({ path: "outputs/raw/report-draft.md", mode: 0o4755 }, "# Report\n"),
+        tarEntry({ path: "outputs/raw/report.md", type: "Link", linkpath: "outputs/raw/report-draft.md" }),
+        tarEntry({ path: "outputs/raw/deep/a/copy.md", type: "Link", linkpath: "outputs/raw/report-draft.md" }),
+        tarEntry({ path: "outputs/raw/absent.md", type: "Link", linkpath: "outputs/raw/no-such-file.md" }),
+        tarEntry({ path: "outputs/raw/host.md", type: "Link", linkpath: "/etc/hostname" }),
+        tarEntry({ path: "outputs/raw/above.md", type: "Link", linkpath: "outputs/../../etc/hostname" }),
+        tarEntry({ path: "outputs/raw/other.md", type: "Link", linkpath: "elsewhere/report.md" }),
+        tarEntry({ path: "outputs/raw/pointer", type: "SymbolicLink", linkpath: "/etc/hostname" }),
+        tarEntry({ path: "outputs/raw/through.md", type: "Link", linkpath: "outputs/raw/pointer" }),
+        tarEntry({ path: "outputs/raw/folder.md", type: "Link", linkpath: "outputs/raw" }),
+        tarEntry({ path: "outputs/raw/report-draft.md", type: "Link", linkpath: "outputs/raw/report-draft.md" }),
+        tarEntry({ path: "outputs/raw/from-earlier.md", type: "Link", linkpath: "outputs/raw/earlier.md" })
+      )
+    })
+    yield* fs.makeDirectory(join(destination, "raw"), { recursive: true })
+    yield* fs.writeFileString(join(destination, "raw/earlier.md"), "from an earlier download\n")
+    const omitted = yield* executor.downloadOutputs({ record: run, destination })
+    expect(yield* listing(destination)).toEqual(["raw/", "raw/deep/", "raw/deep/a/", "raw/deep/a/copy.md", "raw/earlier.md", "raw/report-draft.md", "raw/report.md"])
     for (const path of ["raw/report.md", "raw/deep/a/copy.md"]) {
-      expect(readFileSync(join(destination, path), "utf8")).toBe("# Report\n");
-      expect(lstatSync(join(destination, path)).mode & 0o7777).toBe(0o644);
-      expect(lstatSync(join(destination, path)).nlink).toBe(1);
+      expect(yield* fs.readFileString(join(destination, path))).toBe("# Report\n")
+      expect(yield* statOf(join(destination, path))).toMatchObject({ mode: 0o644, links: 1n })
     }
     expect(omitted).toEqual([
       { path: "raw/pointer", reason: "symbolic link excluded; the original stays in the Docker volume" },
-      ...["raw/absent.md", "raw/host.md", "raw/above.md", "raw/other.md", "raw/through.md", "raw/folder.md", "raw/report-draft.md", "raw/from-earlier.md"].map(path => ({ path, reason })),
-    ]);
-    for (const path of listing(home)) expect(lstatSync(join(home, path)).isSymbolicLink()).toBe(false);
-  });
+      ...["raw/absent.md", "raw/host.md", "raw/above.md", "raw/other.md", "raw/through.md", "raw/folder.md", "raw/report-draft.md", "raw/from-earlier.md"].map((path) => ({ path, reason }))
+    ])
+    for (const path of yield* listing(home)) expect((yield* statOf(join(home, path))).type).not.toBe("SymbolicLink")
+  }))
 
-  test("the copies of hard-linked names get at most as many bytes as the archive has, and the other names are omitted", async () => {
-    const { docker, executor } = setup(), run = record({ state: "finished" });
-    const destination = join(scratch(), "collected");
-    const names = Array.from({ length: 40 }, (_, index) => `raw/copy-${String(index).padStart(2, "0")}.bin`);
-    const bytes = archive(
-      entry({ path: "outputs/", type: "Directory" }),
-      entry({ path: "outputs/raw/", type: "Directory" }),
-      entry({ path: "outputs/raw/big.bin" }, "x".repeat(1024 * 1024)),
-      entry({ path: "outputs/raw/note.md" }, "note\n"),
-      ...names.map(name => entry({ path: `outputs/${name}`, type: "Link", linkpath: "outputs/raw/big.bin" })),
-      entry({ path: "outputs/raw/second-note.md", type: "Link", linkpath: "outputs/raw/note.md" }),
-    );
-    docker.finished(run, null, bytes);
-    const omitted = await executor.download(run, destination);
-    expect(listing(destination)).toEqual(["raw/", "raw/big.bin", "raw/copy-00.bin", "raw/note.md", "raw/second-note.md"]);
-    expect(readFileSync(join(destination, "raw/second-note.md"), "utf8")).toBe("note\n");
-    expect(lstatSync(join(destination, "raw/copy-00.bin")).size).toBe(1024 * 1024);
-    expect(omitted).toEqual(names.slice(1).map(path => ({ path, reason: "hard link excluded: the copies of hard-linked files reached their size limit; the original stays in the Docker volume" })));
-    const written = listing(destination).filter(path => !path.endsWith("/")).reduce((sum, path) => sum + lstatSync(join(destination, path)).size, 0);
-    expect(written).toBeLessThanOrEqual(2 * bytes.length);
-  });
+live("the copies of hard-linked names get at most as many bytes as the archive has, and the names after that are omitted", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun({ state: "finished" })
+    const destination = join(yield* temporaryDirectory, "collected")
+    const names = Array.from({ length: 40 }, (_, index) => `raw/copy-${String(index).padStart(2, "0")}.bin`)
+    const outputs = tarOf(
+      tarEntry({ path: "outputs/", type: "Directory" }),
+      tarEntry({ path: "outputs/raw/", type: "Directory" }),
+      tarEntry({ path: "outputs/raw/big.bin" }, "x".repeat(MEBIBYTE)),
+      tarEntry({ path: "outputs/raw/note.md" }, "note\n"),
+      ...names.map((name) => tarEntry({ path: `outputs/${name}`, type: "Link", linkpath: "outputs/raw/big.bin" })),
+      tarEntry({ path: "outputs/raw/second-note.md", type: "Link", linkpath: "outputs/raw/note.md" })
+    )
+    docker.ended(run, { outputs })
+    const omitted = yield* executor.downloadOutputs({ record: run, destination })
+    const collected = yield* listing(destination)
+    const files = collected.filter((path) => !path.endsWith("/"))
+    expect(collected).toEqual(["raw/", "raw/big.bin", "raw/copy-00.bin", "raw/note.md", "raw/second-note.md"])
+    expect(yield* fs.readFileString(join(destination, "raw/second-note.md"))).toBe("note\n")
+    expect((yield* statOf(join(destination, "raw/copy-00.bin"))).size).toBe(MEBIBYTE)
+    expect(omitted).toEqual(
+      names.slice(1).map((path) => ({
+        path,
+        reason: "hard link excluded: the copies of hard-linked files reached their size limit; the original stays in the Docker volume"
+      }))
+    )
+    const sizes = yield* Effect.forEach(files, (path) => Effect.map(statOf(join(destination, path)), (stat) => stat.size), { concurrency: 1 })
+    expect(sizes.reduce((sum, size) => sum + size, 0)).toBeLessThanOrEqual(2 * outputs.length)
+  }))
 
-  test("the read of a record never makes a copy for a link entry", async () => {
-    const { docker, root } = setup(), run = record();
-    docker.finished(run, null, undefined, 1);
-    docker.store.set(`ultrafuzz-${id}:/run-data/complete.json`, archive(
-      entry({ path: "complete.json/", type: "Directory" }),
-      entry({ path: "complete.json/a" }, "x".repeat(4096)),
-      entry({ path: "complete.json/empty" }),
-      entry({ path: "complete.json/window/b", type: "Link", linkpath: "complete.json/a" }),
-      entry({ path: "complete.json/window/c", type: "Link", linkpath: "complete.json/empty" }),
-    ));
-    const outside = scratch();
-    const runner: DockerRunner = async (args, options) => {
-      const result = await docker.runner(args, options);
-      if (args[0] === "cp") {
-        const files = join(dirname(options!.output!), "files/complete.json");
-        mkdirSync(files, { recursive: true }); symlinkSync(outside, join(files, "window"));
-      }
-      return result;
-    };
-    const printed = await notices(async () => { expect(await executorOver(runner, root).observe(run)).toEqual({ code: 1, runtime_id: containerId, complete: null }); });
-    expect(printed).toContain("cannot be used (Invalid stored run record)");
-    expect(readdirSync(outside)).toEqual([]);
-  });
+live("a store without outputs gives an empty directory", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun({ state: "finished" })
+    const destination = join(yield* temporaryDirectory, "collected")
+    docker.ended(run)
+    expect(yield* executor.downloadOutputs({ record: run, destination })).toEqual([])
+    expect([yield* fs.readDirectory(destination), yield* fs.exists(`${destination}.tar`)]).toEqual([[], false])
+  }))
 
-  test("a store without outputs gives an empty directory", async () => {
-    const { docker, executor } = setup(), run = record({ state: "finished" }), destination = join(scratch(), "collected");
-    docker.finished(run, null);
-    expect(await executor.download(run, destination)).toEqual([]);
-    expect(readdirSync(destination)).toEqual([]);
-    expect(existsSync(`${destination}.tar`)).toBe(false);
-  });
+const archivesThatLeaveTheOutputs: ReadonlyArray<readonly [name: string, archive: Buffer]> = [
+  ["climbs out of the outputs", tarOf(tarEntry({ path: "outputs/", type: "Directory" }), tarEntry({ path: "outputs/../../climbed" }, "x"))],
+  ["has an entry beside the outputs", tarOf(tarEntry({ path: "outputs/", type: "Directory" }), tarEntry({ path: "elsewhere/file" }, "x"))],
+  ["has an absolute path", tarOf(tarEntry({ path: "/tmp/absolute" }, "x"))],
+  ["starts above the outputs", tarOf(tarEntry({ path: "../climbed" }, "x"))]
+]
 
-  test("an archive that tries to leave the destination is refused and writes nothing outside", async () => {
-    const { docker, executor } = setup(), run = record({ state: "finished" });
-    const hostile = [
-      archive(entry({ path: "outputs/", type: "Directory" }), entry({ path: "outputs/../../climbed" }, "x")),
-      archive(entry({ path: "outputs/", type: "Directory" }), entry({ path: "elsewhere/file" }, "x")),
-      archive(entry({ path: "/tmp/absolute" }, "x")),
-      archive(entry({ path: "../climbed" }, "x")),
-    ];
-    for (const bytes of hostile) {
-      const home = scratch(), destination = join(home, "inner/collected");
-      docker.finished(run, null, bytes);
-      await expect(executor.download(run, destination)).rejects.toThrow();
-      expect(listing(home)).toEqual(["inner/", "inner/collected/"]);
-    }
-  });
+for (const [name, outputs] of archivesThatLeaveTheOutputs) {
+  live(`an archive of the outputs that ${name} is refused and writes nothing outside the destination`, () =>
+    Effect.gen(function*() {
+      const { docker, executor } = yield* dockerHost()
+      const run = dockerRun({ state: "finished" })
+      const home = yield* temporaryDirectory
+      docker.ended(run, { outputs })
+      expect(yield* Effect.flip(executor.downloadOutputs({ record: run, destination: join(home, "inner/collected") }))).toBeInstanceOf(ExecutorFailure)
+      expect(yield* listing(home)).toEqual(["inner/", "inner/collected/"])
+    }))
+}
 
-  test("unpack accepts an archive that the tar library wrote, with links left out", async () => {
-    const home = scratch(), source = join(home, "source/outputs/raw"), destination = join(home, "out");
-    mkdirSync(source, { recursive: true });
-    writeFileSync(join(source, "report.md"), "real");
-    writeFileSync(join(home, "secret.txt"), "outside");
-    symlinkSync("../../../secret.txt", join(source, "leak.txt"));
-    chmodSync(join(source, "report.md"), 0o600);
-    await createTar({ file: join(home, "outputs.tar"), cwd: join(home, "source") }, ["outputs"]);
-    expect(await unpack(join(home, "outputs.tar"), destination, "outputs", 1)).toEqual([{ path: "raw/leak.txt", reason: "symbolic link excluded; the original stays in the Docker volume" }]);
-    expect(listing(destination)).toEqual(["raw/", "raw/report.md"]);
-  });
-});
+live("a directory at the place of the archive of the outputs is still there after the download", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const destination = join(yield* temporaryDirectory, "collected/outputs")
+    const kept = join(`${destination}.tar`, "keep.txt")
+    yield* fs.makeDirectory(dirname(kept), { recursive: true })
+    yield* fs.writeFileString(kept, "not ours")
+    docker.ended(finished)
+    docker.scripts.set("cp", exits({}))
+    const failure = yield* Effect.flip(executor.downloadOutputs({ record: finished, destination }))
+    expect(failure).toBeInstanceOf(ExecutorFailure)
+    expect(docker.verbs()).toEqual(["container inspect", "cp"])
+    expect(yield* fs.readFileString(kept)).toBe("not ours")
+  }))
 
-describe("cancel", () => {
-  test("marks the store, then lets the Docker daemon enforce the grace period, and a marker that cannot be written does not prevent the stop", async () => {
-    const { docker, executor } = setup(), run = record({ state: "running" });
-    docker.containers.set(`ultrafuzz-${id}`, { id: containerId, status: "running", exit: 0, run: id });
-    docker.volumes.set(`ultrafuzz-${id}`, id);
-    await executor.cancel(run);
+live("a cancel marks the store for the worker and then leaves the stop, with the grace period, to the Docker daemon", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun({ state: "running" })
+    docker.holds(run)
+    expect(yield* executor.cancel(run)).toBe("stop-requested")
     expect(docker.calls.slice(1)).toEqual([
-      { args: ["exec", `ultrafuzz-${id}`, "touch", "/run-data/cancelled"], options: undefined },
-      { args: ["stop", "-t", "300", `ultrafuzz-${id}`], options: { detached: true } },
-    ]);
-    docker.calls.length = 0; docker.failing.set("exec", { code: 126, stderr: "exec failed" });
-    await executor.cancel(run);
-    expect(docker.verbs()).toEqual(["container inspect", "exec", "stop"]);
-    expect(docker.volumes.has(`ultrafuzz-${id}`)).toBe(true);
-    expect(docker.verbs()).not.toContain("volume rm");
-  });
+      { args: ["exec", NAME, "touch", "/run-data/cancelled"] },
+      { args: ["stop", "-t", "300", NAME], leftRunning: true }
+    ])
+  }))
 
-  test("does nothing for a container that is gone, ended, or not started, and says when Docker has no container", async () => {
-    const { docker, executor } = setup(), run = record();
-    expect(await executor.cancel(run)).toBe(false);
+live("a cancel mark that cannot be written does not prevent the stop, and a cancel removes no volume", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun({ state: "running" })
+    docker.holds(run)
+    docker.scripts.set("exec", exits({ code: 126, stderr: "exec failed" }))
+    yield* executor.cancel(run)
+    expect(docker.verbs()).toEqual(["container inspect", "exec", "stop"])
+    expect(docker.volumes.has(NAME)).toBe(true)
+  }))
+
+live("a cancel asks Docker for nothing more when the container is gone, ended or never started, and says when Docker has no container", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    expect(yield* executor.cancel(run)).toBe("runtime-unknown")
     for (const status of ["exited", "dead", "created"]) {
-      docker.containers.set(`ultrafuzz-${id}`, { id: containerId, status, exit: 0, run: id });
-      expect(await executor.cancel(run)).toBe(true);
+      docker.holds(run, { status })
+      expect(yield* executor.cancel(run)).toBe("stop-requested")
     }
-    expect(docker.verbs().every(verb => verb === "container inspect")).toBe(true);
-    docker.containers.get(`ultrafuzz-${id}`)!.status = "running";
-    expect(await executor.cancel(run)).toBe(true);
-  });
-});
+    expect(docker.verbs().every((verb) => verb === "container inspect")).toBe(true)
+  }))
 
-describe("recover", () => {
-  test("finds labelled volumes and reads the stored record of each", async () => {
-    const { docker, executor } = setup();
-    const done = record({ state: "finished", status: "succeeded", end: "completed" }), active = record({ state: "running" }, other);
-    docker.volumes.set(`ultrafuzz-${id}`, id).set(`ultrafuzz-${other}`, other).set("unrelated", "");
-    docker.store.set(`ultrafuzz-${id}:/run-data/complete.json`, fileArchive("complete.json", done));
-    docker.store.set(`ultrafuzz-${other}:/run-data/run.json`, fileArchive("run.json", active));
-    expect(await executor.recover(config)).toEqual([done, active]);
-    expect(docker.find("volume ls")[0]!.args).toEqual(["volume", "ls", "--filter", "label=ultrafuzz.run", "--format", '{{.Name}} {{.Label "ultrafuzz.run"}}']);
-    expect(docker.find("create").map(call => call.args[call.args.indexOf("--mount") + 1])).toEqual([`type=volume,source=ultrafuzz-${id},target=/run-data,readonly`, `type=volume,source=ultrafuzz-${other},target=/run-data,readonly`]);
-    expect(docker.find("cp").map(call => call.args[1]!.split(":")[1])).toEqual(["/run-data/complete.json", "/run-data/complete.json", "/run-data/run.json"]);
-    expect(docker.find("rm")).toHaveLength(2);
-    expect(docker.containers.size).toBe(0);
-    for (const verb of ["start", "volume create", "volume rm", "exec", "stop"]) expect(docker.verbs()).not.toContain(verb);
+const twoStores = Effect.map(dockerHost(), (host) => {
+  const done = dockerRun({ state: "finished", status: "succeeded", end: "completed" })
+  const active = dockerRun({ id: OTHER_RUN, state: "running" })
+  host.docker.volumes.set(NAME, RUN).set(OTHER_NAME, OTHER_RUN).set("unrelated", "")
+  host.docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", done))
+  host.docker.store.set(`${OTHER_NAME}:/run-data/run.json`, tarWithFile("run.json", active))
+  return { ...host, done, active }
+})
 
-    docker.calls.length = 0;
-    expect(await executor.recover(config, other)).toEqual([active]);
-    expect(docker.find("volume ls")[0]!.args[3]).toBe(`label=ultrafuzz.run=${other}`);
-    expect(await executor.recover(config, "20200101-000000-00000000")).toEqual([]);
-    await expect(executor.recover(config, "../escape")).rejects.toThrow("Invalid run id");
-    await expect(executor.recover({ ...config, docker: undefined })).rejects.toThrow("Executor docker is not configured. Add a [docker] table to ultrafuzz.toml.");
-  });
+live("recover lists the labelled volumes and reads the completion record of each, or else its run record, through readers that it removes", () =>
+  Effect.gen(function*() {
+    const { docker, executor, done, active } = yield* twoStores
+    expect(yield* executor.recoverRecords({ config })).toEqual([done, active])
+    expect(argsOf(docker.find("volume ls"))).toEqual([["volume", "ls", "--filter", "label=ultrafuzz.run", "--format", '{{.Name}} {{.Label "ultrafuzz.run"}}']])
+    expect(docker.find("create").map((call) => call.args[call.args.indexOf("--mount") + 1])).toEqual([
+      `type=volume,source=${NAME},target=/run-data,readonly`,
+      `type=volume,source=${OTHER_NAME},target=/run-data,readonly`
+    ])
+    expect(docker.find("cp").map((call) => call.args[1]?.split(":")[1])).toEqual(["/run-data/complete.json", "/run-data/complete.json", "/run-data/run.json"])
+    expect(docker.find("rm")).toHaveLength(2)
+    expect(docker.containers.size).toBe(0)
+    for (const verb of ["start", "volume create", "volume rm", "exec", "stop"]) expect(docker.verbs()).not.toContain(verb)
+  }))
 
-  test("skips an unreadable store in a full scan and fails for a named run, and a failure of Docker itself fails the full scan", async () => {
-    const { docker, executor } = setup();
-    docker.volumes.set(`ultrafuzz-${id}`, id);
-    docker.store.set(`ultrafuzz-${id}:/run-data/complete.json`, fileArchive("complete.json", "{not json"));
-    expect(await notices(async () => expect(await executor.recover(config)).toEqual([]))).toContain(`Skipped Docker volume ultrafuzz-${id}`);
-    await expect(executor.recover(config, id)).rejects.toThrow();
-    docker.store.set(`ultrafuzz-${id}:/run-data/complete.json`, fileArchive("complete.json", record({}, other)));
-    expect(await executor.recover(config)).toEqual([]);
-    expect(docker.containers.size).toBe(0);
-    docker.failing.set("cp", { code: 1, stderr: "Error response from daemon: driver failed" });
-    let failure: unknown;
-    expect(await notices(async () => { failure = await executor.recover(config).then(() => undefined, error => error); })).toBe("");
-    expect(String(failure)).toContain("driver failed");
-    expect(docker.containers.size).toBe(0);
-  });
-});
+live("recover for one run asks for the volumes with the label of that run, and a run without a volume gives nothing", () =>
+  Effect.gen(function*() {
+    const { docker, executor, active } = yield* twoStores
+    expect(yield* executor.recoverRecords({ config, id: OTHER_RUN })).toEqual([active])
+    expect(docker.find("volume ls")[0]?.args[3]).toBe(`label=ultrafuzz.run=${OTHER_RUN}`)
+    expect(yield* executor.recoverRecords({ config, id: "20200101-000000-00000000" })).toEqual([])
+  }))
 
-describe("the real command runner", () => {
-  function onSearchPath(directory: string, runner = runnerOfThisHost()): DockerRunner {
-    return (args, options) => { process.env.PATH = `${directory}:${saved.path}`; return runner(args, options); };
+live("recover refuses an ID that is not a run ID, and a configuration without a docker table", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    expect((yield* Effect.flip(executor.recoverRecords({ config, id: "../escape" }))).message).toBe("Invalid run id")
+    expect((yield* Effect.flip(executor.recoverRecords({ config: { ...config, docker: undefined } }))).message).toBe(
+      "Executor docker is not configured. Add a [docker] table to ultrafuzz.toml."
+    )
+    expect(docker.calls).toEqual([])
+  }))
+
+live("recover reads the stores in the order of the listing, skips lines that are not a volume and a run, and uses the image of the configuration", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.scripts.set("volume ls", exits({ stdout: `${OTHER_NAME} ${OTHER_RUN}\n\n--rm ${RUN}\nunlabelled\n${NAME} ${RUN}\n${NAME} not-a-run\n` }))
+    docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", finished))
+    docker.images.add("configured/image:2")
+    expect(yield* executor.recoverRecords({ config: { ...config, docker: { cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "configured/image:2" } } })).toEqual([finished])
+    const readers = docker.find("create")
+    expect(readers.map((command) => command.args.at(-1))).toEqual(["configured/image:2", "configured/image:2"])
+    expect(readers.map((command) => command.args[command.args.indexOf("--mount") + 1])).toEqual([
+      `type=volume,source=${OTHER_NAME},target=/run-data,readonly`,
+      `type=volume,source=${NAME},target=/run-data,readonly`
+    ])
+  }))
+
+live("a full recover skips a store whose record cannot be used, with a line on stderr, and a store with the record of another run; recover for that run fails", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.volumes.set(NAME, RUN)
+    docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", "{not json"))
+    const scan = yield* errorLinesOf(executor.recoverRecords({ config }))
+    expect(scan.result).toEqual([])
+    expect(scan.lines.join("\n")).toContain(`Skipped Docker volume ${NAME}`)
+    expect(yield* Effect.flip(executor.recoverRecords({ config, id: RUN }))).toBeInstanceOf(ExecutorFailure)
+    docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", dockerRun({ id: OTHER_RUN })))
+    expect(yield* executor.recoverRecords({ config })).toEqual([])
+    expect(docker.containers.size).toBe(0)
+  }))
+
+live("a failure of Docker itself fails the full recover, with no line about a skipped store, and the reader is removed", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.volumes.set(NAME, RUN)
+    docker.scripts.set("cp", exits({ code: 1, stderr: "Error response from daemon: driver failed" }))
+    const failure = yield* Effect.flip(executor.recoverRecords({ config }))
+    expect(failure.message).toBe("docker cp failed (exit 1): Error response from daemon: driver failed")
+    expect(yield* TestConsole.errorLines).toEqual([])
+    expect(docker.containers.size).toBe(0)
+  }))
+
+live("the executor that the application loads for docker runs the docker command of this host", () =>
+  Effect.gen(function*() {
+    yield* withEnvironment({ PATH: yield* temporaryDirectory })
+    const observed = ExecutorRegistry.use((registry) => Effect.flatMap(registry.get("docker"), (executor) => Effect.flip(executor.observe(dockerRun()))))
+    expect((yield* Effect.provide(observed, applicationLayer)).message).toBe(NO_DOCKER_COMMAND)
+  }))
+
+const ENVIRONMENT = { ULTRAFUZZ_DOCKER_UNIT_KEY: KEY }
+
+const engineOnDocker = Effect.fn("engineOnDocker")(function*(resources: string) {
+  const fs = yield* FileSystem.FileSystem
+  const subprocess = yield* Subprocess
+  const root = yield* temporaryDirectory
+  const home = join(root, "home")
+  const source = join(root, "source")
+  yield* fs.makeDirectory(source)
+  yield* fs.writeFileString(join(source, "contract.sol"), "contract Example {}\n")
+  for (const args of [["init", "-q"], ["add", "."], ["-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) {
+    expect((yield* subprocess.run(["git", ...args], { cwd: source })).ending).toEqual({ _tag: "Exited", code: 0 })
   }
-  function client(script: string): DockerRunner {
-    const directory = scratch();
-    writeFileSync(join(directory, "docker"), `#!/bin/sh\n${script}\n`, { mode: 0o755 });
-    return onSearchPath(directory);
-  }
-  test("passes arguments without a shell, and extra variables only through the environment", async () => {
-    const run = client('printf "%s|" "$@"; printf "%s" "$EXTRA" >&2; exit 3');
-    expect(await run(["a b", "$HOME", "; exit 9"], { env: { EXTRA: "value" } })).toEqual({ code: 3, stdout: "a b|$HOME|; exit 9|", stderr: "value" });
-  });
-  test("reads stdin from a file and writes stdout to a file when asked, and has no stdin without an input file", async () => {
-    const directory = scratch(), input = join(directory, "in.bin"), output = join(directory, "out.bin");
-    writeFileSync(input, "archive bytes");
-    expect(await client("cat")([], { input, output })).toEqual({ code: 0, stdout: "", stderr: "" });
-    expect(readFileSync(output, "utf8")).toBe("archive bytes");
-    expect(await client("cat")([], { input })).toEqual({ code: 0, stdout: "archive bytes", stderr: "" });
-    expect(await client("cat")([])).toEqual({ code: 0, stdout: "", stderr: "" });
-  });
-  test("an output file with a limit is not written past it, and the command is stopped", async () => {
-    const directory = scratch(), input = join(directory, "in.bin"), output = join(directory, "out.bin");
-    writeFileSync(input, "x".repeat(300_000));
-    expect(await client("cat")([], { input, output, limit: 300_000 })).toEqual({ code: 0, stdout: "", stderr: "" });
-    expect(lstatSync(output).size).toBe(300_000);
-    const endless = await client("exec yes")([], { output, limit: 100_000 });
-    expect(endless).toMatchObject({ code: 1, overflow: true });
-    expect(lstatSync(output).size).toBeLessThanOrEqual(100_000);
-  });
-  test("a chunk that one call writes only in part is written to its end", async () => {
-    const directory = scratch(), input = join(directory, "in.bin"), output = join(directory, "out.bin");
-    const bytes = Buffer.from(Array.from({ length: 200_000 }, (_, index) => index % 251));
-    writeFileSync(input, bytes);
-    writeFileSync(join(directory, "docker"), "#!/bin/sh\ncat\n", { mode: 0o755 });
-    let calls = 0;
-    const short = onSearchPath(directory, runnerOfThisHost((file, chunk) => { calls++; return writeSync(file, chunk, 0, Math.min(1000, chunk.length)); }));
-    expect(await short([], { input, output, limit: 300_000 })).toEqual({ code: 0, stdout: "", stderr: "" });
-    expect(readFileSync(output).equals(bytes)).toBe(true);
-    expect(calls).toBeGreaterThanOrEqual(200);
-  });
-  test("a write error of the output file is an error of this machine, not a command that printed too much, and the command is stopped", async () => {
-    const failure = await client("head -c 65536 /dev/zero")([], { output: "/dev/full", limit: 17 * 1024 * 1024 }).catch(error => error);
-    expect(failure).toBeInstanceOf(Error);
-    expect(failure.message).toStartWith("Could not write the output of the command to /dev/full: ");
-    expect(failure.message).toContain("ENOSPC");
-    expect(failure.code).toBeUndefined();
-    await expect(client("exec yes")([], { output: "/dev/full", limit: 1024 * 1024 })).rejects.toThrow("Could not write the output");
-  });
-  test("a detached command is not awaited", async () => {
-    const marker = join(scratch(), "marker"), started = Date.now();
-    expect(await client(`sleep 1; echo done > "${marker}"`)([], { detached: true })).toEqual({ code: 0, stdout: "", stderr: "" });
-    expect(Date.now() - started).toBeLessThan(900);
-    expect(existsSync(marker)).toBe(false);
-    for (let i = 0; i < 40 && !existsSync(marker); i++) await Bun.sleep(100);
-    expect(existsSync(marker)).toBe(true);
-  });
-  test("a missing command is reported as DockerCommandNotFound, which carries the advice", async () => {
-    process.env.PATH = scratch();
-    await expect(runnerOfThisHost()(["info"])).rejects.toMatchObject({ _tag: "DockerCommandNotFound" });
-    await expect(executorOfThisHost().observe(record())).rejects.toThrow("The docker command was not found.");
-  });
-  test("the factory builds the Docker adapter with the real runner", async () => {
-    process.env.PATH = scratch();
-    await expect((await loadExecutor("docker")).observe(record())).rejects.toThrow("The docker command was not found.");
-  });
-});
+  yield* (yield* workspaceAt(home)).init
+  yield* fs.writeFileString(
+    join(home, "ultrafuzz.toml"),
+    `[defaults]\nharness="opencode"\nmodel="provider/example"\naudit_profile="v2/pareto"\n[openrouter]\nkey_env="ULTRAFUZZ_DOCKER_UNIT_KEY"\n[docker]\n${resources}\ntimeout_seconds=3600\nimage="example/worker:1"\n[repositories.example]\nurl=${JSON.stringify(source)}\n`
+  )
+  const { docker, executor } = yield* dockerHost()
+  const executors = Layer.succeed(ExecutorRegistry, ExecutorRegistry.of({ get: () => Effect.succeed(executor) }))
+  const services = yield* Layer.build(engineWith({ home, executors }))
+  return { home, docker, engine: Context.get(services, Engine), registry: Context.get(services, RunRegistry) }
+})
 
-describe("the engine on the Docker adapter", () => {
-  async function workspace(tables: string) {
-    const root = scratch(), home = join(root, "home"), source = join(root, "source");
-    mkdirSync(source);
-    for (const args of [["init", "-q"], ["config", "user.name", "Test"], ["config", "user.email", "test@example.invalid"]]) expect(await Bun.spawn(["git", ...args], { cwd: source, stdout: "ignore", stderr: "pipe" }).exited).toBe(0);
-    writeFileSync(join(source, "contract.sol"), "contract Example {}\n");
-    for (const args of [["add", "."], ["-c", "commit.gpgsign=false", "commit", "-qm", "fixture"]]) expect(await Bun.spawn(["git", ...args], { cwd: source, stdout: "ignore", stderr: "pipe" }).exited).toBe(0);
-    await initWorkspace(home);
-    writeFileSync(join(home, "ultrafuzz.toml"), `[defaults]\nharness="opencode"\nmodel="provider/example"\naudit_profile="v2/pareto"\n[openrouter]\nkey_env="ULTRAFUZZ_DOCKER_UNIT_KEY"\n${tables}[repositories.example]\nurl=${JSON.stringify(source)}\n`);
-    process.env.ULTRAFUZZ_DOCKER_UNIT_KEY = key;
-    const { docker, executor } = setup();
-    return { home, docker, engine: await createEngine(home, async () => executor) };
-  }
+const failedLaunch = Effect.fn("failedLaunch")(function*(engine: Engine["Service"], label: string) {
+  const failure = yield* Effect.flip(engine.launch({ repository: "example", label }))
+  return { message: failure.message, id: /Run (\S+):/.exec(failure.message)?.[1] ?? "" }
+}, Effect.provideService(HostEnvironment, ENVIRONMENT))
 
-  test("a host that is too small fails the launch cleanly, with nothing created, and later commands ask Docker for nothing", async () => {
-    const { home, docker, engine } = await workspace('[docker]\ncpu=64\nmemory_mib=1024\ntimeout_seconds=3600\nimage="example/worker:1"\n');
-    const error = await engine.launch({ repository: "example", label: "small" }).then(() => new Error("the launch did not fail"), failure => failure as Error);
-    expect(error.message).toContain("The Docker host has 8 CPUs, but the run asks for 64. Lower cpu under [docker] in ultrafuzz.toml.");
-    expect(error.message).not.toContain("reconcile");
-    const run = await readRun(home, error.message.match(/Run (\S+):/)![1]!);
-    expect(run).toMatchObject({ state: "finished", status: "failed", end: "error" });
-    expect(docker.verbs()).toEqual(["info"]);
-    for (const later of [await engine.status(run.id), await engine.collect(run.id), await engine.wait(run.id)]) {
-      expect(later.collection).toEqual({ state: "collected", path: null, report: null });
-      expect(later.error).toContain("The Docker host has 8 CPUs");
-      expect(settled(later)).toBe(true);
+live("through the engine, a host that is too small fails the launch as a settled run with nothing created, and later commands ask Docker for nothing", () =>
+  Effect.gen(function*() {
+    const { docker, engine, registry } = yield* engineOnDocker("cpu=64\nmemory_mib=1024")
+    const failure = yield* failedLaunch(engine, "small")
+    expect(failure.message).toContain("The Docker host has 8 CPUs, but the run asks for 64. Lower cpu under [docker] in ultrafuzz.toml.")
+    expect(failure.message).not.toContain("reconcile")
+    const run = yield* registry.read(failure.id)
+    expect(run).toMatchObject({ state: "finished", status: "failed", end: "error" })
+    expect(docker.verbs()).toEqual(["info"])
+    for (const later of [yield* engine.status(run.id), yield* engine.collect({ id: run.id, downloadAgain: false }), yield* engine.wait(run.id)]) {
+      expect(later.collection).toEqual({ state: "collected", path: null, report: null })
+      expect(later.error).toContain("The Docker host has 8 CPUs")
+      expect(settled(later)).toBe(true)
     }
-    expect(docker.verbs()).toEqual(["info"]);
-  });
+    expect(docker.verbs()).toEqual(["info"])
+  }))
 
-  test("a container that Docker cannot start leaves a settled run at once, and a watch does not pick it up", async () => {
-    const { home, docker, engine } = await workspace('[docker]\ncpu=2\nmemory_mib=2048\ntimeout_seconds=3600\nimage="example/worker:1"\n');
-    docker.start = { code: 125, stderr: "Error response from daemon: failed to create task" }; docker.started = "created";
-    const error = await engine.launch({ repository: "example", label: "no-start" }).then(() => new Error("the launch did not fail"), failure => failure as Error);
-    expect(error.message).toContain("docker start failed (exit 125)");
-    expect(error.message).not.toContain("reconcile");
-    const run = await readRun(home, error.message.match(/Run (\S+):/)![1]!);
-    expect(run).toMatchObject({ state: "finished", status: "failed", end: "error", collection: { state: "collected", path: null, report: null } });
-    expect(settled(run)).toBe(true);
-    expect(docker.containers.size + docker.volumes.size).toBe(0);
-    const calls = docker.calls.length;
-    expect(await engine.status(run.id)).toEqual(run);
-    expect(await engine.watch({ once: true })).toEqual([]);
-    expect(docker.calls.length).toBe(calls);
-  });
+live("through the engine, a container that Docker cannot start leaves a settled run at once, and a status check and a watch ask Docker for nothing", () =>
+  Effect.gen(function*() {
+    const { docker, engine, registry } = yield* engineOnDocker("cpu=2\nmemory_mib=2048")
+    docker.scripts.set("start", NEVER_STARTS)
+    const failure = yield* failedLaunch(engine, "no-start")
+    expect(failure.message).toContain("docker start failed (exit 125)")
+    expect(failure.message).not.toContain("reconcile")
+    const run = yield* registry.read(failure.id)
+    expect(run).toMatchObject({ state: "finished", status: "failed", end: "error", collection: { state: "collected", path: null, report: null } })
+    expect(settled(run)).toBe(true)
+    expect(docker.containers.size + docker.volumes.size).toBe(0)
+    const calls = docker.calls.length
+    expect(yield* engine.status(run.id)).toEqual(run)
+    expect(yield* engine.watch({ selection: { _tag: "Unsettled" }, intervalMs: 60_000, once: true })).toEqual([])
+    expect(docker.calls.length).toBe(calls)
+  }))
 
-  test("a cancel that reaches another Docker host stops nothing and says so; the run is not ended", async () => {
-    const { home, docker, engine } = await workspace('[docker]\ncpu=2\nmemory_mib=2048\ntimeout_seconds=3600\nimage="example/worker:1"\n');
-    const run = await engine.launch({ repository: "example", label: "elsewhere" });
-    const real = { containers: new Map(docker.containers), volumes: new Map(docker.volumes) };
-    docker.containers.clear(); docker.volumes.clear();
-    await expect(engine.cancel(run.id)).rejects.toThrow("the docker executor does not know this run, so nothing was stopped");
-    expect(docker.verbs()).not.toContain("stop");
-    expect(await readRun(home, run.id)).toMatchObject({ state: "running", end: null });
-    expect(await notices(async () => { expect(await engine.status(run.id)).toMatchObject({ state: "running", end: null }); })).toContain("does not know this run");
-    for (const [name, container] of real.containers) docker.containers.set(name, container);
-    for (const [name, owner] of real.volumes) docker.volumes.set(name, owner);
-    expect(await engine.cancel(run.id)).toMatchObject({ state: "running", end: "cancelled" });
-    expect(docker.verbs()).toContain("stop");
-  });
+live("through the engine, a cancel that reaches a Docker host without the run stops nothing and says so; the run is not ended", () =>
+  Effect.gen(function*() {
+    const { docker, engine, registry } = yield* engineOnDocker("cpu=2\nmemory_mib=2048")
+    const run = yield* engine.launch({ repository: "example", label: "elsewhere" }).pipe(Effect.provideService(HostEnvironment, ENVIRONMENT))
+    const real = { containers: new Map(docker.containers), volumes: new Map(docker.volumes) }
+    docker.containers.clear()
+    docker.volumes.clear()
+    expect((yield* Effect.flip(engine.cancel(run.id))).message).toContain("the docker executor does not know this run, so nothing was stopped")
+    expect(docker.verbs()).not.toContain("stop")
+    expect(yield* registry.read(run.id)).toMatchObject({ state: "running", end: null })
+    const status = yield* errorLinesOf(engine.status(run.id))
+    expect(status.result).toMatchObject({ state: "running", end: null })
+    expect(status.lines.join("\n")).toContain("does not know this run")
+    for (const [name, container] of real.containers) docker.containers.set(name, container)
+    for (const [name, owner] of real.volumes) docker.volumes.set(name, owner)
+    expect(yield* engine.cancel(run.id)).toMatchObject({ state: "running", end: "cancelled" })
+    expect(docker.verbs()).toContain("stop")
+  }))
 
-  test("launch, observe, collect and recover go through docker commands only and remove nothing but reader containers", async () => {
-    const { home, docker, engine } = await workspace('[docker]\ncpu=2\nmemory_mib=2048\ntimeout_seconds=3600\nimage="example/worker:1"\n');
-    const run = await engine.launch({ repository: "example", label: "local" });
-    expect(run).toMatchObject({ state: "running", executor: { name: "docker", runtime_id: containerId, container_name: `ultrafuzz-${run.id}`, volume_name: `ultrafuzz-${run.id}` } });
-    expect((await engine.status(run.id)).state).toBe("running");
+live("through the engine, launch, status, collection and recover use docker commands only and remove nothing but reader containers", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, docker, engine } = yield* engineOnDocker("cpu=2\nmemory_mib=2048")
+    const run = yield* engine.launch({ repository: "example", label: "local" }).pipe(Effect.provideService(HostEnvironment, ENVIRONMENT))
+    const name = `ultrafuzz-${run.id}`
+    expect(run).toMatchObject({ state: "running", executor: { name: "docker", runtime_id: CONTAINER_ID, container_name: name, volume_name: name } })
+    expect((yield* engine.status(run.id)).state).toBe("running")
 
-    const stored = docker.uploads.at(-1)!.run!;
-    const complete: RunRecord = { ...stored, state: "finished", status: "succeeded", end: "completed", exit_code: 0, finished_at: new Date().toISOString() };
-    docker.finished(run, complete, archive(
-      entry({ path: "outputs/", type: "Directory" }), entry({ path: "outputs/prompt.txt" }, "Audit."),
-      entry({ path: "outputs/raw/", type: "Directory" }), entry({ path: "outputs/raw/report.md" }, "# Report\nNo findings.\n"),
-      entry({ path: "outputs/raw/transcript.jsonl" }, '{"text":"work"}\n'),
-      entry({ path: "outputs/raw/profile/", type: "Directory" }), entry({ path: "outputs/raw/profile/prompt.mdx" }, "Audit."),
-      entry({ path: "outputs/raw/outside-link", type: "SymbolicLink", linkpath: "/etc/hostname" }),
-    ));
-    const done = await engine.status(run.id);
-    expect(done).toMatchObject({ state: "finished", status: "succeeded", end: "completed", collection: { state: "collected" }, publication: { state: "disabled" } });
-    expect(readFileSync(done.collection.report!, "utf8")).toContain("No findings.");
-    expect(done.omitted.map(item => item.path)).toContain("raw/outside-link");
-    expect(contents(join(home, "runs", run.id))).not.toContain(key);
-    expect(JSON.stringify(docker.calls.map(call => call.args))).not.toContain(key);
+    const stored = docker.uploads.at(-1)?.run
+    expect(stored?.id).toBe(run.id)
+    docker.ended(run, {
+      complete: { ...stored, state: "finished", status: "succeeded", end: "completed", exit_code: 0, finished_at: DateTime.formatIso(yield* DateTime.now) },
+      outputs: tarOf(
+        tarEntry({ path: "outputs/", type: "Directory" }),
+        tarEntry({ path: "outputs/prompt.txt" }, "Audit."),
+        tarEntry({ path: "outputs/raw/", type: "Directory" }),
+        tarEntry({ path: "outputs/raw/report.md" }, "# Report\nNo findings.\n"),
+        tarEntry({ path: "outputs/raw/transcript.jsonl" }, '{"text":"work"}\n'),
+        tarEntry({ path: "outputs/raw/profile/", type: "Directory" }),
+        tarEntry({ path: "outputs/raw/profile/prompt.mdx" }, "Audit."),
+        tarEntry({ path: "outputs/raw/outside-link", type: "SymbolicLink", linkpath: "/etc/hostname" })
+      )
+    })
+    const done = yield* engine.status(run.id)
+    expect(done).toMatchObject({ state: "finished", status: "succeeded", end: "completed", collection: { state: "collected" }, publication: { state: "disabled" } })
+    expect(yield* fs.readFileString(done.collection.report ?? "")).toContain("No findings.")
+    expect(done.omitted.map((item) => item.path)).toContain("raw/outside-link")
+    expect(yield* textOfRegularFiles(join(home, "runs", run.id))).not.toContain(KEY)
+    expect(JSON.stringify(argsOf(docker.calls))).not.toContain(KEY)
 
-    rmSync(join(home, "runs", run.id), { recursive: true });
-    const recovered = await engine.recover();
-    expect(recovered.map(found => found.id)).toEqual([run.id]);
-    expect((await engine.status(run.id)).collection.state).toBe("collected");
-    expect(docker.verbs()).not.toContain("volume rm");
-    expect(docker.find("rm").every(call => call.args[2]!.startsWith(`ultrafuzz-reader-${run.id}-`))).toBe(true);
-    expect(docker.volumes.has(`ultrafuzz-${run.id}`)).toBe(true);
-    expect(docker.containers.has(`ultrafuzz-${run.id}`)).toBe(true);
-  });
-});
-
-describe("the integration test image", () => {
-  test("its fake harness gives the worker a session, a report and a link to drop", async () => {
-    const dockerfile = readFileSync(join(import.meta.dir, "fixtures/docker/Dockerfile"), "utf8");
-    const script = dockerfile.match(/^COPY <<'EOF' \/usr\/local\/bin\/opencode\n([\s\S]*?)\nEOF$/m)?.[1];
-    expect(script).toStartWith("#!/bin/sh\n");
-    const root = scratch(), bin = join(root, "bin"), source = join(root, "source");
-    chmodSync(root, 0o755);
-    const job: WorkerJob = { record: record({ state: "prepared" }), deadline_at: new Date(Date.now() + 3600_000).toISOString(), workspace: join(root, "workspace"), output_dir: join(root, "outputs"), profile_dir: join(root, "profile"), reference_dir: join(root, "reference"), prompt_path: join(root, "prompt.txt") };
-    for (const directory of [bin, source, job.workspace, job.profile_dir, job.reference_dir, job.output_dir]) mkdirSync(directory, { recursive: true });
-    writeFileSync(job.prompt_path, "Inspect the source and write a report.");
-    writeFileSync(join(job.profile_dir, "prompt.mdx"), "Inspect the source.");
-    writeFileSync(join(source, "Vault.sol"), "contract Vault {}\n");
-    await createTar({ gzip: true, cwd: source, file: join(root, "source.tar.gz") }, ["Vault.sol"]);
-    writeFileSync(join(bin, "opencode"), `${script}\n`, { mode: 0o755 });
-    writeFileSync(join(root, "job.json"), JSON.stringify(job));
-    process.env.PATH = `${bin}:/usr/bin:/bin`;
-    process.env.OPENROUTER_API_KEY = key;
-    const finished = await runWorker(root);
-    expect(finished).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, session_id: "ses_dockertest", continuation: null });
-    expect(finished.harness.version).toBe("0.0.0-test");
-    const report = readFileSync(join(job.output_dir, "raw/report.md"), "utf8");
-    expect(report).toContain("Solidity files: 1");
-    expect(report).toContain("Vault.sol");
-    expect(lstatSync(join(job.output_dir, "raw/outside-link")).isSymbolicLink()).toBe(true);
-    expect(existsSync(join(root, "complete.json"))).toBe(true);
-  });
-});
+    yield* fs.remove(join(home, "runs", run.id), { recursive: true })
+    expect((yield* engine.recover()).map((found) => found.id)).toEqual([run.id])
+    expect((yield* engine.status(run.id)).collection.state).toBe("collected")
+    expect(docker.verbs()).not.toContain("volume rm")
+    expect(docker.find("rm").every((call) => call.args[2]?.startsWith(`ultrafuzz-reader-${run.id}-`))).toBe(true)
+    expect([docker.volumes.has(name), docker.containers.has(name)]).toEqual([true, true])
+  }))

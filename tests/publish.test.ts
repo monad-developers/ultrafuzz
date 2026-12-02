@@ -1,250 +1,505 @@
-import { afterEach, expect, test } from "bun:test";
-import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { expect } from "bun:test"
+import { basename, join } from "node:path"
+import { Effect, Fiber, FileSystem, Layer, PlatformError, Schedule } from "effect"
+import { TestConsole } from "effect/testing"
+import { Git } from "../src/git"
+import { GitHubCli, type PullRequest, type PullRequestCreation } from "../src/github"
+import { CommandFailed } from "../src/host-command"
+import { mergedResultsDiffer, Publisher } from "../src/publish"
+import { Subprocess } from "../src/subprocess"
+import type { RunRecord } from "../src/types"
+import * as it from "./support/effect"
+import { fakeTool, withEnvironment } from "./support/host-tools"
+import { isTrustedAsRecordToPublish } from "./support/publication"
 
-const roots: string[] = [];
-const id = "20261103-120000-aabbccdd";
-const branch = `ultrafuzz/${id}`;
-const runPath = `attempts/baseline/runs/${id}`;
-const publisher = new URL("./fixtures/publish/publish.ts", import.meta.url).pathname;
-const gitBinary = Bun.which("git")!;
-async function git(args: string[], cwd: string): Promise<string> {
-  const child = Bun.spawn([gitBinary, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-  const [code, out, err] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-  if (code !== 0) throw new Error(err);
-  return out;
-}
-afterEach(async () => { for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true }); });
+const ID = "20261103-120000-aabbccdd"
+const BRANCH = `ultrafuzz/${ID}`
+const RUN_DIRECTORY = `attempts/baseline/runs/${ID}`
 
-async function fixture() {
-  const root = await mkdtemp(join(tmpdir(), "ultrafuzz-publish-test-"));
-  roots.push(root);
-  const remote = join(root, "remote.git"), seed = join(root, "seed"), artifacts = join(root, "artifacts"), bin = join(root, "bin");
-  await mkdir(seed); await mkdir(artifacts); await mkdir(bin);
-  await git(["init", "--bare", remote], root);
-  await git(["init", "--initial-branch=main"], seed);
-  await writeFile(join(seed, "README.md"), "Private results\n");
-  await git(["add", "README.md"], seed); await git(["commit", "-m", "Initialize"], seed);
-  await git(["remote", "add", "origin", remote], seed); await git(["push", "origin", "main"], seed);
-  await git(["symbolic-ref", "HEAD", "refs/heads/main"], remote);
-  await writeFile(join(artifacts, "report.md"), "Report one\n");
-  await writeFile(join(artifacts, "run.yml"), `id: ${id}\n`);
-  const state = join(root, "pr.json");
-  await writeFile(state, "[]");
-  const record = { id, label: "baseline", publication: { repository: "example/results", branch, path: runPath } };
-  await writeFile(join(root, "record.json"), JSON.stringify(record));
-  await writeFile(join(bin, "gh"), `#!${process.execPath}
-import { readFile, writeFile } from "node:fs/promises";
-const args = process.argv.slice(2), state = process.env.TEST_PR_STATE;
-await writeFile(process.env.TEST_GH_LOG, args.join(" ") + "\\n", {flag:"a"});
-if (args[0] === "repo" && args[1] === "view") console.log(JSON.stringify({isPrivate: process.env.TEST_PUBLIC !== "1",defaultBranchRef:{name:"main"}}));
-else if (args[0] === "repo" && args[1] === "clone") {
- const child=Bun.spawn([process.env.TEST_GIT,"clone","--no-checkout",process.env.TEST_REMOTE,args[3]],{stdout:"ignore",stderr:"pipe"});
- const err=await new Response(child.stderr).text();const code=await child.exited;if(code){console.error(err);process.exit(code);}
-} else if (args[0] === "pr" && args[1] === "list") console.log(await readFile(state,"utf8"));
-else if (args[0] === "pr" && args[1] === "create") {
- const pr={number:1,state:"OPEN",url:"https://github.com/example/results/pull/1",mergedAt:null,baseRefName:"main"};
- await writeFile(state,JSON.stringify([pr]));console.log(pr.url);
-} else if (args[0] === "pr" && args[1] === "reopen") {
- const prs=JSON.parse(await readFile(state,"utf8"));prs[0].state="OPEN";await writeFile(state,JSON.stringify(prs));
-} else {console.error("Unexpected gh command");process.exit(1);}
-`);
-  await chmod(join(bin, "gh"), 0o755);
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, TEST_REMOTE: remote, TEST_PR_STATE: state, TEST_GIT: gitBinary, TEST_GH_LOG: join(root, "gh.log") };
-  const publish = async (extra: Record<string, string> = {}) => {
-    const child = Bun.spawn([process.execPath, publisher, join(root, "record.json"), artifacts], { cwd: root, env: { ...env, ...extra }, stdout: "pipe", stderr: "pipe" });
-    const [code, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
-    return { code, stdout, stderr };
-  };
-  return { root, remote, seed, artifacts, bin, state, publish };
+const REAL_GIT = Bun.which("git") ?? "git"
+
+const live = it.liveLayer(Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), Subprocess.layer, BunFileSystem.layer, TestConsole.layer))
+
+const recordOfRun = (repository: string | null): RunRecord => {
+  const record = { id: ID, label: "baseline", publication: { state: "pending", repository, branch: BRANCH, path: RUN_DIRECTORY, pr_url: null } }
+  if (!isTrustedAsRecordToPublish(record)) throw new TypeError("The record of the test lacks what the publisher reads.")
+  return record
 }
 
-test("publication preserves external files, removes only stale owned files, and reopens its PR", async () => {
-  const f = await fixture();
-  expect((await f.publish()).code).toBe(0);
-  await git(["fetch", "origin", branch], f.seed);
-  await git(["checkout", "-b", branch, "FETCH_HEAD"], f.seed);
-  await writeFile(join(f.seed, runPath, "findings.yml"), "external: true\n");
-  await writeFile(join(f.seed, runPath, "judgments.json"), '{"score":4}\n');
-  await git(["add", "--", runPath], f.seed); await git(["commit", "-m", "External evaluation"], f.seed);
-  await git(["push", "origin", branch], f.seed);
-  await rm(join(f.artifacts, "report.md"));
-  await writeFile(join(f.artifacts, "report.md.gz"), "stand-in compressed report");
-  const prs = JSON.parse(await readFile(f.state, "utf8")); prs[0].state = "CLOSED"; await writeFile(f.state, JSON.stringify(prs));
-  const second = await f.publish();
-  expect(second.code).toBe(0);
-  expect(await git(["show", `${branch}:${runPath}/findings.yml`], f.remote)).toBe("external: true\n");
-  expect(await git(["show", `${branch}:${runPath}/judgments.json`], f.remote)).toBe('{"score":4}\n');
-  expect(await git(["ls-tree", "-r", "--name-only", branch], f.remote)).not.toContain(`${runPath}/report.md\n`);
-  expect(JSON.parse(await readFile(f.state, "utf8"))[0].state).toBe("OPEN");
-  const head = await git(["rev-parse", branch], f.remote);
-  expect((await f.publish()).code).toBe(0);
-  expect(await git(["rev-parse", branch], f.remote)).toBe(head);
-});
+const fixtureGit = Effect.fn("fixtureGit")(function*(args: ReadonlyArray<string>, cwd: string) {
+  const subprocess = yield* Subprocess
+  const result = yield* subprocess.run([REAL_GIT, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args], { cwd })
+  if (result.ending._tag !== "Exited" || result.ending.code !== 0) return yield* Effect.die(new Error(result.stderr))
+  return result.stdout
+})
 
-test("merged unchanged results return the old PR; changed artifacts fail without rewriting history", async () => {
-  const f = await fixture();
-  expect((await f.publish()).code).toBe(0);
-  await git(["fetch", "origin", branch], f.seed);
-  await git(["merge", "--ff-only", "FETCH_HEAD"], f.seed);
-  await git(["push", "origin", "main"], f.seed);
-  await git(["push", "origin", "--delete", branch], f.seed);
-  const prs = JSON.parse(await readFile(f.state, "utf8")); prs[0].state = "MERGED"; prs[0].mergedAt = "2026-11-03T13:00:00Z"; await writeFile(f.state, JSON.stringify(prs));
-  const unchanged = await f.publish();
-  expect(unchanged.code).toBe(0);
-  expect(JSON.parse(unchanged.stdout).pr_url).toEndWith("/pull/1");
-  const head = await git(["rev-parse", "main"], f.remote);
-  await writeFile(join(f.artifacts, "report.md"), "Changed report\n");
-  const changed = await f.publish();
-  expect(changed.code).toBe(1);
-  expect(changed.stderr).toContain("already merged");
-  expect(changed.stderr).toStartWith(`ResultsMerged: Results for ${id} were already merged; these artifacts differ.`);
-  expect(changed.stderr).toContain("\npr_url: https://github.com/example/results/pull/1\n");
-  expect(await git(["rev-parse", "main"], f.remote)).toBe(head);
-});
+const pull = (number: number, status: PullRequest["status"] = "open", baseBranch = "main"): PullRequest => ({
+  number,
+  url: `https://github.com/owner/results/pull/${number}`,
+  status,
+  baseBranch
+})
 
-test("public destinations are rejected before cloning", async () => {
-  const f = await fixture();
-  const result = await f.publish({ TEST_PUBLIC: "1" });
-  expect(result.code).toBe(1);
-  expect(result.stderr).toContain("must be private");
-  expect(await readFile(join(f.root, "gh.log"), "utf8")).not.toContain("repo clone");
-});
-
-test("a record without a results repository is refused before any GitHub call", async () => {
-  const f = await fixture();
-  await writeFile(join(f.root, "record.json"), JSON.stringify({ id, label: "baseline", publication: { state: "disabled", repository: null, branch, path: runPath } }));
-  const result = await f.publish();
-  expect(result.code).toBe(1);
-  expect(result.stderr).toContain("No results repository");
-  expect(await Bun.file(join(f.root, "gh.log")).exists()).toBe(false);
-});
-
-test("a competing remote commit is fetched and preserved on retry", async () => {
-  const f = await fixture();
-  await writeFile(join(f.bin, "git"), `#!${process.execPath}
-import { mkdir, writeFile } from "node:fs/promises";
-const args=process.argv.slice(2), real=process.env.TEST_GIT;
-async function run(a,cwd){const p=Bun.spawn([real,"-c","user.name=Other","-c","user.email=other@localhost",...a],{cwd,stdout:"ignore",stderr:"pipe"});const e=await new Response(p.stderr).text();if(await p.exited)throw Error(e);}
-if(args.includes("push") && !await Bun.file(process.env.TEST_RACE_MARKER).exists()){
- await writeFile(process.env.TEST_RACE_MARKER,"1");const d=process.env.TEST_RACE_CHECKOUT;
- await run(["clone",process.env.TEST_REMOTE,d],process.cwd());await run(["checkout","-b",${JSON.stringify(branch)}],d);
- await mkdir(d+"/"+${JSON.stringify(runPath)},{recursive:true});await writeFile(d+"/"+${JSON.stringify(`${runPath}/external.json`)},"external result\\n");
- await run(["add","."],d);await run(["commit","-m","Concurrent result"],d);await run(["push","origin",${JSON.stringify(branch)}],d);
-}
-const p=Bun.spawn([real,...args],{stdin:"inherit",stdout:"inherit",stderr:"inherit"});process.exit(await p.exited);
-`);
-  await chmod(join(f.bin, "git"), 0o755);
-  const result = await f.publish({ TEST_RACE_MARKER: join(f.root, "race"), TEST_RACE_CHECKOUT: join(f.root, "competitor") });
-  expect(result.code).toBe(0);
-  expect(await git(["show", `${branch}:${runPath}/external.json`], f.remote)).toBe("external result\n");
-  expect(await git(["show", `${branch}:${runPath}/report.md`], f.remote)).toBe("Report one\n");
-});
-
-test("unowned collisions are refused without deleting external evidence", async () => {
-  const f = await fixture();
-  await git(["checkout", "-b", branch], f.seed);
-  await mkdir(join(f.seed, runPath), { recursive: true });
-  await writeFile(join(f.seed, runPath, "report.md"), "External report\n");
-  await git(["add", "."], f.seed); await git(["commit", "-m", "Existing external file"], f.seed);
-  await git(["push", "origin", branch], f.seed);
-  const result = await f.publish();
-  expect(result.code).toBe(1);
-  expect(result.stderr).toContain("overwrite an external file");
-  expect(await git(["show", `${branch}:${runPath}/report.md`], f.remote)).toBe("External report\n");
-});
-
-async function recordingGit(f: Awaited<ReturnType<typeof fixture>>): Promise<() => Promise<Array<{ args: string[]; prompt: string | null; files: string[] }>>> {
-  const log = join(f.root, "git.log");
-  await writeFile(join(f.bin, "git"), `#!${process.execPath}
-import { appendFile, readdir } from "node:fs/promises";
-const args = process.argv.slice(2);
-const child = Bun.spawn([process.env.TEST_GIT, ...args], { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
-const code = await child.exited;
-let files = [];
-try { files = (await readdir(".", { recursive: true })).filter(name => !name.startsWith(".git/") && name !== ".git").sort(); } catch {}
-await appendFile(${JSON.stringify(log)}, JSON.stringify({ args, prompt: process.env.GIT_TERMINAL_PROMPT ?? null, files }) + "\\n");
-process.exit(code);
-`);
-  await chmod(join(f.bin, "git"), 0o755);
-  return async () => (await readFile(log, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+interface Script {
+  readonly repository?: string | null
+  readonly isPrivate?: boolean
+  readonly defaultBranch?: string
+  readonly view?: Effect.Effect<void, CommandFailed>
+  readonly clone?: Effect.Effect<void, CommandFailed>
+  readonly pullsAtEachLookup?: ReadonlyArray<ReadonlyArray<PullRequest>>
+  readonly creation?: PullRequestCreation
+  readonly removalOfTheTemporaryDirectory?: "refused"
 }
 
-test("files that an ignore rule of the results repository matches are published all the same", async () => {
-  const f = await fixture();
-  await writeFile(join(f.seed, ".gitignore"), "*.log\nlib/\nbuild/\n");
-  await git(["add", ".gitignore"], f.seed); await git(["commit", "-m", "Ignore rules"], f.seed); await git(["push", "origin", "main"], f.seed);
-  await mkdir(join(f.artifacts, "raw/workspace/lib"), { recursive: true });
-  await writeFile(join(f.artifacts, "raw/stderr.log"), "stderr\n");
-  await writeFile(join(f.artifacts, "raw/worker.log"), "worker\n");
-  await writeFile(join(f.artifacts, "raw/workspace/lib/Harness.sol"), "contract Harness {}\n");
-  expect((await f.publish()).code).toBe(0);
-  const tree = (await git(["ls-tree", "-r", "--name-only", branch], f.remote)).trim().split("\n");
-  const manifest = JSON.parse(await git(["show", `${branch}:${runPath}/.ultrafuzz-files.json`], f.remote)) as { files: string[] };
-  expect(manifest.files).toEqual(["raw/stderr.log", "raw/worker.log", "raw/workspace/lib/Harness.sol", "report.md", "run.yml"]);
-  for (const file of manifest.files) expect(tree).toContain(`${runPath}/${file}`);
-  const head = await git(["rev-parse", branch], f.remote);
-  expect((await f.publish()).code).toBe(0);
-  expect(await git(["rev-parse", branch], f.remote)).toBe(head);
-  await rm(join(f.artifacts, "raw/worker.log"));
-  expect((await f.publish()).code).toBe(0);
-  expect(await git(["ls-tree", "-r", "--name-only", branch], f.remote)).not.toContain("raw/worker.log");
-});
+const keepingItsTemporaryDirectories = (fs: FileSystem.FileSystem): FileSystem.FileSystem => ({
+  ...fs,
+  remove: (path, options) =>
+    basename(path).startsWith("ultrafuzz-publish-")
+      ? Effect.fail(PlatformError.systemError({
+        _tag: "PermissionDenied",
+        module: "FileSystem",
+        method: "remove",
+        pathOrDescriptor: path,
+        cause: Object.assign(new Error(`EACCES: permission denied, rm '${path}'`), { code: "EACCES" })
+      }))
+      : fs.remove(path, options)
+})
 
-test("git gets its GitHub credentials from gh and never asks at the terminal", async () => {
-  const f = await fixture(), calls = await recordingGit(f);
-  expect((await f.publish()).code).toBe(0);
-  const seen = await calls();
-  for (const verb of ["ls-remote", "fetch", "checkout", "add", "commit", "push"]) expect(seen.some(call => call.args.includes(verb)) ? "" : verb).toBe("");
-  for (const call of seen) {
-    expect(call.prompt).toBe("0");
-    const text = call.args.join(" ");
-    expect(text).toContain("-c credential.https://github.com.helper= -c credential.https://github.com.helper=!gh auth git-credential");
-    expect(text).toContain("-c core.hooksPath=/dev/null -c commit.gpgsign=false");
-    expect(text).not.toMatch(/-c credential\.helper=/);
+const resultsRepository = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const subprocess = yield* Subprocess
+  const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-publisher-test-" })
+  const remote = join(root, "remote.git")
+  const seed = join(root, "seed")
+  const packageDirectory = join(root, "package")
+  const temporary = join(root, "tmp")
+  for (const directory of [seed, packageDirectory, temporary]) yield* fs.makeDirectory(directory)
+  yield* fixtureGit(["init", "--bare", "--initial-branch=main", remote], root)
+  yield* fixtureGit(["init", "--initial-branch=main"], seed)
+  yield* fs.writeFileString(join(seed, "README.md"), "Private results\n")
+  yield* fixtureGit(["add", "README.md"], seed)
+  yield* fixtureGit(["commit", "-m", "Initialize"], seed)
+  yield* fixtureGit(["push", remote, "main"], seed)
+  yield* fs.writeFileString(join(packageDirectory, "report.md"), "Report one\n")
+  yield* withEnvironment({ TMPDIR: temporary })
+
+  const publishWith = (script: Script = {}) => {
+    const calls: Array<string> = []
+    const lookups = { count: 0 }
+    const called = (name: string) =>
+      Effect.sync(() => {
+        calls.push(name)
+      })
+    const gh = Layer.succeed(
+      GitHubCli,
+      GitHubCli.of({
+        viewRepository: () =>
+          called("view").pipe(Effect.andThen(script.view ?? Effect.void), Effect.as({ isPrivate: script.isPrivate ?? true, defaultBranch: script.defaultBranch ?? "main" })),
+        cloneWithoutCheckout: ({ destination }) =>
+          called("clone").pipe(
+            Effect.andThen(script.clone ?? Effect.void),
+            Effect.andThen(Effect.orDie(subprocess.run([REAL_GIT, "clone", "--no-checkout", remote, destination]))),
+            Effect.asVoid
+          ),
+        pullRequestsNewestFirst: () =>
+          called("list").pipe(Effect.map(() => {
+            const answers = script.pullsAtEachLookup ?? [[]]
+            return [...(answers[Math.min(lookups.count++, answers.length - 1)] ?? [])]
+          })),
+        reopenPullRequest: ({ number }) => called(`reopen ${number}`),
+        createPullRequest: ({ base, title, bodyFile }) =>
+          Effect.gen(function*() {
+            calls.push(`create ${title} onto ${base}: ${yield* Effect.orDie(fs.readFileString(bodyFile))}`)
+            return script.creation ?? { _tag: "Created", url: pull(1).url }
+          })
+      })
+    )
+    const record = recordOfRun(script.repository === undefined ? "owner/results" : script.repository)
+    return Effect.flatMap(Publisher, (publisher) => publisher.publish({ record, packageDirectory })).pipe(
+      Effect.provide(Layer.provide(
+        Publisher.layer,
+        Layer.mergeAll(gh, Layer.succeed(FileSystem.FileSystem, script.removalOfTheTemporaryDirectory === "refused" ? keepingItsTemporaryDirectories(fs) : fs))
+      )),
+      Effect.match({
+        onSuccess: (pullRequest) => ({ answer: pullRequest.pr_url, calls, failure: undefined }),
+        onFailure: (failure) => ({ answer: `${failure._tag}: ${failure.message}`, calls, failure })
+      })
+    )
   }
-});
+  const onBranch = (path: string) => fixtureGit(["show", `${BRANCH}:${RUN_DIRECTORY}/${path}`], remote)
+  const filesOnBranch = Effect.map(fixtureGit(["ls-tree", "-r", "--name-only", BRANCH], remote), (names) => names.trim().split("\n"))
+  const headOf = (ref: string) => fixtureGit(["rev-parse", ref], remote)
+  const pushFromSeed = Effect.fn("pushFromSeed")(function*(ref: string) {
+    yield* fixtureGit(["add", "."], seed)
+    yield* fixtureGit(["commit", "-m", "A commit of the test"], seed)
+    yield* fixtureGit(["push", remote, `HEAD:refs/heads/${ref}`], seed)
+  })
+  return { root, remote, seed, packageDirectory, publishWith, onBranch, filesOnBranch, headOf, pushFromSeed, leftInTemporary: fs.readDirectory(temporary) }
+})
 
-test("only the directory of the run is checked out, whatever the results repository already holds, and the commit keeps the files that were not checked out", async () => {
-  const f = await fixture();
-  for (const path of [`attempts/baseline/runs/20261101-000000-00000001/report.md`, `attempts/other/runs/20261102-000000-00000002/raw/transcript.jsonl`, "attempts/note.txt"]) {
-    await mkdir(join(f.seed, path, ".."), { recursive: true });
-    await writeFile(join(f.seed, path), "earlier result\n");
-  }
-  await git(["add", "."], f.seed); await git(["commit", "-m", "Earlier runs"], f.seed); await git(["push", "origin", "main"], f.seed);
-  const calls = await recordingGit(f);
-  expect((await f.publish()).code).toBe(0);
-  const checkouts = (await calls()).filter(call => call.args.includes("checkout") && !call.args.includes("sparse-checkout"));
-  expect(checkouts.length).toBeGreaterThan(0);
-  for (const { files } of checkouts) {
-    expect(files).toContain("README.md");
-    expect(files).toContain("attempts/note.txt");
-    expect(files.filter(name => name.includes("20261101-000000-00000001") || name.includes("attempts/other/"))).toEqual([]);
-  }
-  const tree = await git(["ls-tree", "-r", "--name-only", branch], f.remote);
-  for (const path of [`${runPath}/report.md`, "attempts/baseline/runs/20261101-000000-00000001/report.md", "attempts/other/runs/20261102-000000-00000002/raw/transcript.jsonl"]) expect(tree).toContain(path);
+const verbs = (calls: ReadonlyArray<string>): ReadonlyArray<string> => calls.map((call) => call.split(" ")[0] ?? "")
 
-  const linked = await fixture();
-  await mkdir(join(linked.seed, "attempts")); await mkdir(join(linked.seed, "elsewhere"));
-  await writeFile(join(linked.seed, "elsewhere/keep.txt"), "external\n");
-  await Bun.spawn(["ln", "-s", "../elsewhere", join(linked.seed, "attempts/baseline")]).exited;
-  await git(["add", "."], linked.seed); await git(["commit", "-m", "A link"], linked.seed); await git(["push", "origin", "main"], linked.seed);
-  const refused = await linked.publish();
-  expect(refused.code).toBe(1);
-  expect(refused.stderr).toContain("Unsafe repository path");
+live("a first publication pushes the package to the branch of the run, opens a pull request and leaves no temporary directory", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const first = yield* results.publishWith()
+    expect(first.answer).toBe("https://github.com/owner/results/pull/1")
+    expect(yield* results.onBranch("report.md")).toBe("Report one\n")
+    expect(JSON.parse(yield* results.onBranch(".ultrafuzz-files.json"))).toEqual({ schema: "ultrafuzz.files.v1", run_id: ID, files: ["report.md"] })
+    expect(first.calls).toEqual([
+      "view",
+      "clone",
+      "list",
+      "list",
+      `create Run ${ID}: baseline onto main: Results for run \`${ID}\`, grouped under \`baseline\`.\n\nThe run record, report, prompt, usage and retained evidence are in \`${RUN_DIRECTORY}/\`. External evaluation files can be added alongside them.\n`,
+      "list"
+    ])
+    expect(yield* results.leftInTemporary).toEqual([])
+  }))
 
-  const old = await fixture();
-  await writeFile(join(old.bin, "git"), `#!/bin/sh\nfor arg in "$@"; do if [ "$arg" = "sparse-checkout" ]; then echo "git: 'sparse-checkout' is not a git command." >&2; exit 1; fi; done\nexec "$TEST_GIT" "$@"\n`);
-  await chmod(join(old.bin, "git"), 0o755);
-  expect((await old.publish()).code).toBe(0);
-  expect(await git(["show", `${branch}:${runPath}/report.md`], old.remote)).toBe("Report one\n");
+live("a pull request that another collector opened between the lookup and the creation is used, and the refused creation is no failure", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const published = yield* results.publishWith({
+      pullsAtEachLookup: [[], [], [pull(9)]],
+      creation: { _tag: "Refused", output: "a pull request for this branch already exists\n" }
+    })
+    expect(published.answer).toBe("https://github.com/owner/results/pull/9")
+    expect(verbs(published.calls)).toEqual(["view", "clone", "list", "list", "create", "list"])
+  }))
 
-  const partial = await fixture();
-  await writeFile(join(partial.bin, "git"), `#!/bin/sh\nprevious=\nfor arg in "$@"; do\n  if [ "$previous" = "sparse-checkout" ] && [ "$arg" = "set" ]; then "$TEST_GIT" sparse-checkout set --cone not-the-run >/dev/null 2>&1; echo "error: the cone could not be set" >&2; exit 129; fi\n  previous=$arg\ndone\nexec "$TEST_GIT" "$@"\n`);
-  await chmod(join(partial.bin, "git"), 0o755);
-  const published = await partial.publish();
-  expect(published.stderr).toBe("");
-  expect(published.code).toBe(0);
-  expect(await git(["show", `${branch}:${runPath}/report.md`], partial.remote)).toBe("Report one\n");
-});
+live("a refused creation with no pull request afterwards fails with what gh said, and a creation without a URL asks for a new collection", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const refused = yield* results.publishWith({ creation: { _tag: "Refused", output: "pull request create failed: no commits\n" } })
+    expect(refused.answer).toBe("PublicationFailed: Result PR creation failed: pull request create failed: no commits\n")
+    const silent = yield* results.publishWith({ creation: { _tag: "AnsweredWithoutUrl" } })
+    expect(silent.answer).toBe("PublicationFailed: GitHub did not return a result PR URL; retry collection to look it up")
+    expect(yield* results.leftInTemporary).toEqual([])
+  }))
+
+live("a closed pull request is opened again, and one that was merged after the push is a failure that a new collection can check", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    yield* results.publishWith()
+    const reopened = yield* results.publishWith({ pullsAtEachLookup: [[pull(7, "closed")]] })
+    expect([reopened.answer, reopened.calls]).toEqual(["https://github.com/owner/results/pull/7", ["view", "clone", "list", "list", "reopen 7"]])
+    yield* fs.writeFileString(join(results.packageDirectory, "report.md"), "Report two\n")
+    const merged = yield* results.publishWith({ pullsAtEachLookup: [[pull(7)], [pull(7, "merged")]] })
+    expect(merged.answer).toBe("PublicationFailed: Results PR was merged during publication; recollect to verify the merged artifacts")
+    expect(yield* results.onBranch("report.md")).toBe("Report two\n")
+  }))
+
+live("a merged pull request with the files of the package gives its address; with other files the publication fails as ResultsMerged with that address, and the branch it was merged into does not move", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    yield* results.publishWith()
+    yield* fixtureGit(["fetch", results.remote, BRANCH], results.seed)
+    yield* fixtureGit(["merge", "--ff-only", "FETCH_HEAD"], results.seed)
+    yield* fixtureGit(["push", results.remote, "main"], results.seed)
+    yield* fixtureGit(["push", results.remote, "--delete", BRANCH], results.seed)
+    const unchanged = yield* results.publishWith({ pullsAtEachLookup: [[pull(7, "merged")]] })
+    expect([unchanged.answer, unchanged.calls]).toEqual([pull(7).url, ["view", "clone", "list"]])
+    const head = yield* results.headOf("main")
+    yield* fs.writeFileString(join(results.packageDirectory, "report.md"), "Changed report\n")
+    const changed = yield* results.publishWith({ pullsAtEachLookup: [[pull(7, "merged")]] })
+    expect([changed.answer, changed.calls]).toEqual([
+      `ResultsMerged: Results for ${ID} were already merged; these artifacts differ. Preserve the merged result and publish a new run.`,
+      ["view", "clone", "list"]
+    ])
+    expect(changed.failure).toMatchObject({ _tag: "ResultsMerged", name: "ResultsMerged", pr_url: pull(7).url })
+    expect(yield* results.headOf("main")).toBe(head)
+    expect(mergedResultsDiffer({ id: ID, pr_url: pull(7).url })).toMatchObject({ _tag: "ResultsMerged", name: "ResultsMerged", pr_url: pull(7).url })
+    expect(mergedResultsDiffer({ id: ID }).pr_url).toBeUndefined()
+  }))
+
+const remoteRefusesEachPushSaying = Effect.fn("remoteRefusesEachPushSaying")(function*(remote: string, sentence: string) {
+  const fs = yield* FileSystem.FileSystem
+  const hook = join(remote, "hooks/pre-receive")
+  yield* fs.writeFileString(hook, `#!/bin/sh\necho '${sentence}' >&2\nexit 1\n`)
+  yield* fs.chmod(hook, 0o755)
+})
+
+live("a push that is refused in the words of a competing push is tried three times in all and then fails with what git said", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    yield* remoteRefusesEachPushSaying(results.remote, "non-fast-forward")
+    const refused = yield* results.publishWith()
+    expect(refused.answer).toStartWith("PublicationFailed: Result publication push failed: ")
+    expect(refused.answer).toContain("remote: non-fast-forward")
+    expect(refused.calls).toEqual(["view", "clone", "list", "list", "list"])
+    expect(yield* results.leftInTemporary).toEqual([])
+  }))
+
+live("a push that is refused in other words is not tried again", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    yield* remoteRefusesEachPushSaying(results.remote, "the disk of the remote is full")
+    const refused = yield* results.publishWith()
+    expect(refused.answer).toStartWith("PublicationFailed: Result publication push failed: ")
+    expect(refused.answer).toContain("remote: the disk of the remote is full")
+    expect(refused.calls).toEqual(["view", "clone", "list"])
+  }))
+
+live("a merged pull request is compared with the branch that it was merged into, which need not be the default branch", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    yield* results.publishWith()
+    yield* fixtureGit(["branch", "release", BRANCH], results.remote)
+    const sameFilesOnRelease = yield* results.publishWith({ pullsAtEachLookup: [[pull(7, "merged", "release")]] })
+    expect([sameFilesOnRelease.answer, sameFilesOnRelease.calls]).toEqual(["https://github.com/owner/results/pull/7", ["view", "clone", "list"]])
+  }))
+
+live("a pull request whose branch is gone from the remote is built on the head that GitHub keeps for the request", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    yield* results.publishWith()
+    const headOfTheRequest = (yield* results.headOf(BRANCH)).trim()
+    yield* fixtureGit(["update-ref", "refs/pull/5/head", headOfTheRequest], results.remote)
+    yield* fixtureGit(["update-ref", "-d", `refs/heads/${BRANCH}`], results.remote)
+    yield* fs.writeFileString(join(results.packageDirectory, "report.md"), "Report two\n")
+    const published = yield* results.publishWith({ pullsAtEachLookup: [[pull(5)]] })
+    expect([published.answer, published.calls]).toEqual(["https://github.com/owner/results/pull/5", ["view", "clone", "list", "list"]])
+    expect((yield* results.headOf(`${BRANCH}^`)).trim()).toBe(headOfTheRequest)
+    expect(yield* results.onBranch("report.md")).toBe("Report two\n")
+  }))
+
+live("a link in the results repository at the place of a file of the package is refused, and nothing is written through it", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    yield* fs.makeDirectory(join(results.seed, RUN_DIRECTORY), { recursive: true })
+    yield* fs.symlink("../../../../README.md", join(results.seed, RUN_DIRECTORY, "report.md"))
+    yield* results.pushFromSeed("main")
+    const refused = yield* results.publishWith()
+    expect(refused.answer).toBe(`PublicationFailed: Unsafe repository path: ${RUN_DIRECTORY}/report.md`)
+    expect(yield* fixtureGit(["ls-remote", "--heads", results.remote], results.root)).not.toContain(BRANCH)
+  }))
+
+live("a git command that fails in a publication is reported as 'git -c failed' with its exit code", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const failed = yield* results.publishWith({ defaultBranch: "a-branch-that-the-remote-does-not-have" })
+    expect(failed.answer).toStartWith("PublicationFailed: git -c failed (128): fatal: couldn't find remote ref a-branch-that-the-remote-does-not-have")
+    expect(yield* results.leftInTemporary).toEqual([])
+  }))
+
+live("a failure before the clone is given whole; a failure from the clone on keeps its last 3000 characters, without a secret of the environment", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    yield* withEnvironment({ ULTRAFUZZ_PUBLISHER_TEST_TOKEN: "a-secret-of-the-test" })
+    const long = `${"x".repeat(4000)} a-secret-of-the-test`
+    const early = yield* results.publishWith({ view: Effect.fail(new CommandFailed({ message: long })) })
+    expect([early.answer, early.calls]).toEqual([`PublicationFailed: ${long}`, ["view"]])
+    const late = yield* results.publishWith({ clone: Effect.fail(new CommandFailed({ message: long })) })
+    expect([late.answer, late.calls]).toEqual([`PublicationFailed: ${"x".repeat(2989)} [REDACTED]`, ["view", "clone"]])
+  }))
+
+live("a temporary directory that cannot be removed replaces neither the pull request of a publication nor the failure of one: the directory stays", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const published = yield* results.publishWith({ removalOfTheTemporaryDirectory: "refused" })
+    expect(published.answer).toBe("https://github.com/owner/results/pull/1")
+    expect(yield* results.onBranch("report.md")).toBe("Report one\n")
+    expect(yield* results.leftInTemporary).toHaveLength(1)
+    const silent = yield* results.publishWith({ removalOfTheTemporaryDirectory: "refused", creation: { _tag: "AnsweredWithoutUrl" } })
+    expect(silent.answer).toBe("PublicationFailed: GitHub did not return a result PR URL; retry collection to look it up")
+    expect(yield* results.leftInTemporary).toHaveLength(2)
+  }))
+
+live("an interrupted publication removes its temporary directory", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    const fiber = yield* Effect.forkChild(results.publishWith({ clone: Effect.never }))
+    yield* fs.readDirectory(join(results.root, "tmp")).pipe(Effect.repeat({ until: (made) => made.length === 1, schedule: Schedule.spaced("10 millis") }))
+    yield* Fiber.interrupt(fiber)
+    expect(yield* results.leftInTemporary).toEqual([])
+  }))
+
+live("a publication keeps the files that another party added to the directory of the run, removes a file that left the package, and makes no commit for a package that the branch holds", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    yield* results.publishWith()
+    yield* fixtureGit(["fetch", results.remote, BRANCH], results.seed)
+    yield* fixtureGit(["checkout", "-b", BRANCH, "FETCH_HEAD"], results.seed)
+    yield* fs.writeFileString(join(results.seed, RUN_DIRECTORY, "findings.yml"), "external: true\n")
+    yield* fs.writeFileString(join(results.seed, RUN_DIRECTORY, "judgments.json"), '{"score":4}\n')
+    yield* results.pushFromSeed(BRANCH)
+    yield* fs.remove(join(results.packageDirectory, "report.md"))
+    yield* fs.writeFileString(join(results.packageDirectory, "report.md.gz"), "stand-in compressed report")
+    const second = yield* results.publishWith({ pullsAtEachLookup: [[pull(1, "closed")]] })
+    expect([second.answer, second.calls.at(-1)]).toEqual([pull(1).url, "reopen 1"])
+    expect(yield* results.onBranch("findings.yml")).toBe("external: true\n")
+    expect(yield* results.onBranch("judgments.json")).toBe('{"score":4}\n')
+    expect(yield* results.onBranch("report.md.gz")).toBe("stand-in compressed report")
+    expect(yield* results.filesOnBranch).not.toContain(`${RUN_DIRECTORY}/report.md`)
+    const head = yield* results.headOf(BRANCH)
+    expect((yield* results.publishWith({ pullsAtEachLookup: [[pull(1)]] })).answer).toBe(pull(1).url)
+    expect(yield* results.headOf(BRANCH)).toBe(head)
+  }))
+
+live("a results repository that is not private is refused before it is cloned", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const refused = yield* results.publishWith({ isPrivate: false })
+    expect([refused.answer, refused.calls]).toEqual(["PublicationFailed: Results repository must be private", ["view"]])
+  }))
+
+live("a record without a results repository is refused before GitHub is asked anything", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const refused = yield* results.publishWith({ repository: null })
+    expect([refused.answer, refused.calls]).toEqual([
+      "PublicationFailed: No results repository is recorded for this run. Set results_repository in ultrafuzz.toml and launch with --publish.",
+      []
+    ])
+  }))
+
+const gitOnPathThat = Effect.fn("gitOnPathThat")(function*(behaviour: string) {
+  const fake = yield* fakeTool({ name: "git", recordedVariables: ["GIT_TERMINAL_PROMPT"] })
+  yield* fake.behaves(behaviour)
+  return fake
+})
+
+const RUNS_THE_REAL_GIT = `exec '${REAL_GIT}' "$@" < "$call/input"`
+
+live("a commit that another party pushed to the branch between the fetch and the push is fetched and kept by the next try", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    const competitor = join(results.root, "competitor")
+    yield* fixtureGit(["clone", results.remote, competitor], results.root)
+    yield* fixtureGit(["checkout", "-b", BRANCH], competitor)
+    yield* fs.makeDirectory(join(competitor, RUN_DIRECTORY), { recursive: true })
+    yield* fs.writeFileString(join(competitor, RUN_DIRECTORY, "external.json"), "external result\n")
+    yield* fixtureGit(["add", "."], competitor)
+    yield* fixtureGit(["commit", "-m", "Concurrent result"], competitor)
+    const pushOfTheCompetitor = `'${REAL_GIT}' -C '${competitor}' push -q origin '${BRANCH}'`
+    yield* gitOnPathThat(
+      `for argument in "$@"; do if [ "$argument" = push ] && [ ! -e "$home/raced" ]; then : > "$home/raced"; ${pushOfTheCompetitor} || exit 97; fi; done; ${RUNS_THE_REAL_GIT}`
+    )
+    const published = yield* results.publishWith()
+    expect([published.answer, verbs(published.calls)]).toEqual([pull(1).url, ["view", "clone", "list", "list", "list", "create", "list"]])
+    expect(yield* results.onBranch("external.json")).toBe("external result\n")
+    expect(yield* results.onBranch("report.md")).toBe("Report one\n")
+  }))
+
+live("a file of another party at the place of a file of the package is not overwritten: the publication is refused, and the file stays", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    yield* fs.makeDirectory(join(results.seed, RUN_DIRECTORY), { recursive: true })
+    yield* fs.writeFileString(join(results.seed, RUN_DIRECTORY, "report.md"), "External report\n")
+    yield* results.pushFromSeed(BRANCH)
+    const refused = yield* results.publishWith()
+    expect(refused.answer).toBe(`PublicationFailed: Publication would overwrite an external file: ${RUN_DIRECTORY}/report.md`)
+    expect(yield* results.onBranch("report.md")).toBe("External report\n")
+  }))
+
+live("files that an ignore rule of the results repository matches are published and later removed like every other file of the package", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    yield* fs.writeFileString(join(results.seed, ".gitignore"), "*.log\nlib/\nbuild/\n")
+    yield* results.pushFromSeed("main")
+    yield* fs.makeDirectory(join(results.packageDirectory, "raw/workspace/lib"), { recursive: true })
+    yield* fs.writeFileString(join(results.packageDirectory, "raw/stderr.log"), "stderr\n")
+    yield* fs.writeFileString(join(results.packageDirectory, "raw/worker.log"), "worker\n")
+    yield* fs.writeFileString(join(results.packageDirectory, "raw/workspace/lib/Harness.sol"), "contract Harness {}\n")
+    const publishedAgain = Effect.map(results.publishWith({ pullsAtEachLookup: [[pull(1)]] }), (published) => published.answer)
+    expect((yield* results.publishWith()).answer).toBe(pull(1).url)
+    const files = ["raw/stderr.log", "raw/worker.log", "raw/workspace/lib/Harness.sol", "report.md"]
+    expect(JSON.parse(yield* results.onBranch(".ultrafuzz-files.json"))).toEqual({ schema: "ultrafuzz.files.v1", run_id: ID, files })
+    expect(yield* results.filesOnBranch).toEqual(expect.arrayContaining(files.map((file) => `${RUN_DIRECTORY}/${file}`)))
+    const head = yield* results.headOf(BRANCH)
+    expect([yield* publishedAgain, yield* results.headOf(BRANCH)]).toEqual([pull(1).url, head])
+    yield* fs.remove(join(results.packageDirectory, "raw/worker.log"))
+    expect(yield* publishedAgain).toBe(pull(1).url)
+    expect(yield* results.filesOnBranch).not.toContain(`${RUN_DIRECTORY}/raw/worker.log`)
+  }))
+
+live("each git call of a publication has no terminal prompt, no hooks, no commit signing and the credentials of gh as its only credential helper", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const git = yield* gitOnPathThat(RUNS_THE_REAL_GIT)
+    expect((yield* results.publishWith()).answer).toBe(pull(1).url)
+    const calls = yield* git.calls
+    expect(["ls-remote", "fetch", "checkout", "add", "commit", "push"].filter((verb) => !calls.some((call) => call.args.includes(verb)))).toEqual([])
+    for (const call of calls) {
+      expect(call.environment).toEqual({ GIT_TERMINAL_PROMPT: "0" })
+      expect(call.args.slice(0, 8)).toEqual([
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "commit.gpgsign=false",
+        "-c",
+        "credential.https://github.com.helper=",
+        "-c",
+        "credential.https://github.com.helper=!gh auth git-credential"
+      ])
+      expect(call.args.join(" ")).not.toMatch(/-c credential\.helper=/)
+    }
+  }))
+
+live("only the directory of the run is checked out, whatever the results repository already holds, and the commit keeps the files that were not checked out", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    const earlier = ["attempts/baseline/runs/20261101-000000-00000001/report.md", "attempts/other/runs/20261102-000000-00000002/raw/transcript.jsonl", "attempts/note.txt"]
+    for (const path of earlier) {
+      yield* fs.makeDirectory(join(results.seed, path, ".."), { recursive: true })
+      yield* fs.writeFileString(join(results.seed, path), "earlier result\n")
+    }
+    yield* results.pushFromSeed("main")
+    const git = yield* gitOnPathThat(
+      `'${REAL_GIT}' "$@" < "$call/input"; code=$?; case " $* " in *" sparse-checkout "*) ;; *" checkout "*) find . -path ./.git -prune -o -type f -print > "$call/files" ;; esac; exit $code`
+    )
+    expect((yield* results.publishWith()).answer).toBe(pull(1).url)
+    const checkouts = (yield* git.calls).flatMap((call, index) => call.args.includes("checkout") && !call.args.includes("sparse-checkout") ? [index] : [])
+    expect(checkouts.length).toBeGreaterThan(0)
+    for (const index of checkouts) {
+      const files = (yield* fs.readFileString(join(git.directory, "calls", String(index), "files"))).trim().split("\n").sort()
+      expect(files).toEqual(["./README.md", "./attempts/note.txt"])
+    }
+    expect(yield* results.filesOnBranch).toEqual(expect.arrayContaining([`${RUN_DIRECTORY}/report.md`, ...earlier]))
+  }))
+
+live("a link in the results repository on the path to the directory of the run is refused", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    yield* fs.makeDirectory(join(results.seed, "attempts"))
+    yield* fs.makeDirectory(join(results.seed, "elsewhere"))
+    yield* fs.writeFileString(join(results.seed, "elsewhere/keep.txt"), "external\n")
+    yield* fs.symlink("../elsewhere", join(results.seed, "attempts/baseline"))
+    yield* results.pushFromSeed("main")
+    expect((yield* results.publishWith()).answer).toBe(`PublicationFailed: Unsafe repository path: ${RUN_DIRECTORY}/.ultrafuzz-files.json`)
+  }))
+
+live("a git without the sparse-checkout command still publishes", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    yield* gitOnPathThat(
+      `for argument in "$@"; do if [ "$argument" = sparse-checkout ]; then echo "git: 'sparse-checkout' is not a git command." >&2; exit 1; fi; done; ${RUNS_THE_REAL_GIT}`
+    )
+    expect((yield* results.publishWith()).answer).toBe(pull(1).url)
+    expect(yield* results.onBranch("report.md")).toBe("Report one\n")
+  }))
+
+live("a sparse-checkout that fails after it set another directory is undone: the publication works and prints nothing", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const setsAnotherDirectoryAndFails = `'${REAL_GIT}' sparse-checkout set --cone not-the-run >/dev/null 2>&1; echo "error: the cone could not be set" >&2; exit 129`
+    yield* gitOnPathThat(
+      `previous=; for argument in "$@"; do if [ "$previous" = sparse-checkout ] && [ "$argument" = set ]; then ${setsAnotherDirectoryAndFails}; fi; previous=$argument; done; ${RUNS_THE_REAL_GIT}`
+    )
+    expect((yield* results.publishWith()).answer).toBe(pull(1).url)
+    expect(yield* results.onBranch("report.md")).toBe("Report one\n")
+    expect([yield* TestConsole.logLines, yield* TestConsole.errorLines]).toEqual([[], []])
+  }))

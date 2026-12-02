@@ -5,6 +5,7 @@ import { Effect, Fiber, FileSystem, Layer, Schedule } from "effect"
 import { DockerCli, DockerClientFailed, DockerCommandNotFound } from "../src/docker-cli"
 import { exitCode, KillGrace, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
+import { withEnvironment } from "./support/host-tools"
 
 const live = it.liveLayer(Layer.mergeAll(Layer.provide(DockerCli.layer, Subprocess.layer), Subprocess.layer, BunFileSystem.layer))
 
@@ -12,17 +13,7 @@ const SHOWN = resolve(import.meta.dir, "fixtures/docker/shown.ts")
 
 const valueOf = (name: string): string | undefined => process.env[name]
 
-const replaced = (name: string, value: string | undefined): string | undefined => {
-  const before = process.env[name]
-  if (value === undefined) delete process.env[name]
-  else process.env[name] = value
-  return before
-}
-
-const variable = (name: string, value: string) =>
-  Effect.acquireRelease(Effect.sync(() => replaced(name, value)), (before) => Effect.sync(() => replaced(name, before)))
-
-const searchPath = (first: string) => variable("PATH", `${first}:${valueOf("PATH") ?? "/usr/bin:/bin"}`)
+const searchPath = (first: string) => withEnvironment({ PATH: `${first}:${valueOf("PATH") ?? "/usr/bin:/bin"}` })
 
 const environmentWithSearchPath = (first: string): Record<string, string | undefined> => ({ ...process.env, PATH: `${first}:${valueOf("PATH") ?? ""}` })
 
@@ -56,15 +47,14 @@ live("the client gets the environment of this process as it is at each call, and
   Effect.gen(function*() {
     const docker = yield* DockerCli
     yield* clientFirstOnPath("printf '%s %s' \"$UF_DOCKER_CLI_HOST\" \"$UF_DOCKER_CLI_KEY\"")
-    yield* variable("UF_DOCKER_CLI_HOST", "first")
-    yield* variable("UF_DOCKER_CLI_KEY", "of-the-process")
+    yield* withEnvironment({ UF_DOCKER_CLI_HOST: "first", UF_DOCKER_CLI_KEY: "of-the-process" })
     expect(yield* docker.run({ args: ["info"] })).toMatchObject({ stdout: "first of-the-process" })
-    replaced("UF_DOCKER_CLI_HOST", "second")
+    yield* withEnvironment({ UF_DOCKER_CLI_HOST: "second" })
     expect(yield* docker.run({ args: ["info"], clientEnvironment: { UF_DOCKER_CLI_KEY: "of-the-command" } })).toMatchObject({ stdout: "second of-the-command" })
     expect(valueOf("UF_DOCKER_CLI_KEY")).toBe("of-the-process")
   }))
 
-live("stdin is a text or a file, and without one the client has no stdin to wait for", () =>
+live("stdin is a text or a file, also when stdout goes to a file, and without one the client has no stdin to wait for", () =>
   Effect.gen(function*() {
     const docker = yield* DockerCli
     const fs = yield* FileSystem.FileSystem
@@ -73,6 +63,8 @@ live("stdin is a text or a file, and without one the client has no stdin to wait
     expect(yield* docker.run({ args: ["cp"], stdin: "from a text" })).toMatchObject({ code: 0, stdout: "from a text" })
     expect(yield* docker.run({ args: ["cp"], stdin: { file: join(directory, "in") } })).toMatchObject({ code: 0, stdout: "from a file" })
     expect(yield* docker.run({ args: ["cp"] })).toEqual({ _tag: "Exited", code: 0, stdout: "", stderr: "" })
+    const answer = yield* docker.run({ args: ["cp"], stdin: { file: join(directory, "in") }, stdout: { _tag: "File", file: join(directory, "out") } })
+    expect([answer, yield* fs.readFileString(join(directory, "out"))]).toEqual([{ _tag: "Exited", code: 0, stdout: "", stderr: "" }, "from a file"])
   }))
 
 live("stdout goes to a file that only this user can read, and a file with a limit stops the client at the limit", () =>
@@ -162,7 +154,7 @@ live("no docker on the search path is DockerCommandNotFound with the advice, for
     const docker = yield* DockerCli
     const fs = yield* FileSystem.FileSystem
     const empty = yield* fs.makeTempDirectoryScoped()
-    yield* variable("PATH", empty)
+    yield* withEnvironment({ PATH: empty })
     const sentence = "The docker command was not found. Install Docker Engine and make sure docker is on PATH, or use another executor (--executor modal)."
     for (const failure of [yield* Effect.flip(docker.run({ args: ["info"] })), yield* Effect.flip(docker.startAndLeaveRunning(["stop", "x"]))]) {
       expect(failure).toBeInstanceOf(DockerCommandNotFound)
@@ -213,7 +205,7 @@ live("a client that is left running is not awaited and gets the environment of t
     const docker = yield* DockerCli
     const fs = yield* FileSystem.FileSystem
     const directory = yield* clientFirstOnPath("sleep 0.5; printf '%s %s' \"$UF_DOCKER_CLI_HOST\" \"$*\" > \"$0.partial\"; mv \"$0.partial\" \"$0.done\"")
-    yield* variable("UF_DOCKER_CLI_HOST", "inherited")
+    yield* withEnvironment({ UF_DOCKER_CLI_HOST: "inherited" })
     const started = performance.now()
     yield* docker.startAndLeaveRunning(["stop", "-t", "300", "name"])
     expect(performance.now() - started).toBeLessThan(400)
