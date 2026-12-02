@@ -1352,6 +1352,19 @@ live("the result of a launch drops the exit code that a status call wrote while 
     }).pipe(onExecutor({ home, executor }))
   }))
 
+live("a run on Docker gets no Volume ID in its local record, also when the launch names a store ID", () =>
+  Effect.gen(function*() {
+    const { home } = yield* dockerOnly
+    const executor = executorWith({ launch: () => Effect.succeed({ runtimeId: "runtime-1", storeId: "vo-of-another-platform" }) })
+    yield* Effect.gen(function*() {
+      const engine = yield* Engine
+      const registry = yield* RunRegistry
+      const run = yield* engine.launch({ repository: "example", label: "no-store-id" })
+      const stored = (yield* registry.read(run.id)).executor
+      expect([stored.name, stored.runtime_id, Object.keys(stored).includes("volume_id")]).toEqual(["docker", "runtime-1", false])
+    }).pipe(onExecutor({ home, executor }))
+  }))
+
 live("a cancel leaves a run as it is when the run finished between the read of the cancel and its write", () =>
   Effect.gen(function*() {
     const { home } = yield* dockerOnly
