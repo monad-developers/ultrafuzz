@@ -500,7 +500,8 @@ export class Engine extends Context.Service<Engine, {
           draft.source.commit = source.commit
           yield* recordExcludedSourcePaths(draft, source.excluded)
           yield* fs.copyFile(source.archive, join(stagingDirectory, "source.tar.gz"))
-          draft.profile.sha256 = yield* catalog.stage(profile, join(stagingDirectory, "profile"))
+          const stagedProfile = { ...profile, directory: join(stagingDirectory, "profile") }
+          draft.profile.sha256 = yield* catalog.stage(profile, stagedProfile.directory)
           draft.inputs = yield* sources.stageInputs({ inputs: yield* inputsToStage(options, runDirectory), destination: join(stagingDirectory, "reference") })
           const job: WorkerJob = {
             record: draft,
@@ -511,7 +512,7 @@ export class Engine extends Context.Service<Engine, {
             reference_dir: `${RUN_STORE_MOUNT}/reference`,
             prompt_path: `${RUN_STORE_MOUNT}/prompt.txt`
           }
-          const prompt = yield* catalog.renderPrompt(profile, {
+          const prompt = yield* catalog.renderPrompt(stagedProfile, {
             repository: repository.url,
             commit: source.commit,
             scope: repository.scope,
