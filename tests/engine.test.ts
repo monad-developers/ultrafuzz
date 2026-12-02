@@ -111,15 +111,6 @@ timed("a launch with --publish for a repository without a results repository is 
     expect([cloud.launches, requested]).toEqual([0, []])
   }))
 
-timed("a publish option that is no boolean is refused before the executor is asked", () =>
-  Effect.gen(function*() {
-    const { cloud, launch, requested } = yield* local
-    // @ts-expect-error: the publish option is a boolean
-    const refused = yield* Effect.flip(launch({ repository: "example", label: "publish", publish: "on" }))
-    expect(refused.message).toBe("publish must be true or false.")
-    expect([cloud.launches, requested]).toEqual([0, []])
-  }))
-
 timed("a run records the executor that it was launched on, with the resources of its table, the time that was asked for and the handles of the platform", () =>
   Effect.gen(function*() {
     const { cloud, modal: modalCloud, launch, requested } = yield* local
@@ -155,18 +146,6 @@ timed("each later command of a run goes to the executor that the run was launche
     cloud.finish(docker.id, { report: "# Report" })
     yield* engine.status(docker.id)
     expect([cloud.observations, cloud.downloads, modalCloud.observations, modalCloud.downloads]).toEqual([1, 1, 2, 2])
-  }))
-
-timed("an executor name that is none is refused by launch and by recover, before an executor is asked", () =>
-  Effect.gen(function*() {
-    const { cloud, modal, engine, launch, requested } = yield* local
-    // @ts-expect-error: kubernetes is no executor
-    const launched = yield* Effect.flip(launch({ repository: "example", label: "bad", executor: "kubernetes" }))
-    // @ts-expect-error: kubernetes is no executor
-    const recovered = yield* Effect.flip(engine.recover({ executor: "kubernetes" }))
-    expect(launched.message).toBe("--executor must be one of docker, modal.")
-    expect(recovered.message).toBe("--executor must be one of docker, modal.")
-    expect([cloud.launches + modal.launches, requested]).toEqual([0, []])
   }))
 
 timed("a 24-hour run on Modal is planned with the time that Modal gives it: in the record, in the record of the executor, in the deadline of the job and in the prompt", () =>

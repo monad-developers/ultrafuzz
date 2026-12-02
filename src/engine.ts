@@ -32,7 +32,7 @@ import type { StopSignal } from "./runtime"
 import { type InputToStage, stagingOperations } from "./source"
 import { RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure } from "./thrown"
-import { ENVIRONMENT_VARIABLE_NAME, ExecutorName, EXECUTORS, isRunId, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
+import { ENVIRONMENT_VARIABLE_NAME, type ExecutorName, isRunId, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
 
 const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
 
@@ -168,8 +168,6 @@ const oldestFirst = (a: RunRecord, b: RunRecord): number => a.created_at.localeC
 
 const isLabel = (label: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label)
 
-const isExecutorName = Schema.is(ExecutorName)
-
 const runIdAt = (now: DateTime.Utc, random: Uint8Array): string => {
   const stamp = DateTime.formatIso(now).replace(/[-:]/g, "")
   return `${stamp.slice(0, 8)}-${stamp.slice(9, 15)}-${Buffer.from(random).toString("hex")}`
@@ -227,8 +225,7 @@ export class Engine extends Context.Service<Engine, {
       const runsDirectory = join(absoluteHome, "runs")
       const files = Effect.provideService(FileSystem.FileSystem, fs)
 
-      const usableExecutor = (name: unknown) => {
-        if (!isExecutorName(name)) return Result.fail(`--executor must be one of ${EXECUTORS.join(", ")}.`)
+      const usableExecutor = (name: ExecutorName) => {
         const configured = configuredExecutor(config, name)
         return configured ? Result.succeed(configured) : Result.fail(notConfigured(name))
       }
@@ -318,7 +315,6 @@ export class Engine extends Context.Service<Engine, {
         if (Result.isFailure(usable)) return yield* failed(usable.failure)
         const executor = usable.success
         const publish = options.publish
-        if (publish !== undefined && typeof publish !== "boolean") return yield* failed("publish must be true or false.")
         if (publish && !repository.results_repository) {
           return yield* failed(
             `--publish needs a results repository. Set results_repository under [repositories.${options.repository}] in ultrafuzz.toml, or launch without --publish to keep the report on this machine.`

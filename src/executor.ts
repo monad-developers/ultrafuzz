@@ -88,18 +88,7 @@ export class ExecutorRegistry extends Context.Service<ExecutorRegistry, {
         const platform = yield* Effect.context<R>()
         const docker = yield* Effect.cached(Effect.provideContext(load("docker"), platform))
         const modal = yield* Effect.cached(Effect.provideContext(load("modal"), platform))
-        return ExecutorRegistry.of({
-          get: (name) => {
-            switch (name) {
-              case "docker":
-                return docker
-              case "modal":
-                return modal
-              default:
-                return Effect.fail(refused(`Unknown executor ${String(name satisfies never)}. Use one of: ${ExecutorName.literals.join(", ")}.`))
-            }
-          }
-        })
+        return ExecutorRegistry.of({ get: (name) => ({ docker, modal })[name] })
       })
     )
 }
