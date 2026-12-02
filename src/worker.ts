@@ -307,16 +307,28 @@ const eventsByLine = (onEvent: (event: HarnessEvent) => void) => {
 
 const LAST_LINE_KEPT_CHARACTERS = 16_384
 const LAST_LINE_IN_AN_ERROR_CHARACTERS = 500
+const UNTRUSTED_END_OF_A_CUT_LINE_CHARACTERS = 4_096
+
+interface KeptLine {
+  readonly text: string
+  readonly cut: boolean
+}
+
+const NO_LINE: KeptLine = { text: "", cut: false }
 
 const lastNonemptyLine = () => {
   const decoder = new StringDecoder("utf8")
-  const line = { open: "", last: "" }
+  const line = { open: "", cut: false, last: NO_LINE }
   const extend = (text: string): void => {
-    line.open = (line.open + text).slice(0, LAST_LINE_KEPT_CHARACTERS)
+    const whole = line.open + text
+    line.cut ||= whole.length > LAST_LINE_KEPT_CHARACTERS
+    line.open = whole.slice(0, LAST_LINE_KEPT_CHARACTERS)
   }
   const close = (): void => {
-    line.last = line.open.trim() || line.last
+    const text = line.open.trim()
+    if (text) line.last = { text, cut: line.cut }
     line.open = ""
+    line.cut = false
   }
   return {
     chunk: (chunk: Uint8Array): void => {
@@ -327,7 +339,7 @@ const lastNonemptyLine = () => {
         extend(start)
       }
     },
-    end: (): string => {
+    end: (): KeptLine => {
       extend(decoder.end())
       close()
       return line.last
@@ -338,16 +350,22 @@ const lastNonemptyLine = () => {
 interface InvocationResult {
   readonly code: number | null
   readonly timedOut: boolean
-  readonly lastLine: string
+  readonly lastLine: KeptLine
 }
 
 const MISSING_REPORT = "report.md is missing or empty"
 
+const redactedWithoutCutSecret = (line: KeptLine, key: string): string => {
+  const redacted = redactText(line.text, [key]).text
+  if (!line.cut) return redacted
+  return redacted.slice(0, Math.max(0, redacted.length - Math.max(UNTRUSTED_END_OF_A_CUT_LINE_CHARACTERS, key.length)))
+}
+
 const missingReport = (lastCall: InvocationResult | undefined, key: string): string => {
   if (lastCall === undefined || lastCall.code === null || lastCall.code === 0) return MISSING_REPORT
-  const line = redactText(lastCall.lastLine, [key]).text
-  const length = endsWithHighSurrogate(line, LAST_LINE_IN_AN_ERROR_CHARACTERS) ? LAST_LINE_IN_AN_ERROR_CHARACTERS - 1 : LAST_LINE_IN_AN_ERROR_CHARACTERS
-  const said = line.slice(0, length)
+  const line = redactedWithoutCutSecret(lastCall.lastLine, key)
+  const length = Math.min(line.length, LAST_LINE_IN_AN_ERROR_CHARACTERS)
+  const said = line.slice(0, endsWithHighSurrogate(line, length) ? length - 1 : length)
   return `${MISSING_REPORT}. Harness exited with code ${lastCall.code}${said ? `: ${said}` : ""}`
 }
 
@@ -457,7 +475,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   }) {
     const { context, cutoff } = call
     const startedAt = yield* Clock.currentTimeMillis
-    if (startedAt >= cutoff || stopRequested()) return { code: null, timedOut: startedAt >= cutoff, lastLine: "" } satisfies InvocationResult
+    if (startedAt >= cutoff || stopRequested()) return { code: null, timedOut: startedAt >= cutoff, lastLine: NO_LINE } satisfies InvocationResult
     const logsOpenedBeforeSpawn = yield* Effect.all(
       { transcript: openAppendRefusingLinks(join(context.raw, "transcript.jsonl")), errors: openAppendRefusingLinks(join(context.raw, "stderr.log")) },
       { concurrency: 1 }
@@ -512,7 +530,8 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     const ending = yield* harness.closed
     yield* Fiber.join(endGroupAfterLeadExit)
     lines.end()
-    return { code: exitCode(ending), timedOut: watched.timedOut, lastLine: said.errors.end() || said.output.end() } satisfies InvocationResult
+    const lastOfErrors = said.errors.end()
+    return { code: exitCode(ending), timedOut: watched.timedOut, lastLine: lastOfErrors.text ? lastOfErrors : said.output.end() } satisfies InvocationResult
   }, Effect.scoped)
 
   const firstCallAndOneContinuation = Effect.gen(function*() {

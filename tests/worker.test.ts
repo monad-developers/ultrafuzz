@@ -1152,6 +1152,32 @@ live("the added line is redacted first and then cut to 500 characters, and never
     expect((yield* workerOn(pairAtTheCut)).error).toBe(missingReportAfter(1, "e".repeat(499)))
   }), 20_000)
 
+const SIGNED_TOKEN_HEAD = Buffer.from(JSON.stringify({ alg: "HS256" })).toString("base64url")
+
+const SIGNED_TOKEN_OF_16_000 = `${SIGNED_TOKEN_HEAD}.${Buffer.from(JSON.stringify({ p: "x".repeat(11_950) })).toString("base64url")}.sig`
+
+live("a line longer than the 16,384 characters that are kept never adds a part of the key that the cut divided, also when redaction makes the line short", () =>
+  Effect.gen(function*() {
+    const padding = 16_384 - SIGNED_TOKEN_OF_16_000.length - 1 - 10
+    const keyOnTheCut = yield* runWithoutSession(() =>
+      `printf '%s %s%s tail\\n' '${SIGNED_TOKEN_OF_16_000}' "$(head -c ${padding} /dev/zero | tr '\\0' 'p')" "$OPENROUTER_API_KEY" >&2\nexit 1`
+    )
+    const collapsed = yield* workerOn(keyOnTheCut)
+    expect(collapsed.error).toBe(missingReportAfter(1))
+    expect(yield* textOf(join(keyOnTheCut.root, "complete.json"))).not.toContain("test-secre")
+    expect(yield* textOf(join(keyOnTheCut.raw, "stderr.log"))).toBe(`[REDACTED JWT] ${"p".repeat(padding)}[REDACTED] tail\n`)
+    const long = yield* runWithoutSession(() => `printf 'start %s\\n' "$(head -c 20000 /dev/zero | tr '\\0' 'e')" >&2\nexit 1`)
+    expect((yield* workerOn(long)).error).toBe(missingReportAfter(1, `start ${"e".repeat(494)}`))
+  }), 30_000)
+
+live("a harness that exits with 0 and without a report keeps the sentence as it is, whatever it wrote as error output", () =>
+  Effect.gen(function*() {
+    const staged = yield* runWithoutSession(() => "echo 'some error' >&2\nexit 0")
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ end: "completed", exit_code: 0, error: MISSING_REPORT, continuation_skipped: "no-session" })
+    expect(yield* textOf(join(staged.raw, "stderr.log"))).toBe("some error\n")
+  }), 20_000)
+
 live("after a continuation the added exit code and line are those of the second call, and a second call that exits with 0 leaves the sentence as it is", () =>
   Effect.gen(function*() {
     const failedTwice = yield* openCodeRun(() => `if [[ "$*" == *"--session ses_test"* ]]; then echo 'second failure' >&2; exit 2; fi\necho 'first failure' >&2\nexit 1`)
