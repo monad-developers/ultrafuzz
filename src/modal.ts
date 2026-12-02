@@ -50,6 +50,8 @@ const COLLECT_HELPER_LIFETIME = Duration.hours(6)
 const HELPER_COMMAND_TIMEOUT = Duration.minutes(15)
 const PACK_TIMEOUT = Duration.hours(2)
 const COPY_ENDS_BEFORE_HELPER_BY = Duration.minutes(5)
+const COPY_TIMEOUT = Duration.subtract(COLLECT_HELPER_LIFETIME, COPY_ENDS_BEFORE_HELPER_BY)
+const FILE_LOOK_TIMEOUT = Duration.seconds(30)
 const STOP_WORKER_COMMAND_TIMEOUT = Duration.seconds(60)
 const AWAITED_HELPER_STOP_TIMEOUT = Duration.minutes(15)
 const UNAWAITED_HELPER_STOP_TIMEOUT = Duration.minutes(2)
@@ -208,18 +210,11 @@ export class ModalSdk extends Context.Service<ModalSdk, {
 
 export interface ModalSettings {
   readonly retryPause: Duration.Duration
-  readonly fileLookTimeout: Duration.Duration
-  readonly copyTimeout: Duration.Duration
   readonly copyPartSize: string
 }
 
 export const ModalSettings = Context.Reference<ModalSettings>("ultrafuzz/Modal/Settings", {
-  defaultValue: () => ({
-    retryPause: Duration.seconds(5),
-    fileLookTimeout: Duration.seconds(30),
-    copyTimeout: Duration.subtract(COLLECT_HELPER_LIFETIME, COPY_ENDS_BEFORE_HELPER_BY),
-    copyPartSize: "4000M"
-  })
+  defaultValue: () => ({ retryPause: Duration.seconds(5), copyPartSize: "4000M" })
 })
 
 type ModalRecord = Extract<ExecutorRecord, { name: "modal" }>
@@ -620,7 +615,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     })
 
   const secondsSinceWritten = Effect.fn("ModalExecutor.secondsSinceWritten")(function*(sandbox: Sandbox, name: "complete.json" | "cancelled") {
-    const look = answeredWithin({ request: () => sandbox.filesystem.stat(`${RUN_STORE_MOUNT}/${name}`), limit: settings.fileLookTimeout })
+    const look = answeredWithin({ request: () => sandbox.filesystem.stat(`${RUN_STORE_MOUNT}/${name}`), limit: FILE_LOOK_TIMEOUT })
     const info = yield* Effect.orElseSucceed(look, () => Option.none())
     if (Option.isNone(info)) return 0
     return (yield* Clock.currentTimeMillis) / 1000 - info.value.modifiedTime
@@ -839,7 +834,7 @@ export const makeModalExecutor = Effect.gen(function*() {
       return yield* failed(`Modal Volume ${config.volume_name} was not found. The outputs of run ${record.id} cannot be collected.`)
     }
     const stayInVolume = `They stay in Modal Volume ${config.volume_name}.`
-    const copyEndsAt = (yield* Clock.currentTimeMillis) + Duration.toMillis(settings.copyTimeout)
+    const copyEndsAt = (yield* Clock.currentTimeMillis) + Duration.toMillis(COPY_TIMEOUT)
     const helper = yield* helperSandbox({
       client,
       app: yield* appOf(client, config),
@@ -882,7 +877,7 @@ export const makeModalExecutor = Effect.gen(function*() {
         }
         if (Option.isNone(copied.success)) {
           return yield* failed(
-            `The outputs of run ${record.id} were not copied in ${Math.round(Duration.toMinutes(settings.copyTimeout))} minutes. ${stayInVolume}`
+            `The outputs of run ${record.id} were not copied in ${Math.round(Duration.toMinutes(COPY_TIMEOUT))} minutes. ${stayInVolume}`
           )
         }
         yield* failInSystemWords(Stream.run(fs.stream(part), fs.sink(archive, { flag: index === 0 ? "w" : "a" })))
