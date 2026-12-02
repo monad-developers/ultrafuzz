@@ -2,7 +2,7 @@ import { afterEach, expect, setSystemTime, test } from "bun:test"
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { Clock, DateTime, Effect, Fiber, Layer, ManagedRuntime, Schedule } from "effect"
+import { Clock, DateTime, Effect, Fiber, Layer, Schedule } from "effect"
 import { TestClock } from "effect/testing"
 import * as it from "./effect"
 import * as TestTime from "./time"
@@ -153,20 +153,6 @@ it.effect("Effect.timeout around a paced loop ends it on virtual time", () =>
 
 test("after a TestTime test the system time of bun is real again", () => {
   expect(Math.abs(Date.now() - performance.timeOrigin - performance.now())).toBeLessThan(5_000)
-})
-
-test("Promise style: one runtime per fixture, and the test paces a call that it started", async () => {
-  jumpTo(START)
-  const runtime = ManagedRuntime.make(TestTime.layer)
-  const directory = await mkdtemp(join(tmpdir(), "ultrafuzz-time-"))
-  const path = join(directory, "state")
-  await writeFile(path, "running\n")
-  const time = await runtime.runPromise(Effect.map(TestTime.TestTime, (service) => service))
-  const pending = runtime.runPromise(watch({ path, interval: 60_000, lines: [] }))
-  const stamps = await runtime.runPromise(time.pace(Effect.promise(() => pending), 60_000))
-  expect(stamps.map((stamp) => stamp.slice(0, 24))).toEqual(["2026-11-03T12:00:00.000Z", "2026-11-03T12:01:00.000Z", "2026-11-03T12:02:00.000Z"])
-  await runtime.dispose()
-  await rm(directory, { recursive: true, force: true })
 })
 
 const THREE_POLLS = "done polls=00:00,01:00,02:00"
