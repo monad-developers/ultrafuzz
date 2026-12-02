@@ -21,6 +21,7 @@ const transportThatIsNeverUsed = new sdk.ModalClient(TOKEN).cpClient
 export const ID = "20261126-120000-ab12cd34"
 export const OTHER_ID = "20261126-130000-11223344"
 export const KEY = "test-key-that-must-stay-out-of-everything-but-the-secret"
+export const CREDENTIAL = { variable: "OPENROUTER_API_KEY", value: KEY }
 
 type ModalRecord = Extract<ExecutorRecord, { name: "modal" }>
 
@@ -691,7 +692,7 @@ export const modalWorld = Effect.gen(function*() {
   }
 
   const executor = yield* executorWith()
-  const submission = (run: RunRecord = record()): Submission => ({ record: run, stagingDirectory: staged(run.id), apiKey: KEY })
+  const submission = (run: RunRecord = record()): Submission => ({ record: run, stagingDirectory: staged(run.id), credential: CREDENTIAL })
 
   const launch = (run?: RunRecord) => Effect.map(executor.launch(submission(run)), (launched) => launched.runtimeId)
 

@@ -591,9 +591,10 @@ live("a Codex run has its native tokens and no cost, its usage says where the ch
     const record = yield* workerOn(staged)
     expect(requests).toEqual([])
     expect(record.usage).toEqual(TOKENS_WITHOUT_A_PRICE)
-    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed", harness: { name: "codex", provider: "openai", auth: "api-key" } })
     expect(yield* fs.exists(join(staged.raw, "pricing.json"))).toBe(false)
     expect(yield* fs.readFileString(join(staged.job.output_dir, "usage.yml"))).toContain("cost_usd: null\n")
+    expect(yield* fs.readFileString(join(staged.job.output_dir, "run.yml"))).toContain("harness:\n  name: codex\n  model: gpt-example\n  provider: openai\n  auth: api-key\n  version: 1.19.3\n")
   }), 20_000)
 
 for (const [title, answer] of [
@@ -632,6 +633,74 @@ live("a run of the bundled Pareto profile on Codex with another model than its r
     expect(requests).toEqual([])
     expect(yield* fs.exists(join(staged.raw, "pricing.json"))).toBe(false)
   }), 20_000)
+
+const ROUTE_VARIABLES = [["opencode", "OPENROUTER_API_KEY"], ["codex", "CODEX_API_KEY"], ["claude-code", "ANTHROPIC_API_KEY"]] as const
+
+const CREDENTIAL_NAMES = `env | cut -d= -f1 | grep -E 'KEY|TOKEN|SECRET|AUTH' | sort | tr '\\n' ' '`
+
+for (const [harness, variable] of ROUTE_VARIABLES) {
+  live(`a ${harness} run without ${variable} ends as failed with the name of the variable, also when the worker holds the key of another route`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const ofOtherRoutes = Object.fromEntries(ROUTE_VARIABLES.flatMap(([, other]) => other === variable ? [] : [[other, FIXTURE_KEY]]))
+      for (const credentials of [{}, ofOtherRoutes]) {
+        const staged = yield* stagedRun({ harness, afterVersion: ({ raw }) => `echo started > '${raw}/started.txt'` })
+        const record = yield* workerOn(staged, { credentials })
+        expect(record).toMatchObject({ state: "finished", status: "failed", end: "error", error: `${variable} is required`, started_at: null })
+        expect(yield* fs.exists(join(staged.raw, "started.txt"))).toBe(false)
+      }
+    }), 20_000)
+
+  live(`the ${harness} harness is started with ${variable} as its one credential, whatever else the environment of the worker holds`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* stagedRun({
+        harness,
+        afterVersion: ({ root, raw }) =>
+          `cat >/dev/null\n${CREDENTIAL_NAMES} > '${root}/names.txt'\nprintf '%s' "$${variable}" | wc -c > '${root}/length.txt'\necho '# Report' > '${raw}/report.md'`
+      })
+      const ofTheWorker = {
+        OPENROUTER_API_KEY: "key-of-openrouter",
+        CODEX_API_KEY: "key-of-openai",
+        OPENAI_API_KEY: "key-of-the-host",
+        ANTHROPIC_API_KEY: "key-of-anthropic",
+        ANTHROPIC_AUTH_TOKEN: "bearer-of-a-gateway",
+        MODAL_TOKEN_SECRET: "as-of-modal"
+      }
+      const record = yield* workerOn(staged, { credentials: { ...ofTheWorker, [variable]: FIXTURE_KEY } })
+      expect(record.status).toBe("succeeded")
+      expect(yield* fs.readFileString(join(staged.root, "names.txt"))).toBe(`${variable} `)
+      expect((yield* fs.readFileString(join(staged.root, "length.txt"))).trim()).toBe(String(FIXTURE_KEY.length))
+    }), 20_000)
+}
+
+const PROVIDER_SHAPED_KEYS = [
+  `sk-ant-api03-${"aB3_".repeat(20)}-AA`,
+  `sk-ant-oat01-${"Zy9-".repeat(20)}`,
+  `sk-proj-${"Qw7_".repeat(30)}`,
+  `sk-svcacct-${"Er5-".repeat(30)}`,
+  `sk-${"Ty4u".repeat(12)}`
+]
+
+live("a provider key of each shape that the harness prints in two parts is in no log and no output file when the run is complete, also when it is not the key of the run", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const [, , keyOfTheRun = ""] = PROVIDER_SHAPED_KEYS
+    const [inAFile = ""] = PROVIDER_SHAPED_KEYS
+    const inTwoParts = PROVIDER_SHAPED_KEYS.map((key) => `printf 'key %s' '${key.slice(0, 14)}'; sleep 0.2; printf '%s end\\n' '${key.slice(14)}'`).join("; ")
+    const staged = yield* stagedRun({
+      harness: "codex",
+      afterVersion: ({ raw }) =>
+        `cat >/dev/null\n${CODEX_THREAD}\n${inTwoParts}\n{ ${inTwoParts}; } >&2\nprintf '%s\\n' '${inAFile}' > '${raw}/note.txt'\necho '# Report' > '${raw}/report.md'`
+    })
+    const record = yield* workerOn(staged, { credentials: { CODEX_API_KEY: keyOfTheRun } })
+    const fiveLines = "key [REDACTED] end\n".repeat(5)
+    expect(yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).toBe(`{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-00000000e902"}\n${fiveLines}`)
+    expect(yield* fs.readFileString(join(staged.raw, "stderr.log"))).toBe(fiveLines)
+    expect(yield* fs.readFileString(join(staged.raw, "note.txt"))).toBe("[REDACTED]\n")
+    expect(record.redactions).toBe(11)
+    expect(record.status).toBe("succeeded")
+  }), 30_000)
 
 const openCodeRun = (behaviour: (place: { readonly root: string; readonly raw: string }) => string, sources: Readonly<Record<string, string>> = {}) =>
   stagedRun({ afterVersion: (place) => `cat >/dev/null\n${SESSION}\n${behaviour(place)}`, sources })

@@ -5,8 +5,9 @@ import { Engine } from "../engine"
 import type { WorkspaceHome } from "../home"
 import type { HostTimer } from "../host-timer"
 import { emit, type OutputFormatInUse } from "../output"
+import { AUTH_MODES } from "../routes"
 import { EXECUTORS, HARNESSES, type LaunchOptions } from "../types"
-import { ArgumentRefused, executorName, harnessName, launchInput, launchInputsOfFile, positiveInteger } from "./arguments"
+import { ArgumentRefused, authMode, executorName, harnessName, launchInput, launchInputsOfFile, positiveInteger } from "./arguments"
 import { summaryLine } from "./render"
 import { engineOfCommand, switchFlag, textFlag } from "./shared"
 
@@ -19,6 +20,7 @@ interface LaunchArguments {
   readonly revision: Option.Option<string>
   readonly publish: boolean
   readonly harness: Option.Option<string>
+  readonly auth: Option.Option<string>
   readonly model: Option.Option<string>
   readonly effort: Option.Option<string>
   readonly properties: Option.Option<string>
@@ -60,6 +62,7 @@ const launchRun = Effect.fn("Commands.launch")(function*(given: LaunchArguments)
     ...(given.publish ? { publish: true } : {}),
     audit_profile: Option.getOrUndefined(given.profile),
     harness,
+    auth: yield* authMode(given.auth),
     model: Option.getOrUndefined(given.model),
     effort: Option.getOrUndefined(given.effort),
     properties: Option.getOrUndefined(given.properties),
@@ -109,7 +112,12 @@ export const launch = Command.make(
     }),
     publish: switchFlag("publish", "Also open a pull request in the results repository."),
     harness: textFlag({ name: "harness", value: "name", description: `One of ${HARNESSES.join(", ")}. The default is harness in the configuration.` }),
-    model: textFlag({ name: "model", value: "provider/model", description: "OpenRouter model ID. The default is model in the configuration." }),
+    auth: textFlag({ name: "auth", value: "mode", description: `One of ${AUTH_MODES.join(", ")}. The default is auth in the configuration, or api-key without it.` }),
+    model: textFlag({
+      name: "model",
+      value: "id",
+      description: "Model ID in the form of the provider of the harness: vendor/model for OpenRouter. The default is model in the configuration."
+    }),
     effort: textFlag({ name: "effort", value: "value", description: "Reasoning effort of the harness." }),
     properties: textFlag({ name: "properties", value: "file|run-id", description: "A property-specification report, as a file or as a collected run." }),
     keyEnv: textFlag({ name: "key-env", value: "name", description: "Environment variable that holds the key for this run." }),

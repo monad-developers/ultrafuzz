@@ -8,7 +8,7 @@ import { ClientError, Status } from "nice-grpc"
 import type { Config } from "../src/config"
 import { Engine, HostEnvironment } from "../src/engine"
 import { type Executor, ExecutorRegistry, type Observation, type RunResource, type StoreIdentity, WORKER_COMMAND } from "../src/executor"
-import type { RunRecord, WorkerJob } from "../src/types"
+import { HARNESSES, type RunRecord, type WorkerJob } from "../src/types"
 import { processOutput } from "./support/capture"
 import { workspaceWithSource } from "./support/cloud"
 import * as it from "./support/effect"
@@ -31,6 +31,7 @@ import {
   type StoreFiles
 } from "./support/fake-modal"
 import * as TestTime from "./support/time"
+import { routeFor } from "./support/worker"
 import { registryAt, temporaryDirectory } from "./support/workspace"
 
 const test = it.layer(BunFileSystem.layer)
@@ -227,6 +228,16 @@ test("a launch answers with the ID of its worker sandbox and the ID of its Volum
     expect(Object.keys(stored).slice(-2)).toEqual(["runtime_id", "volume_id"])
     expect(JSON.parse(readFileSync(join(store, "run.json"), "utf8")).executor).toEqual(stored)
   }))
+
+for (const harness of HARNESSES) {
+  test(`the credential of a ${harness} run travels as a secret with the one variable of its route`, () =>
+    Effect.gen(function*() {
+      const { executor, modal, submission } = yield* modalWorld
+      const { variable } = routeFor(harness)
+      yield* executor.launch({ ...submission(), credential: { variable, value: KEY } })
+      expect(modal.secretEntries).toEqual([{ [variable]: KEY }])
+    }))
+}
 
 test("the API key of a launch travels as a secret and is in no request, no upload, no stored file and no notice", () =>
   Effect.gen(function*() {

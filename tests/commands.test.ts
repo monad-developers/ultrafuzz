@@ -156,6 +156,40 @@ live("status, wait, collect and list show where the local report is", () =>
     expect(JSON.parse((yield* cli(home, "list", "--json")).out).runs[0].collection).toEqual(record.collection)
   }))
 
+live("launch takes the auth mode from --auth: a word that is no mode is refused by the command line, and a mode that the harness does not offer by the launch, before a run is recorded", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const launched = { count: 0 }
+    const counted = executorThat({ launch: () => Effect.sync(() => `container-${++launched.count}`) })
+    const launch = (...flags: ReadonlyArray<string>) =>
+      cli(home, "launch", "example", "--label", "one", ...flags).pipe(Effect.provide(counted), Effect.provideService(HostEnvironment, { [KEY_VARIABLE]: "key-of-the-test" }))
+    expect(yield* launch("--auth", "oauth")).toEqual(refusal("--auth must be one of api-key, subscription."))
+    expect(yield* launch("--auth", "")).toEqual(refusal("--auth must be one of api-key, subscription."))
+    expect(yield* launch("--auth", "subscription")).toEqual(refusal("The harness opencode does not offer the auth mode subscription. It offers: api-key."))
+    expect(yield* launch("--auth", "subscription", "--harness", "codex", "--model", "gpt-example")).toEqual(
+      refusal("The harness codex does not offer the auth mode subscription. It offers: api-key.")
+    )
+    expect(yield* launch("--harness", "codex", "--model", "gpt-example")).toEqual(
+      refusal("Credential source openai.key_env is not configured. Add an [openai] table with key_env to ultrafuzz.toml, or pass --key-env at launch.")
+    )
+    expect(yield* launch("--harness", "codex")).toEqual(
+      refusal(
+        "Credential source openai.key_env is not configured. Add an [openai] table with key_env to ultrafuzz.toml, or pass --key-env at launch."
+      )
+    )
+    expect(yield* launch("--harness", "codex", "--key-env", KEY_VARIABLE)).toEqual(
+      refusal(
+        "Model example/model is an OpenRouter model ID. OpenRouter models run with the harness opencode. The harness codex runs OpenAI models: give the model ID as the OpenAI API names it."
+      )
+    )
+    expect(yield* launch("--auth", "api-key", "--model", "gpt-example")).toEqual(
+      refusal(
+        "Model gpt-example is not an OpenRouter model ID: OpenRouter IDs have the form vendor/model. OpenAI models run with the harness codex, and Anthropic models run with the harness claude-code."
+      )
+    )
+    expect([launched.count, (yield* (yield* registryAt(home)).list).length]).toEqual([0, 0])
+  }))
+
 live("a collected run without a report says so and names the evidence, and its report path is null", () =>
   Effect.gen(function*() {
     const home = yield* workspace

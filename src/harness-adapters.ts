@@ -92,6 +92,7 @@ interface HarnessPlaces {
   readonly nativeHome: string
   readonly configPath: string
   readonly workspace: string
+  readonly credentialVariable: string
 }
 
 type SessionExport =
@@ -104,7 +105,7 @@ export interface HarnessAdapter {
   readonly nativeHomeBelowHome: string
   readonly config: { readonly file: string; readonly fragment: string; readonly format: "json" | "toml" }
   readonly baseConfig: (settings: HarnessSettings, places: HarnessPlaces) => JsonObject
-  readonly environment: (settings: HarnessSettings & { readonly key: string }, places: HarnessPlaces) => Readonly<Record<string, string>>
+  readonly environment: (settings: HarnessSettings, places: HarnessPlaces) => Readonly<Record<string, string>>
   readonly profileEnvironmentPrefix: string | undefined
   readonly skillsAlsoBelowHome: string | undefined
   readonly taskGuard: "registered-in-config" | "not-used"
@@ -120,11 +121,8 @@ const claudeCode: HarnessAdapter = {
   nativeHomeBelowHome: ".claude",
   config: { file: "settings.json", fragment: "claude-code.json", format: "json" },
   baseConfig: () => ({ permissions: { defaultMode: "bypassPermissions" } }),
-  environment: ({ model, key }, { nativeHome }) => ({
+  environment: ({ model }, { nativeHome }) => ({
     CLAUDE_CONFIG_DIR: nativeHome,
-    ANTHROPIC_BASE_URL: "https://openrouter.ai/api",
-    ANTHROPIC_AUTH_TOKEN: key,
-    ANTHROPIC_API_KEY: "",
     ANTHROPIC_DEFAULT_OPUS_MODEL: model,
     ANTHROPIC_DEFAULT_SONNET_MODEL: model,
     ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
@@ -160,16 +158,15 @@ const codex: HarnessAdapter = {
   executable: "codex",
   nativeHomeBelowHome: ".codex",
   config: { file: "config.toml", fragment: "codex.toml", format: "toml" },
-  baseConfig: ({ model, effort }, { workspace }) => ({
+  baseConfig: ({ model, effort }, { workspace, credentialVariable }) => ({
     model,
-    model_provider: "openrouter",
     approval_policy: "never",
     sandbox_mode: "danger-full-access",
     project_doc_max_bytes: 0,
     check_for_update_on_startup: false,
-    model_providers: { openrouter: { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", env_key: "OPENROUTER_API_KEY", wire_api: "responses" } },
+    cli_auth_credentials_store: "file",
     projects: { [resolve(workspace)]: { trust_level: "untrusted" } },
-    shell_environment_policy: { exclude: ["OPENROUTER_API_KEY"] },
+    shell_environment_policy: { exclude: [credentialVariable] },
     ...(effort ? { model_reasoning_effort: effort } : {})
   }),
   environment: (_settings, { nativeHome }) => ({ CODEX_HOME: nativeHome }),
@@ -194,10 +191,10 @@ const openCode: HarnessAdapter = {
   executable: "opencode",
   nativeHomeBelowHome: ".config/opencode",
   config: { file: "opencode.json", fragment: "opencode.json", format: "json" },
-  baseConfig: ({ model }) => ({
+  baseConfig: ({ model }, { credentialVariable }) => ({
     model: `openrouter/${model}`,
     permission: "allow",
-    provider: { openrouter: { options: { apiKey: "{env:OPENROUTER_API_KEY}" } } }
+    provider: { openrouter: { options: { apiKey: `{env:${credentialVariable}}` } } }
   }),
   environment: (_settings, { nativeHome, configPath }) => ({
     OPENCODE_CONFIG: configPath,

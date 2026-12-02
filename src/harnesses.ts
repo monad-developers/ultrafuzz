@@ -18,6 +18,7 @@ import {
   usageOfOpenCodeSteps
 } from "./harness-adapters"
 import { redactText } from "./redaction"
+import type { Credential } from "./routes"
 import { type Command, type Ending, exitCode, type PipeError, Subprocess } from "./subprocess"
 import { sentenceOf, Thrown } from "./thrown"
 import type { Harness, Usage, WorkerJob } from "./types"
@@ -136,14 +137,14 @@ const XDG_DIRECTORIES = { XDG_CONFIG_HOME: ".config", XDG_DATA_HOME: ".local/sha
 
 const PATH_WHEN_THE_WORKER_HAS_NONE = "/usr/local/bin:/usr/bin:/bin"
 
-const isolatedHarnessEnvironment = (isolation: { readonly home: string; readonly key: string; readonly path: string }): Record<string, string> => ({
+const isolatedHarnessEnvironment = (isolation: { readonly home: string; readonly credential: Credential; readonly path: string }): Record<string, string> => ({
   HOME: isolation.home,
   PATH: isolation.path,
   LANG: "C.UTF-8",
   TZ: "UTC",
   CI: "true",
   NO_COLOR: "1",
-  OPENROUTER_API_KEY: isolation.key,
+  [isolation.credential.variable]: isolation.credential.value,
   ...Object.fromEntries(Object.entries(XDG_DIRECTORIES).map(([variable, directory]) => [variable, join(isolation.home, directory)]))
 })
 
@@ -153,16 +154,16 @@ const serialized = (config: JsonObject, format: HarnessAdapter["config"]["format
 export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(setup: {
   readonly root: string
   readonly job: WorkerJob
-  readonly key: string
+  readonly credential: Credential
 }) {
   const fs = yield* FileSystem.FileSystem
-  const { root, job, key } = setup
+  const { root, job, credential } = setup
   const adapter = adapterOf(job.record.harness.name)
   const home = join(root, "state", "home")
   const nativeHome = join(home, adapter.nativeHomeBelowHome)
   const raw = join(job.output_dir, "raw")
   for (const directory of [home, nativeHome, raw]) yield* fs.makeDirectory(directory, { recursive: true })
-  const env = isolatedHarnessEnvironment({ home, key, path: (yield* WorkerEnvironment)["PATH"] ?? PATH_WHEN_THE_WORKER_HAS_NONE })
+  const env = isolatedHarnessEnvironment({ home, credential, path: (yield* WorkerEnvironment)["PATH"] ?? PATH_WHEN_THE_WORKER_HAS_NONE })
   for (const directory of Object.values(XDG_DIRECTORIES)) yield* fs.makeDirectory(join(home, directory), { recursive: true })
   yield* copyDirectory(join(job.profile_dir, "files", adapter.name), nativeHome)
   yield* copyDirectory(join(job.profile_dir, "skills"), join(nativeHome, "skills"))
@@ -170,11 +171,11 @@ export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(se
   const settings = { model: withoutProviderPrefix(job.record.harness.model), effort: job.record.harness.effort }
   const fragment = yield* profileFragment(join(job.profile_dir, "config", adapter.config.fragment))
   const configPath = join(nativeHome, adapter.config.file)
-  const places = { nativeHome, configPath, workspace: job.workspace }
+  const places = { nativeHome, configPath, workspace: job.workspace, credentialVariable: credential.variable }
   const guardSource = adapter.taskGuard === "registered-in-config" ? Option.some(yield* taskGuardSource()) : Option.none()
   const merged = mergeConfig(adapter.baseConfig(settings, places), fragment)
   const config = Option.isSome(guardSource) ? yield* registerTaskGuard({ source: guardSource.value, nativeHome }, merged) : merged
-  Object.assign(env, adapter.environment({ ...settings, key }, places))
+  Object.assign(env, adapter.environment(settings, places))
   const environmentFragment = yield* profileFragment(join(job.profile_dir, "config", `${adapter.name}.env.json`))
   Object.assign(env, yield* Effect.fromResult(profileEnvironment(adapter.name, environmentFragment)))
   yield* writePrivately(configPath, serialized(config, adapter.config.format))
@@ -194,7 +195,7 @@ export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(se
     raw,
     model: settings.model,
     effort: settings.effort,
-    key
+    key: credential.value
   }
   return context
 }, failInSystemWords)

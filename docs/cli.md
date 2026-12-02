@@ -35,11 +35,12 @@ Global options: `--home <directory>`, `--json`, `--help` (or `-h`), `--version`,
 | `launch` | `--executor <name>` | `docker` or `modal`. The default is `executor` in the configuration. |
 | `launch` | `--revision <ref>` | Commit, tag or branch to audit. The default is `revision` of the repository in the configuration, or the default branch. |
 | `launch` | `--publish` | Also open a pull request in the results repository. |
-| `launch` | `--harness <name>` | `claude-code`, `opencode` or `codex`. |
-| `launch` | `--model <provider/model>` | OpenRouter model ID. |
+| `launch` | `--harness <name>` | `claude-code`, `opencode` or `codex`. The harness selects the provider: `opencode` runs OpenRouter models, `codex` runs OpenAI models and `claude-code` runs Anthropic models. |
+| `launch` | `--auth <mode>` | `api-key` or `subscription`. The default is `auth` in the configuration, or `api-key` without it. A mode that the harness does not offer is refused. No harness offers `subscription` yet. |
+| `launch` | `--model <id>` | Model ID in the form of the provider of the harness: `vendor/model` for OpenRouter, and the name that the OpenAI API or the Anthropic API gives the model. An ID of the wrong form is refused. |
 | `launch` | `--effort <value>` | Reasoning effort of the harness. |
 | `launch` | `--properties <file\|run-id>` | A property-specification report, as a file or a collected run. |
-| `launch` | `--key-env <name>` | Environment variable that holds the key for this run. |
+| `launch` | `--key-env <name>` | Environment variable that holds the key for this run. It is the key of the provider of the harness. |
 | `launch` | `--timeout <seconds>` | Timeout for this run, 3600 to 86400. A run on Modal gets 86100 at most. |
 | `launch` | `--input <name=path\|JSON>` | A named file, directory or repository input. Repeatable. |
 | `launch` | `--inputs <file.json>` | A JSON array of input records. |
