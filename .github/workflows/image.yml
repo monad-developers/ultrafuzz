@@ -73,7 +73,7 @@ jobs:
               PATH="$directory:$PATH" forge build --force
             done
             PATH="$(ls -d /opt/vyper/0.3.* | head -n 1):$PATH" crytic-compile src/Counter.vy
-            uv venv --seed --python 3.11 venv
+            uv venv --seed venv
             uv pip install --python venv/bin/python vyper==0.3.9 pyethash==0.1.27
             venv/bin/python -c "import pyethash, vyper; print(vyper.__version__)"
             venv/bin/vyper -f bytecode src/Counter.vy | grep "^0x"
