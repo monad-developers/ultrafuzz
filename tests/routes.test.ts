@@ -232,6 +232,15 @@ timed("the checks of a launch that were there before keep their order: the name 
     expect(yield* refusedWith({ timeout_seconds: 5, auth: "subscription" })).toBe("Timeout must be between 3600 and 86400 seconds, including continuation and export time.")
   }))
 
+timed("the auth mode that a launch names comes before the auth mode of the configuration: a launch with api-key over a configuration with subscription is recorded with api-key", () =>
+  Effect.gen(function*() {
+    const { cloud, launch, registry } = yield* engineOnCloud({ results: "none", defaults: 'auth="subscription"\n' })
+    const run = yield* launch({ repository: "example", label: "flag", auth: "api-key" })
+    expect(run.harness).toEqual({ name: "opencode", model: "provider/example", effort: undefined, provider: "openrouter", auth: "api-key" })
+    expect((yield* registry.read(run.id)).harness).toEqual(run.harness)
+    expect(cloud.submissions.map((submission) => submission.credential)).toEqual([{ variable: "OPENROUTER_API_KEY", value: API_KEY }])
+  }))
+
 timed("the model of a run is recorded as it was given: a launch changes neither the model nor the harness nor the auth mode on the way to the record", () =>
   Effect.gen(function*() {
     const { launch } = yield* everyRoute
