@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from "node:path"
 import { parse } from "yaml"
 import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate, Result } from "effect"
 import type { StopSignal } from "../src/runtime"
-import { exitCode, Subprocess } from "../src/subprocess"
+import { type Command, exitCode, Subprocess } from "../src/subprocess"
 import type { RunRecord, WorkerJob } from "../src/types"
 import { deadlines, splitAtSafeCut, WorkerLimits } from "../src/worker"
 import { packaged } from "./support/artifacts"
@@ -2246,6 +2246,46 @@ live("an export child that a process of the harness user stopped during the last
     expect(failure.message).toBe(NO_ANSWER_IN_HALF_A_SECOND)
     expect(child.stopped.map(isRunning)).toEqual([false])
     expect(yield* isThere(join(staged.root, "complete.json"))).toBe(false)
+  }), 20_000)
+
+const holderOfItsOutput = (root: string): string =>
+  `setsid sh -c 'echo $$ > "${root}/holder.pid"; exec sleep 300' </dev/null & while [ ! -e '${root}/holder.pid' ]; do sleep 0.05; done`
+
+const withItsOutputHeld = (held: { readonly which: typeof EXPORT_CHILDREN_OF_A_RUN[number]; readonly root: string; readonly then: "answers" | "gives-no-answer" }) => {
+  const children = { started: 0 }
+  return (command: Command): Command => {
+    if (!command.includes("--export-as-harness-user") || EXPORT_CHILDREN_OF_A_RUN[children.started++] !== held.which) return command
+    return ["/bin/sh", "-c", `${holderOfItsOutput(held.root)}; exec ${held.then === "answers" ? '"$@"' : "sleep 300"}`, "sh", ...command]
+  }
+}
+
+const holderOf = (root: string) => Effect.map(textOf(join(root, "holder.pid")), Number)
+
+live("a process outside the group that holds the output of the export child of the last writes open is not waited for: the answer of the child counts, and the worker completes", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    yield* holderIsStoppedAtTheEnd(staged.root)
+    const record = yield* workerOn(staged, { startedAs: withItsOutputHeld({ which: "usage.yml and run.yml", root: staged.root, then: "answers" }) })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(isRunning(yield* holderOf(staged.root))).toBe(true)
+    expect(yield* textOf(join(staged.job.output_dir, "run.yml"))).toContain("status: succeeded\n")
+    expect(yield* isThere(join(staged.raw, "worker.log"))).toBe(false)
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("an export child that gives no answer while a process outside the group holds its output open is ended at its time limit and not waited for: the sessions are not exported, and the worker completes", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    yield* holderIsStoppedAtTheEnd(staged.root)
+    const startedAs = withItsOutputHeld({ which: "the sessions", root: staged.root, then: "gives-no-answer" })
+    const record = yield* workerOn(staged, { limits: { write: 500 }, startedAs })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Session export incomplete; native state retained in the run store: ExportChildFailure: ${NO_ANSWER_IN_HALF_A_SECOND}\n`
+    )
+    expect(isRunning(yield* holderOf(staged.root))).toBe(true)
+    expect(yield* completionOf(staged)).toEqual(record)
   }), 20_000)
 
 live("a named pipe at raw/transcript.jsonl is refused before any open: a process that waits at the pipe for a writer stays waiting", () =>

@@ -140,7 +140,7 @@ interface Spawn {
 
 type Spawned = (spawn: Spawn) => void
 
-const subprocessOf = (bin: string, setting: Pick<WorkerSetting, "sync" | "spawned">): Layer.Layer<Subprocess> =>
+const subprocessOf = (bin: string, setting: Pick<WorkerSetting, "sync" | "spawned" | "startedAs">): Layer.Layer<Subprocess> =>
   Layer.provide(
     Layer.effect(
       Subprocess,
@@ -150,7 +150,7 @@ const subprocessOf = (bin: string, setting: Pick<WorkerSetting, "sync" | "spawne
           spawn: (command, options) => {
             const [program, ...args] = command
             const routed: Command = setting.sync !== "of-the-system" && program === SYNC_OF_THE_SYSTEM ? [join(bin, "sync"), ...args] : command
-            return Effect.tap(real.spawn(routed, options), (handle) => Effect.sync(() => setting.spawned?.({ command, env: options?.env, pid: handle.pid })))
+            return Effect.tap(real.spawn(setting.startedAs?.(routed) ?? routed, options), (handle) => Effect.sync(() => setting.spawned?.({ command, env: options?.env, pid: handle.pid })))
           }
         }))
     ),
@@ -164,6 +164,7 @@ interface WorkerSetting {
   readonly files?: Layer.Layer<FileSystem.FileSystem>
   readonly sync?: "recorded-by-the-fixture" | "of-the-system"
   readonly spawned?: Spawned
+  readonly startedAs?: (command: Command) => Command
 }
 
 type RunToWorkOn = Pick<StagedRun, "root" | "bin"> & Partial<Pick<StagedRun, "credentialVariable">>

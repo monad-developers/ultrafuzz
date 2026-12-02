@@ -258,6 +258,8 @@ interface StopWatch {
   readonly killAfter: Duration.Duration
 }
 
+const OUTPUT_WAIT_AFTER_EXIT = Duration.seconds(1)
+
 type Asked =
   | { readonly _tag: "Answered"; readonly answer: ExportAnswer }
   | { readonly _tag: "StoppedBeforeAnAnswer" }
@@ -277,6 +279,7 @@ const askChild = Effect.fn("ExportChild.askChild")(function*(child: ExportChild,
     subprocess.spawn([...child.program, EXPORT_CHILD_FLAG], { cwd: dirname(child.program[1]), env: {}, input: encodeRequest(question.request), ...child.user }),
     (failure) => new ExportChildFailure({ message: failure.reason })
   )
+  yield* Effect.forkScoped(Effect.andThen(handle.exited, Effect.andThen(Effect.sleep(OUTPUT_WAIT_AFTER_EXIT), handle.leaveOutput)))
   const stop: { asked: boolean; since: number | undefined } = { asked: false, since: undefined }
   const ended = { atLimit: false }
   const { limit, stop: watch } = question
