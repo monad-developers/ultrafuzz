@@ -19,7 +19,9 @@ import {
   PackageRoot,
   recordOfItsStore,
   reportUnusableRecord,
+  type RemovedResource,
   retained,
+  retainedWhileRuntimeRuns,
   RUN_ID_REFUSED,
   type RunResource,
   RUN_STORE_MOUNT,
@@ -169,13 +171,18 @@ const containerOf = (inspection: { readonly answer: string; readonly name: strin
   return Result.succeed({ id, lifecycle: lifecycleOf(status), exit: Number(exit), run })
 }
 
-const reasonToKeepContainer = (seen: { readonly container: Container; readonly docker: DockerRecord; readonly run: string }): string | undefined => {
-  const { container, docker, run } = seen
-  if (container.run !== run) return notOfTheRun({ what: "container", name: docker.container_name, run })
-  if (container.lifecycle === "alive") return "the container still runs"
+const keptContainer = (seen: {
+  readonly found: Container
+  readonly container: RunResource
+  readonly docker: DockerRecord
+  readonly run: string
+}): RemovedResource | undefined => {
+  const { container, docker, found, run } = seen
+  if (found.run !== run) return retained(container, notOfTheRun({ what: "container", name: docker.container_name, run }))
+  if (found.lifecycle === "alive") return retainedWhileRuntimeRuns(container, "the container still runs")
   const recorded = docker.runtime_id ?? ""
-  return FULL_CONTAINER_ID.test(recorded) && recorded !== container.id
-    ? `Docker container ${docker.container_name} has ID ${container.id}, not ${recorded}. It is left alone.`
+  return FULL_CONTAINER_ID.test(recorded) && recorded !== found.id
+    ? retained(container, `Docker container ${docker.container_name} has ID ${found.id}, not ${recorded}. It is left alone.`)
     : undefined
 }
 
@@ -612,8 +619,8 @@ export const dockerExecutor = Effect.gen(function*() {
     const found = yield* containerNamed(docker.container_name)
     if (Option.isNone(found)) return withOutcome(recorded, "absent")
     const container: RunResource = { ...recorded, id: found.value.id }
-    const reason = reasonToKeepContainer({ container: found.value, docker, run })
-    if (reason !== undefined) return retained(container, reason)
+    const kept = keptContainer({ found: found.value, container, docker, run })
+    if (kept !== undefined) return kept
     const removal = yield* exited({ args: ["rm", found.value.id] })
     if (removal.code === 0) return withOutcome(container, "deleted")
     return NO_SUCH_CONTAINER.test(removal.stderr) ? withOutcome(container, "absent") : retained(container, failureOf(["rm"], removal).message)

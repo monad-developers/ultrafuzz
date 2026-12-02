@@ -1763,7 +1763,7 @@ test("a sandbox that still runs, found by its ID or by the name of the run, keep
     modal.store(ID)
     const { box, run } = modal.worker()
     const volume: RunResource = { kind: "modal-volume", name: ID, id: `vo-${ID}` }
-    const stillRuns = [{ ...volume, outcome: "retained" as const, error: "the sandbox still runs" }]
+    const stillRuns = [{ ...volume, outcome: "retained" as const, error: "the sandbox still runs", runtime: "alive" as const }]
     expect(yield* executor.removeStore({ record: withVolumeId(run), expected: VOLUME })).toEqual(stillRuns)
     expect(modal.lookups).toEqual([])
     expect(yield* executor.removeStore({ record: withVolumeId(record({ state: "finished", modal: { runtime_id: "sb-forgotten" } })), expected: VOLUME })).toEqual(stillRuns)

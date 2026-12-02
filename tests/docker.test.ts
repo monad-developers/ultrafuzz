@@ -1221,7 +1221,7 @@ live("a container that still runs, pauses or restarts stops the removal with the
     for (const status of ["running", "paused", "restarting"]) {
       docker.holds(recorded, { status })
       expect(yield* executor.removeStore({ record: recorded, expected: STORE })).toEqual([
-        { ...CONTAINER, outcome: "retained", error: "the container still runs" },
+        { ...CONTAINER, outcome: "retained", error: "the container still runs", runtime: "alive" },
         { ...VOLUME, outcome: "retained", error: "the container still runs" }
       ])
     }
