@@ -98,12 +98,12 @@ const PROTOCOLS_OF_GITHUB = ["https:", "http:", "ssh:"]
 const SCP_ADDRESS = /^[^@/:]+@([^/:]+):(.+)$/
 
 const ownerAndName = (path: string): string | undefined => {
-  const name = withoutGitSuffix(path)
-  return GITHUB_OWNER_AND_NAME.test(name) ? name.toLowerCase() : undefined
+  const name = withoutGitSuffix(path.toLowerCase())
+  return GITHUB_OWNER_AND_NAME.test(name) ? name : undefined
 }
 
 const ownerAndNameOn = (host: string, path: string): string | undefined =>
-  GITHUB_HOSTS.has(host.toLowerCase()) ? ownerAndName(path.replace(/^\/+/, "")) : undefined
+  GITHUB_HOSTS.has(host.toLowerCase().replace(/\.$/, "")) ? ownerAndName(path.replace(/^\/+/, "")) : undefined
 
 export const gitHubIdentity = (address: string): string | undefined => {
   const plain = ownerAndName(address)

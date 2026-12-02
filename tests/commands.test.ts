@@ -838,7 +838,7 @@ live("each documented launch rule refuses the launch with its own text, before a
     expect(launches.count).toBe(0)
   }))
 
-live("a launch in a workspace whose results repository is an audited repository is refused before the executor is asked and before a run is recorded, as is every other command", () =>
+live("a launch in a workspace whose results repository is an audited repository is refused before the executor is asked and before a run is recorded, as is list", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const home = yield* workspace
