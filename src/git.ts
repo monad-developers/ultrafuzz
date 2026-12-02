@@ -7,6 +7,7 @@ type GitUse = "source-snapshot" | "results-publication"
 export interface GitCall {
   readonly use: GitUse
   readonly args: readonly [verb: string, ...rest: ReadonlyArray<string>]
+  readonly settings?: Readonly<Record<string, string>> | undefined
   readonly cwd: string
   readonly input?: string | undefined
   readonly allowFailure?: boolean | undefined
@@ -54,7 +55,8 @@ export class Git extends Context.Service<Git, {
       const subprocess = yield* Subprocess
       const run = Effect.fn("Git.run")(function*(call: GitCall) {
         const profile = PROFILES[call.use]
-        const command: Command = ["git", ...profile.options, ...call.args]
+        const settings = Object.entries(call.settings ?? {}).flatMap(([name, value]) => ["-c", `${name}=${value}`])
+        const command: Command = ["git", ...profile.options, ...settings, ...call.args]
         const completed = yield* completedOnHost(subprocess, {
           command,
           cwd: call.cwd,

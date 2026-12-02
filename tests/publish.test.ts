@@ -305,6 +305,21 @@ live("a git command that fails in a publication is reported with its verb and it
     expect(yield* results.leftInTemporary).toEqual([])
   }))
 
+live("a commit that fails in a publication is reported as a failed git commit, not by the settings that the call gives to git", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const git = yield* fakeTool({ name: "git" })
+    yield* git.behaves(
+      `for argument in "$@"; do if [ "$argument" = commit ]; then echo 'fatal: unable to write new index file' >&2; exit 128; fi; done; exec '${REAL_GIT}' "$@"`
+    )
+    const failed = yield* results.publishWith()
+    expect(failed.answer).toBe("PublicationFailed: git commit failed (128): fatal: unable to write new index file\n")
+    expect((yield* git.calls).map((call) => call.args.slice(-7)).filter((args) => args.includes("commit"))).toEqual([
+      ["-c", "user.name=Ultrafuzz", "-c", "user.email=ultrafuzz@localhost", "commit", "-m", `Collect run ${ID}`]
+    ])
+    expect(yield* fixtureGit(["ls-remote", "--heads", results.remote], results.root)).not.toContain(BRANCH)
+  }))
+
 live("a failure before the clone is given whole; a failure from the clone on keeps its last 3000 characters, without a secret of the environment", () =>
   Effect.gen(function*() {
     const results = yield* resultsRepository

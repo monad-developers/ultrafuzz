@@ -95,6 +95,18 @@ live("a failed call for a publication names git and its verb, the exit code and 
     )
   }))
 
+live("the settings of a call follow the options of its use, and a failed call with settings is still named by its verb", () =>
+  Effect.gen(function*() {
+    const fake = yield* fakeGit
+    const git = yield* Git
+    yield* fake.behaves("echo 'fatal: unable to write new index file' >&2; exit 128")
+    const commit = git.run({ use: "results-publication", settings: { "user.name": "A", "user.email": "a@localhost" }, args: ["commit", "-m", "text"], cwd: fake.directory })
+    expect(yield* sentenceOf(commit)).toBe("git commit failed (128): fatal: unable to write new index file\n")
+    expect((yield* fake.calls).map((call) => call.args)).toEqual([
+      ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", ...GITHUB_CREDENTIALS_FROM_GH, "-c", "user.name=A", "-c", "user.email=a@localhost", "commit", "-m", "text"]
+    ])
+  }))
+
 live("with allowFailure the exit code is a value, and a git that a signal ended has the exit code that a shell gives", () =>
   Effect.gen(function*() {
     const fake = yield* fakeGit

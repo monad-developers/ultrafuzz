@@ -280,7 +280,8 @@ export class Publisher extends Context.Service<Publisher, {
         }
         if (!staged.differsFromFetchedFiles) return BRANCH_HOLDS_THE_PACKAGE
         yield* gitForPublication({
-          args: ["-c", "user.name=Ultrafuzz", "-c", "user.email=ultrafuzz@localhost", "commit", "-m", `Collect run ${record.id}`],
+          settings: { "user.name": "Ultrafuzz", "user.email": "ultrafuzz@localhost" },
+          args: ["commit", "-m", `Collect run ${record.id}`],
           cwd: checkout
         })
         const push = yield* gitForPublication({ args: ["push", "origin", `HEAD:refs/heads/${branch}`], cwd: checkout, allowFailure: true })
