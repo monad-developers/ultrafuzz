@@ -37,6 +37,7 @@ live("the fake harness of the image of the Docker integration test gives the wor
 const ROUTE_HARNESSES = [
   {
     harness: "codex",
+    auth: "api-key",
     command: "codex",
     variable: "CODEX_API_KEY",
     session: "0199c0de-0000-7000-8000-0000000c0de1",
@@ -50,10 +51,26 @@ const ROUTE_HARNESSES = [
   },
   {
     harness: "claude-code",
+    auth: "api-key",
     command: "claude",
     variable: "ANTHROPIC_API_KEY",
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
+    lines: ["Base address: none", "Arguments: --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model claude-example"]
+  },
+  {
+    harness: "claude-code",
+    auth: "subscription",
+    command: "claude",
+    variable: "CLAUDE_CODE_OAUTH_TOKEN",
+    session: "c1a0de00-0000-4000-8000-0000000c0de2",
+    usage: {
+      input_tokens: 6,
+      output_tokens: 3,
+      cost_usd: 0.5,
+      cost_provenance:
+        "Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. Claude Code latest cumulative result.total_cost_usd per session; estimate"
+    },
     lines: ["Base address: none", "Arguments: --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model claude-example"]
   }
 ] as const
@@ -66,7 +83,7 @@ for (const route of ROUTE_HARNESSES) {
       expect(script).toStartWith("#!/bin/sh\n")
       const dockerfile = yield* fs.readFileString(join(import.meta.dir, "fixtures/docker/Dockerfile"))
       expect(dockerfile).toContain(`COPY <<'EOF' /usr/local/bin/${route.command}\n${script}EOF\n`)
-      const { root, job } = yield* stagedJob(route.harness)
+      const { root, job } = yield* stagedJob(route.harness, route.auth)
       const bin = join(root, "bin")
       const source = join(root, "source")
       yield* fs.makeDirectory(bin)
@@ -76,7 +93,8 @@ for (const route of ROUTE_HARNESSES) {
       yield* fs.writeFileString(join(bin, route.command), script, { mode: 0o755 })
       yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))
       const others = { OPENROUTER_API_KEY: "key-of-another-route", OPENAI_API_KEY: "key-of-the-host", MODAL_TOKEN_SECRET: "as-of-the-executor" }
-      const ended = yield* workerOn({ root, bin }, { credentials: { ...others, [route.variable]: FIXTURE_KEY } })
+      const ofOtherRoutes = Object.fromEntries(ROUTE_HARNESSES.flatMap(({ variable }) => variable === route.variable ? [] : [[variable, "key-of-another-route"]]))
+      const ended = yield* workerOn({ root, bin }, { credentials: { ...others, ...ofOtherRoutes, [route.variable]: FIXTURE_KEY } })
       expect(ended).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, session_id: route.session, continuation: null })
       expect(ended.harness.version).toBe("0.0.0-test")
       expect(ended.usage).toEqual(route.usage)
