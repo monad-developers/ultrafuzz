@@ -172,6 +172,25 @@ timed("a 24-hour run on Docker is planned with the full day", () =>
     expect(yield* promptedTimeout(home, run.id)).toBe(86_400 - 1800)
   }))
 
+const COLLABORATIVE = "v2/property-specification-collaborative"
+
+const RunSettings = Schema.fromJsonString(Schema.Struct({ harness: Schema.String, model: Schema.String, effort: Schema.optionalKey(Schema.String) }))
+
+const promptedSettings = Effect.fn("promptedSettings")(function*(home: string, id: string) {
+  const fs = yield* FileSystem.FileSystem
+  const prompt = yield* fs.readFileString(join(home, "runs", id, "staging/prompt.txt"))
+  return Schema.decodeUnknownSync(RunSettings)(/\{[\s\S]*?\n\}/.exec(prompt)?.[0])
+})
+
+timed("the prompt of a run names the harness, the model and the effort that the run was launched with, and no effort when the run has none", () =>
+  Effect.gen(function*() {
+    const { home, launch } = yield* local
+    const chosen = yield* launch({ repository: "example", label: "chosen", harness: "claude-code", model: "vendor/chosen", effort: "high", audit_profile: COLLABORATIVE })
+    expect(yield* promptedSettings(home, chosen.id)).toEqual({ harness: "claude-code", model: "vendor/chosen", effort: "high" })
+    const configured = yield* launch({ repository: "example", label: "configured", harness: "codex", audit_profile: COLLABORATIVE })
+    expect(yield* promptedSettings(home, configured.id)).toEqual({ harness: "codex", model: "provider/example" })
+  }))
+
 const modalOnly = engineOnCloud({ defaults: 'executor="modal"\n', tables: MODAL_TABLE })
 
 timed("an executor without a table in the configuration is refused by launch and by recover, before an executor is asked", () =>

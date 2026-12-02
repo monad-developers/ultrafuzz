@@ -55,6 +55,7 @@ interface PromptContext {
   readonly skill_dir: string
   readonly timeout_seconds: number
   readonly inputs: ReadonlyArray<InputRecord>
+  readonly harness: { readonly name: Harness; readonly model: string; readonly effort?: string | undefined }
 }
 
 export const catalogOfWorkspace = (home: string): string => join(home, "prompts")
@@ -80,7 +81,10 @@ const runContext = (context: PromptContext) => ({
     path: input.path,
     sha256: input.sha256,
     ...(input.source_run ? { source_run: input.source_run } : {})
-  }))
+  })),
+  harness: context.harness.name,
+  model: context.harness.model,
+  ...(context.harness.effort ? { effort: context.harness.effort } : {})
 })
 
 const promptText = (context: PromptContext, verbatimPromptBody: string): string =>
