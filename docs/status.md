@@ -31,6 +31,6 @@ The specification describes these items. This release does not have them:
 - ChatGPT and Claude subscription routes.
 - The retention plugin and the cleanup command. Remove storage by hand, as shown in the [Docker](executors.md#docker-default) and [Modal](executors.md#modal) sections.
 - Launch retry with a request ID.
-- The `config`, `show`, `logs` and `publish` commands.
+- The `config`, `show` and `logs` commands.
 - The extra outcome states. A run has `state`, `status` and `end` only.
 - Pareto v2 on Claude Code and Codex.
