@@ -1,5 +1,5 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { expect, test as plain } from "bun:test"
+import { expect } from "bun:test"
 import { createHash } from "node:crypto"
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, symlinkSync, truncateSync, utimesSync, writeFileSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
@@ -8,7 +8,6 @@ import { ClientError, Status } from "nice-grpc"
 import type { Config } from "../src/config"
 import { Engine, HostEnvironment } from "../src/engine"
 import { type Executor, ExecutorRegistry, type Observation, WORKER_COMMAND } from "../src/executor"
-import { contextFreeDockerInstructions } from "../src/modal"
 import type { RunRecord, WorkerJob } from "../src/types"
 import { processOutput } from "./support/capture"
 import { workspaceWithSource } from "./support/cloud"
@@ -2124,34 +2123,50 @@ live("a launch of the engine without Modal credentials fails before the source i
     }))
   }), 30_000)
 
-const instructionsOf = (text: string) => Result.getOrThrow(contextFreeDockerInstructions(text))
-
-const refusalOf = (text: string): string => Result.match(contextFreeDockerInstructions(text), { onFailure: (failure) => failure.message, onSuccess: () => "" })
-
-plain("the worker Dockerfile of the repository gives only instructions that Modal builds without a context", () => {
-  const text = readFileSync(join(REPOSITORY, "Dockerfile"), "utf8")
-  const { base, commands } = instructionsOf(text)
-  expect(`FROM ${base}`).toBe(text.split("\n").find((line) => line.startsWith("FROM "))?.trim() ?? "")
-  expect(base).toMatch(/^\S+:\S+$/)
-  expect(commands.length).toBeGreaterThan(0)
-  for (const command of commands) {
-    expect(command).toMatch(/^(ARG|RUN|ENV|WORKDIR|USER) \S/)
-    expect(command).not.toMatch(/[\r\n]/)
-    expect(command).not.toMatch(/\\$/)
-    expect(command).not.toMatch(/<<-?\s*['"]?\w/)
-  }
-  expect(commands.filter((command) => /^(COPY|CMD|ENTRYPOINT|ADD|FROM)\b/i.test(command))).toEqual([])
-  const instructions = text.replace(/\\\r?\n/g, " ").split(/\r?\n/).map((line) => line.trim()).filter((line) => /^[A-Z]+\s/.test(line))
-  expect(commands).toEqual(instructions.filter((line) => !/^(FROM|COPY|CMD|ENTRYPOINT)\s/.test(line)))
-  expect(commands.filter((command) => command.startsWith("RUN ")).length).toBe(text.match(/^RUN /gm)?.length ?? 0)
-  expect(commands).toContain("WORKDIR /run-data")
+const preparedFrom = Effect.fn("preparedFrom")(function*(dockerfile: string) {
+  const { executor, modal, packageRoot } = yield* modalWorld
+  writeFileSync(join(packageRoot, "Dockerfile"), dockerfile)
+  const prepared = yield* Effect.result(executor.prepare(record()))
+  return { prepared, builds: modal.builds }
 })
 
-live("the test image of the Modal integration test passes the same check, and its install line gives back the fake command as a script that runs", () =>
+const instructionsOf = Effect.fn("instructionsOf")(function*(dockerfile: string) {
+  const { prepared, builds } = yield* preparedFrom(dockerfile)
+  expect([Result.isSuccess(prepared), builds.length]).toEqual([true, 1])
+  return { base: builds[0]?.base ?? "", commands: builds[0]?.commands ?? [] }
+})
+
+const refusalOf = Effect.fn("refusalOf")(function*(dockerfile: string) {
+  const { prepared, builds } = yield* preparedFrom(dockerfile)
+  expect(builds).toEqual([])
+  return Result.match(prepared, { onFailure: (failure) => failure.message, onSuccess: () => "" })
+})
+
+test("the worker Dockerfile of the repository gives only instructions that Modal builds without a context", () =>
+  Effect.gen(function*() {
+    const text = readFileSync(join(REPOSITORY, "Dockerfile"), "utf8")
+    const { base, commands } = yield* instructionsOf(text)
+    expect(`FROM ${base}`).toBe(text.split("\n").find((line) => line.startsWith("FROM "))?.trim() ?? "")
+    expect(base).toMatch(/^\S+:\S+$/)
+    expect(commands.length).toBeGreaterThan(0)
+    for (const command of commands) {
+      expect(command).toMatch(/^(ARG|RUN|ENV|WORKDIR|USER) \S/)
+      expect(command).not.toMatch(/[\r\n]/)
+      expect(command).not.toMatch(/\\$/)
+      expect(command).not.toMatch(/<<-?\s*['"]?\w/)
+    }
+    expect(commands.filter((command) => /^(COPY|CMD|ENTRYPOINT|ADD|FROM)\b/i.test(command))).toEqual([])
+    const instructions = text.replace(/\\\r?\n/g, " ").split(/\r?\n/).map((line) => line.trim()).filter((line) => /^[A-Z]+\s/.test(line))
+    expect(commands).toEqual(instructions.filter((line) => !/^(FROM|COPY|CMD|ENTRYPOINT)\s/.test(line)))
+    expect(commands.filter((command) => command.startsWith("RUN ")).length).toBe(text.match(/^RUN /gm)?.length ?? 0)
+    expect(commands).toContain("WORKDIR /run-data")
+  }))
+
+test("the test image of the Modal integration test passes the same check, and its install line gives back the fake command as a script that runs", () =>
   Effect.gen(function*() {
     const script = readFileSync(join(REPOSITORY, "tests/fixtures/modal/opencode"))
     const text = readFileSync(join(REPOSITORY, "tests/fixtures/modal/Dockerfile"), "utf8").replace("@OPENCODE_BASE64@", script.toString("base64"))
-    const { base, commands } = instructionsOf(text)
+    const { base, commands } = yield* instructionsOf(text)
     expect(base).toBe("oven/bun:1.4.4-slim")
     for (const command of commands) expect(command).toMatch(/^(RUN|WORKDIR) \S/)
     const install = commands.find((command) => command.includes("base64 -d")) ?? ""
@@ -2163,21 +2178,25 @@ live("the test image of the Modal integration test passes the same check, and it
     expect(Bun.spawnSync([target, "--version"]).stdout.toString()).toBe("0.0.0-test\n")
   }))
 
-plain("the instructions that a Modal image takes from a Dockerfile are its base and its RUN commands, without COPY and CMD", () => {
-  const dockerfile = "FROM debian:bookworm-slim\nRUN apt-get update \\\n && true\nCOPY dist/worker.js /opt/ultrafuzz/worker.js\nCMD [\"bun\"]\n"
-  expect(instructionsOf(dockerfile)).toEqual({ base: "debian:bookworm-slim", commands: ["RUN apt-get update   && true"] })
-})
+test("the instructions that a Modal image takes from a Dockerfile are its base and its RUN commands, without COPY and CMD", () =>
+  Effect.gen(function*() {
+    const dockerfile = "FROM debian:bookworm-slim\nRUN apt-get update \\\n && true\nCOPY dist/worker.js /opt/ultrafuzz/worker.js\nCMD [\"bun\"]\n"
+    expect(yield* instructionsOf(dockerfile)).toEqual({ base: "debian:bookworm-slim", commands: ["RUN apt-get update   && true"] })
+  }))
 
-plain("comment lines, blank lines and the ENTRYPOINT are left out of the instructions for Modal", () => {
-  expect(instructionsOf("# comment\nFROM debian:bookworm-slim\n\nENV A=1\nUSER root\nENTRYPOINT [\"sh\"]\n")).toEqual({ base: "debian:bookworm-slim", commands: ["ENV A=1", "USER root"] })
-})
+test("comment lines, blank lines and the ENTRYPOINT are left out of the instructions for Modal", () =>
+  Effect.gen(function*() {
+    expect(yield* instructionsOf("# comment\nFROM debian:bookworm-slim\n\nENV A=1\nUSER root\nENTRYPOINT [\"sh\"]\n")).toEqual({ base: "debian:bookworm-slim", commands: ["ENV A=1", "USER root"] })
+  }))
 
-plain("a Dockerfile that does not start with FROM is refused", () => {
-  expect(refusalOf("RUN true\n")).toBe("Worker Dockerfile must start with FROM")
-})
+test("a Dockerfile that does not start with FROM is refused before anything is built", () =>
+  Effect.gen(function*() {
+    expect(yield* refusalOf("RUN true\n")).toBe("Worker Dockerfile must start with FROM")
+  }))
 
-plain("an instruction that Modal cannot build without a context, a second stage and a line that is no instruction are refused by name", () => {
-  for (const line of ["ADD https://example.com/file /file", "FROM debian:bookworm-slim AS second", "VOLUME /data", "EXPOSE 80", "echo body of a here-document"]) {
-    expect(refusalOf(`FROM debian:bookworm-slim\nRUN true\n${line}\n`)).toBe(`Unsupported worker Dockerfile instruction: ${line}`)
-  }
-})
+test("an instruction that Modal cannot build without a context, a second stage and a line that is no instruction are refused by name, before anything is built", () =>
+  Effect.gen(function*() {
+    for (const line of ["ADD https://example.com/file /file", "FROM debian:bookworm-slim AS second", "VOLUME /data", "EXPOSE 80", "echo body of a here-document"]) {
+      expect(yield* refusalOf(`FROM debian:bookworm-slim\nRUN true\n${line}\n`)).toBe(`Unsupported worker Dockerfile instruction: ${line}`)
+    }
+  }))

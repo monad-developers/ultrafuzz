@@ -21,7 +21,6 @@ const SOURCE_ROOT = "src/"
 
 const exportsThatOnlyTestsCall: Readonly<Record<string, ReadonlyArray<string>>> = {
   "src/engine.ts": ["afterFailedPoll", "afterStatus"],
-  "src/modal.ts": ["contextFreeDockerInstructions"],
   "src/reconciler.ts": ["reconcile"],
   "src/worker.ts": ["deadlines", "runWorker", "splitAtSafeCut", "workerEntry"]
 }

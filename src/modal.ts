@@ -239,7 +239,7 @@ interface DockerInstructions {
   readonly commands: Array<string>
 }
 
-export const contextFreeDockerInstructions = (text: string): Result.Result<DockerInstructions, ModalFailure> => {
+const contextFreeDockerInstructions = (text: string): Result.Result<DockerInstructions, ModalFailure> => {
   const lines = text.replace(/\\\r?\n/g, " ").split(/\r?\n/).map((line) => line.trim()).filter((line) => line && !line.startsWith("#"))
   const from = lines.shift()
   if (!from?.startsWith("FROM ")) return Result.fail(failed("Worker Dockerfile must start with FROM"))
