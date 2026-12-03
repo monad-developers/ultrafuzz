@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto"
-import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema } from "effect"
 import { remembered } from "./automatic-cleanup"
@@ -413,8 +412,8 @@ export class Engine extends Context.Service<Engine, {
         if (options.key_env !== undefined) return yield* failed(KEY_VARIABLE_NAMES_NO_LOGIN_FILE)
         const named = config.openai?.auth_file
         if (named === undefined) return yield* failed(sourceNotConfigured(route))
-        const home = (yield* HostEnvironment)["HOME"] ?? homedir()
-        return yield* Effect.catchTag(files(freshLoginText({ named, home })), "LoginRefused", (refusal) => Effect.fail(failed(refusal.message)))
+        const login = freshLoginText({ named, environment: yield* HostEnvironment })
+        return yield* Effect.catchTag(files(login), "LoginRefused", (refusal) => Effect.fail(failed(refusal.message)))
       })
 
       const launch = Effect.fn("Engine.launch")(function*(options: LaunchOptions, beforeTheRunIsRecorded: Effect.Effect<void> = Effect.void) {

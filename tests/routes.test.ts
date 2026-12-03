@@ -2,6 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { Effect, FileSystem, Result } from "effect"
+import { statusLines } from "../src/commands/render"
 import { HostEnvironment } from "../src/engine"
 import { modelRefusal, routeOf } from "../src/routes"
 import { type Harness, HARNESSES, type LaunchOptions } from "../src/types"
@@ -642,4 +643,55 @@ timed("a launch on a ChatGPT subscription that the executor refuses records the 
     const [recorded] = yield* registry.list
     expect(recorded?.error).toBe("the platform printed [REDACTED] and [REDACTED]")
     expect(recorded?.harness).toMatchObject({ provider: "openai", auth: "subscription" })
+  }))
+
+for (const named of ["an absolute path", "a path below ~/"] as const) {
+  timed(`the collection of a run on a ChatGPT subscription replaces each token value that the login file of the host holds, in the transcript, the error output, the sessions, the report, the record and the package, and status names the route: ${named}`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const login: LoginOnTheHost = { text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) }
+      const { home, directory, cloud, engine, launch } = yield* hostWithLogin(named === "an absolute path" ? login : { ...login, named: () => "~/codex/auth.json" })
+      const run = yield* launch({}, { ...hostEnvironment, HOME: directory })
+      const tokens = Object.values(LOGIN_TOKENS)
+      cloud.outputs.set(run.id, {
+        "raw/transcript.jsonl": `{"text":"${tokens.join(" ")}"}\n`,
+        "raw/stderr.log": `refused: ${LOGIN_TOKENS.refresh_token}\n`,
+        "raw/sessions/rollout.jsonl": `{"token":"${LOGIN_TOKENS.access_token}"}\n`
+      })
+      cloud.finish(run.id, { report: `# Report\n${LOGIN_TOKENS.id_token}\n` })
+      const ended = cloud.records.get(run.id)
+      if (ended !== undefined) ended.error = `The harness printed ${LOGIN_TOKENS.refresh_token}`
+      const collected = yield* Effect.scoped(Effect.andThen(withEnvironment({ HOME: directory }), engine.status(run.id)))
+      expect(collected.collection.state).toBe("collected")
+      const artifacts = join(home, "runs", run.id, "artifacts")
+      expect(yield* fs.readFileString(join(artifacts, "raw/transcript.jsonl"))).toBe('{"text":"[REDACTED] [REDACTED] [REDACTED] [REDACTED]"}\n')
+      expect(yield* fs.readFileString(join(artifacts, "raw/stderr.log"))).toBe("refused: [REDACTED]\n")
+      expect(yield* fs.readFileString(join(artifacts, "raw/sessions/rollout.jsonl"))).toBe('{"token":"[REDACTED]"}\n')
+      expect(yield* fs.readFileString(join(artifacts, "raw/report.md"))).toBe("# Report\n[REDACTED]\n")
+      expect(yield* fs.readFileString(join(artifacts, "run.yml"))).toContain("error: The harness printed [REDACTED]\n")
+      const packaged = yield* everyFileBelow(artifacts)
+      expect(tokens.filter((token) => packaged.includes(token))).toEqual([])
+      expect(statusLines(collected).split("\n").slice(0, 2)).toEqual([`${run.id}  chatgpt  succeeded (completed)`, "Model route: openai, subscription"])
+      expect(statusLines(collected)).not.toContain("Cost:")
+    }))
+}
+
+timed("a collection goes on without the login file of the host: a file that is gone, or that is no login, adds no secret value and stops nothing", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, path, cloud, engine, launch } = yield* hostWithLogin({ text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) })
+    const first = yield* Effect.ensuring(launch(), timePasses(1000))
+    const second = yield* launch({ label: "second" })
+    const outputs = { "raw/transcript.jsonl": `{"text":"${LOGIN_TOKENS.account_id} login"}\n` }
+    yield* fs.remove(path)
+    cloud.outputs.set(first.id, outputs)
+    cloud.finish(first.id, { report: "# Report\n" })
+    expect((yield* engine.status(first.id)).collection.state).toBe("collected")
+    yield* fs.writeFileString(path, '{"tokens":"login"}')
+    cloud.outputs.set(second.id, outputs)
+    cloud.finish(second.id, { report: "# Report\n" })
+    expect((yield* engine.status(second.id)).collection.state).toBe("collected")
+    for (const run of [first, second]) {
+      expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/raw/transcript.jsonl"))).toBe(`{"text":"${LOGIN_TOKENS.account_id} login"}\n`)
+    }
   }))

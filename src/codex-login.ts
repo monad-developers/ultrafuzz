@@ -1,3 +1,4 @@
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { DateTime, Effect, FileSystem, Option, Predicate, Schema } from "effect"
 import { failInSystemWords, ifPresent } from "./files"
@@ -38,13 +39,22 @@ export const tokenValuesOf = (login: string): ReadonlyArray<string> =>
 export const secretValuesOf = (route: Route, credential: string): Array<string> =>
   isLoginFile(route) ? [credential, ...tokenValuesOf(credential)] : [credential]
 
-const belowHome = (named: string, home: string): string => named.startsWith("~/") ? join(home, named.slice(2)) : named
+type Environment = Readonly<Record<string, string | undefined>>
+
+const pathOnHost = (named: string, environment: Environment): string =>
+  named.startsWith("~/") ? join(environment["HOME"] ?? homedir(), named.slice(2)) : named
+
+export const tokenValuesOnHost = Effect.fn("CodexLogin.tokenValuesOnHost")(function*(file: { readonly named: string; readonly environment: Environment }) {
+  const fs = yield* FileSystem.FileSystem
+  const text = yield* Effect.option(fs.readFileString(pathOnHost(file.named, file.environment)))
+  return Option.isSome(text) && Buffer.byteLength(text.value) <= LOGIN_FILE_LIMIT_BYTES ? tokenValuesOf(text.value) : []
+})
 
 const refused = (message: string): LoginRefused => new LoginRefused({ message })
 
-export const freshLoginText = Effect.fn("CodexLogin.freshLoginText")(function*(file: { readonly named: string; readonly home: string }) {
+export const freshLoginText = Effect.fn("CodexLogin.freshLoginText")(function*(file: { readonly named: string; readonly environment: Environment }) {
   const fs = yield* FileSystem.FileSystem
-  const path = belowHome(file.named, file.home)
+  const path = pathOnHost(file.named, file.environment)
   const found = yield* ifPresent(fs.readFileString(path))
   if (Option.isNone(found)) return yield* refused(`No Codex login at ${path}. Run codex login on this machine first.`)
   const text = found.value

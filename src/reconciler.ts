@@ -1,6 +1,7 @@
 import { join } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
 import { packageOutputs } from "./artifacts"
+import { tokenValuesOnHost } from "./codex-login"
 import { type Config, variableNamedBy, Workspace } from "./config"
 import { type ExecutorFailure, ExecutorRegistry, type Observation, type OmittedOutput, type ExecutorRefused } from "./executor"
 import { failInSystemWords, type FileSystemFailure, isFile, isNonemptyFile } from "./files"
@@ -232,7 +233,9 @@ export class RunReconciler extends Context.Service<RunReconciler, {
       const registry = yield* RunRegistry
       const executors = yield* ExecutorRegistry
       const publisher = yield* Publisher
-      const credentialVariables = credentialVariablesOf(yield* (yield* Workspace).loadConfig)
+      const config = yield* (yield* Workspace).loadConfig
+      const credentialVariables = credentialVariablesOf(config)
+      const loginFile = config.openai?.auth_file
       const runsWarnedAsUnknown = new Set<string>()
 
       const files = Effect.provideService(FileSystem.FileSystem, fs)
@@ -257,7 +260,9 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         if (transcriptWasOmitted(omitted)) {
           return yield* new ReconcilerFailure({ message: "A mandatory artifact could not be collected. Original outputs remain in the run store." })
         }
-        const packaged = yield* files(packageOutputs({ collected: place.collected, artifacts: place.artifacts, record: draft, secrets: environmentSecrets(process.env, credentialVariables) }))
+        const tokensOfLogin = loginFile === undefined ? [] : yield* files(tokenValuesOnHost({ named: loginFile, environment: process.env }))
+        const secrets = [...environmentSecrets(process.env, credentialVariables), ...tokensOfLogin]
+        const packaged = yield* files(packageOutputs({ collected: place.collected, artifacts: place.artifacts, record: draft, secrets }))
         draft.omitted = packaged.omitted
         const report = join(place.artifacts, "raw/report.md")
         draft.collection = { state: "collected", path: place.artifacts, report: (yield* files(isNonemptyFile(report))) ? report : null }
