@@ -13,6 +13,7 @@ import * as it from "./support/effect"
 import { stopOn } from "./support/stop"
 import { TestTime } from "./support/time"
 import { FIXTURE_KEY, type StagedRun, stagedRun, workerOn } from "./support/worker"
+import { bundledProfiles, catalogAt } from "./support/workspace"
 
 const live = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
 const timed = it.layer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
@@ -626,6 +627,26 @@ for (const [title, answer] of [
       expect(yield* fs.exists(join(staged.raw, "pricing.json"))).toBe(false)
     }), 20_000)
 }
+
+live("a run of the bundled Pareto profile on Codex with another model than its review defaults keeps its tokens and gets no cost, and no price is looked up", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { requests } = yield* catalogAnswers(catalog({ prompt: "0.000002", completion: "0.00001" }))
+    const staged = yield* codexRun
+    const profiles = yield* catalogAt(bundledProfiles)
+    yield* fs.remove(staged.job.profile_dir, { recursive: true })
+    yield* profiles.stage(yield* profiles.load("v2/pareto", "codex"), staged.job.profile_dir)
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.usage).toEqual({
+      input_tokens: 1000,
+      output_tokens: 100,
+      cost_usd: null,
+      cost_provenance: "Codex native response usage; cost unavailable because multiple models were configured or observed"
+    })
+    expect(requests).toEqual([])
+    expect(yield* fs.exists(join(staged.raw, "pricing.json"))).toBe(false)
+  }), 20_000)
 
 const openCodeRun = (behaviour: (place: { readonly root: string; readonly raw: string }) => string, sources: Readonly<Record<string, string>> = {}) =>
   stagedRun({ afterVersion: (place) => `cat >/dev/null\n${SESSION}\n${behaviour(place)}`, sources })

@@ -51,9 +51,9 @@ Select Modal with `executor = "modal"` under `[defaults]`, or with `--executor m
 ```toml
 [modal]
 app = "ultrafuzz"
-cpu = 4
-memory_mib = 8192
-timeout_seconds = 21600 # 3600 to 86400. A run on Modal gets 86100 at most.
+cpu = 8
+memory_mib = 65536
+timeout_seconds = 86100 # 3600 to 86400. A run on Modal gets 86100 at most.
 # environment = "main"
 # image = "im-..." # Optional: a Modal image ID or a registry image.
 ```

@@ -9,7 +9,7 @@ You need:
 - A Linux x86-64 machine with Docker Engine. Your user must be able to run `docker`. The worker image builds for amd64 only.
 - [Bun](https://bun.sh) 1.3 or later, and Git. Install Git LFS if the target uses it.
 - An OpenRouter API key in an environment variable. All three harnesses use OpenRouter.
-- At least the CPUs and memory that the `[docker]` table asks for (4 CPUs and 8192 MiB in the template). A launch fails when the Docker host has less.
+- At least the CPUs and memory that the `[docker]` table asks for. The template asks for 8 CPUs and 65536 MiB, the resources of the completed `v2/pareto` runs. A launch fails when the Docker host has less: lower `cpu` and `memory_mib` in the `[docker]` table for a smaller machine.
 
 Build and initialize:
 
@@ -19,7 +19,7 @@ bun run build
 bun dist/cli.js init
 ```
 
-`init` writes `~/.ultrafuzz/ultrafuzz.toml` and copies the profiles to `~/.ultrafuzz/prompts/`. It does not overwrite files that exist. Edit the configuration file. Set `model` in that file and add one repository with the alias `example`. [Configuration](config.md) shows a complete Docker-only file.
+`init` writes `~/.ultrafuzz/ultrafuzz.toml` and copies the profiles to `~/.ultrafuzz/prompts/`. It does not overwrite files that exist. Edit the configuration file. Set `model` in that file and add one repository with the alias `example`. The template selects the profile `v2/pareto`: [Profiles and inputs](profiles.md) lists the others. [Configuration](config.md) shows a complete Docker-only file.
 
 Launch a run, wait for it, and read the report:
 

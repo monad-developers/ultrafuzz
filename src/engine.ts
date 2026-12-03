@@ -492,7 +492,8 @@ export class Engine extends Context.Service<Engine, {
             reference_dir: job.reference_dir,
             skill_dir: `${job.profile_dir}/skills`,
             timeout_seconds: grantedTimeoutSeconds - PROMPT_MARGIN_SECONDS,
-            inputs: draft.inputs
+            inputs: draft.inputs,
+            harness: draft.harness
           })
           yield* fs.writeFileString(join(stagingDirectory, "prompt.txt"), prompt)
           yield* fs.writeFileString(join(stagingDirectory, "job.json"), JSON.stringify(job))
