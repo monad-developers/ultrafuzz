@@ -682,10 +682,10 @@ const keyAfterLoginFile = `[openai]\nauth_file = "/made/up/auth.json"\nkey_env =
 live("the openai table takes auth_file beside key_env or alone, as the path that was written, and the loaded table holds key_env first", () =>
   Effect.gen(function*() {
     expect(JSON.stringify(yield* loadedFrom(loginFileOnly + base + docker))).toBe(
-      `{${dockerDefaults},${dockerTable},${key},"openai":{"auth_file":"~/.codex/auth.json"},"repositories":{}}`
+      `{${dockerDefaults},${dockerTable},${key},"openai":{"auth_file":"~/.codex/auth.json"},"repositories":{},${sevenDays}}`
     )
     expect(JSON.stringify(yield* loadedFrom(keyAfterLoginFile + base + docker))).toBe(
-      `{${dockerDefaults},${dockerTable},${key},"openai":{"key_env":"OPENAI_EXAMPLE","auth_file":"/made/up/auth.json"},"repositories":{}}`
+      `{${dockerDefaults},${dockerTable},${key},"openai":{"key_env":"OPENAI_EXAMPLE","auth_file":"/made/up/auth.json"},"repositories":{},${sevenDays}}`
     )
   }))
 
