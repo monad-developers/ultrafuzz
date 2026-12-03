@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { Context, type Duration, Effect, FileSystem, Layer, Schema } from "effect"
+import { Context, Duration, Effect, FileSystem, Layer, Schema } from "effect"
 import { exitCode, Subprocess } from "./subprocess"
 
 export class HostTimerFailure extends Schema.TaggedError<HostTimerFailure>()("HostTimerFailure", { message: Schema.String }) {}
@@ -26,7 +26,7 @@ const SYSTEMCTL_LIMIT: Duration.Input = "30 seconds"
 const SAID_BY_SYSTEMCTL = 500
 const UNIT_FILE_MODE = 0o644
 const ENDS_A_UNIT_LINE_OR_A_QUOTE = /["\n\r]/
-const UNIT_FILE_REMOVAL_LIMIT: Duration.Input = "10 seconds"
+const UNIT_FILE_REMOVAL_LIMIT = Duration.seconds(10)
 
 const unitNameOf = (home: string): string => `ultrafuzz-cleanup-${createHash("sha256").update(home).digest("hex").slice(0, 8)}`
 
@@ -89,8 +89,14 @@ export class HostTimer extends Context.Service<HostTimer, {
       const inWordsOfTheSystem = <A>(work: Effect.Effect<A, { readonly message: string }>, doing: string) =>
         Effect.mapError(work, (failure) => failed(`The timer units in ${place.unitDirectory} could not be ${doing}: ${failure.message}`))
 
+      const notDeletedInTime = failed(
+        `The timer units in ${place.unitDirectory} could not be removed: the file system did not answer in ${Duration.toSeconds(UNIT_FILE_REMOVAL_LIMIT)} seconds.`
+      )
+
       const deleted = (paths: ReadonlyArray<string>) =>
-        inWordsOfTheSystem(Effect.forEach(paths, (path) => fs.remove(path, { force: true }), { concurrency: 1, discard: true }), "removed")
+        inWordsOfTheSystem(Effect.forEach(paths, (path) => fs.remove(path, { force: true }), { concurrency: 1, discard: true }), "removed").pipe(
+          Effect.timeoutOrElse({ duration: UNIT_FILE_REMOVAL_LIMIT, orElse: () => Effect.fail(notDeletedInTime) })
+        )
 
       const install = Effect.fn("HostTimer.install")(function*(home: string) {
         const unsafe = [place.runtime, place.entry, home].find((path) => ENDS_A_UNIT_LINE_OR_A_QUOTE.test(path))
@@ -98,7 +104,7 @@ export class HostTimer extends Context.Service<HostTimer, {
         if (place.runtime.includes("$")) return yield* failed(`A program path with a dollar sign cannot be written to a systemd unit: ${JSON.stringify(place.runtime)}`)
         const { paths, timer } = filesOf(home)
         const [service, schedule] = paths
-        const withdrawn = deleted(paths).pipe(Effect.timeoutOption(UNIT_FILE_REMOVAL_LIMIT), Effect.ignore)
+        const withdrawn = Effect.ignore(deleted(paths))
         const written = Effect.gen(function*() {
           yield* fs.makeDirectory(place.unitDirectory, { recursive: true })
           yield* fs.writeFileString(service, serviceText(place, home), { mode: UNIT_FILE_MODE })

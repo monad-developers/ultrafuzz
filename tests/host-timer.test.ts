@@ -25,6 +25,11 @@ const TIMER_UNIT = [
   ""
 ].join("\n")
 
+type Host = Effect.Success<ReturnType<typeof hostWhoseSystemctl>>
+
+const timerOn = (host: Host, fs: FileSystem.FileSystem) =>
+  Effect.provide(Effect.map(HostTimer, (service) => service), host.layer).pipe(Effect.provideService(FileSystem.FileSystem, fs))
+
 const serviceUnit = (execStart: string): string =>
   ["[Unit]", "Description=Remove the stores of old ultrafuzz runs", "", "[Service]", "Type=oneshot", `ExecStart=${execStart}`, ""].join("\n")
 
@@ -147,9 +152,28 @@ timed("a failed install does not wait longer than 10 seconds for a unit file tha
     const time = yield* TestTime
     const host = yield* hostWhoseSystemctl(() => ({ code: 1, stderr: "" }))
     const neverDeletes = FileSystem.FileSystem.of({ ...fs, remove: () => Effect.never })
-    const timer = yield* Effect.provide(Effect.map(HostTimer, (service) => service), host.layer).pipe(Effect.provideService(FileSystem.FileSystem, neverDeletes))
+    const timer = yield* timerOn(host, neverDeletes)
     const install = yield* Effect.forkChild(Effect.flip(timer.install(HOME)))
     yield* time.asleep(10_000)
     yield* time.advance("10 seconds")
     expect((yield* Fiber.join(install)).message).toBe("systemctl --user daemon-reload failed (1).")
   }))
+
+timed("a removal does not wait longer than 10 seconds for a unit file that the file system does not delete, also where it cannot be interrupted, and fails then without a reload", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const time = yield* TestTime
+    const host = yield* hostWhoseSystemctl(answers)
+    yield* host.timer.install(HOME)
+    host.calls.length = 0
+    const timer = yield* timerOn(host, FileSystem.FileSystem.of({ ...fs, remove: () => Effect.never }))
+    const removal = yield* Effect.forkChild(Effect.flip(Effect.uninterruptible(timer.remove(HOME))))
+    yield* time.asleep(10_000)
+    yield* time.advance("10 seconds")
+    const failure = yield* Fiber.join(removal)
+    expect([failure._tag, failure.message]).toEqual([
+      "HostTimerFailure",
+      `The timer units in ${host.unitDirectory} could not be removed: the file system did not answer in 10 seconds.`
+    ])
+    expect(host.calls).toEqual([`systemctl --user disable --now ${unitOf(HOME)}.timer`])
+  }), 5000)
