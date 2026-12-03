@@ -984,7 +984,7 @@ live("a launch in a workspace whose results repository is an audited repository 
     const called = (operation: string) => Effect.sync(() => {
       asked.push(operation)
     })
-    const recording = executorThat({ prepare: () => called("prepare"), launch: () => Effect.as(called("launch"), "container-1") })
+    const recording = executorThat({ prepare: () => called("prepare"), launch: () => Effect.as(called("launch"), { runtimeId: "container-1" }) })
     const sentence =
       `Config repositories.example.results_repository is Example/Source, the audited repository of repositories.example (${repository}). Set it to a private repository that no repository in ultrafuzz.toml audits.`
     const run = (...args: ReadonlyArray<string>) => cli(home, ...args).pipe(Effect.provide(recording), Effect.provideService(HostEnvironment, WITH_KEY))
