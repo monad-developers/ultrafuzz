@@ -328,6 +328,18 @@ timed("a run that ended without a completion record is failed also when its outp
     expect([ended.state, ended.status, ended.end, ended.collection.state]).toEqual(["finished", "failed", "error", "failed"])
   }))
 
+timed("an exit code ends the doubt about a run: the record of its end does not hold the time of the first unknown answer", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "doubted" })
+    cloud.observation = { _tag: "Unknown" }
+    const since = DateTime.formatIso(yield* DateTime.now)
+    expect((yield* engine.status(run.id)).unknown_since).toBe(since)
+    cloud.observation = { _tag: "Exited", code: 137 }
+    const ended = yield* engine.status(run.id)
+    expect([ended.end, ended.unknown_since]).toEqual(["error", undefined])
+  }))
+
 timed("a status call during the launch of a run that the executor does not know leaves the run launching, and nothing is downloaded", () =>
   Effect.gen(function*() {
     const { cloud, engine, launch } = yield* local
