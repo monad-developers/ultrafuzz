@@ -575,6 +575,25 @@ timed("a watch tries a failed collection again in the cycle 2 minutes after the 
     expect(events).toEqual(["outage Ended", "outage CollectionFailed 1", "outage CollectionFailed 2", "outage GaveUpAfterFailedAttempts 2"])
   }))
 
+timed("a watch does not tell the start of a run again when the run was recorded as lost, could not be collected, and runs again", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "back" })
+    cloud.observation = { _tag: "Unknown" }
+    cloud.downloadFailure = "Docker volume was not found"
+    const { events } = yield* watched(engine, {
+      between: (cycle) =>
+        Effect.suspend(() => {
+          if (cycle === 1) return timePasses(31 * MINUTE)
+          cloud.observation = undefined
+          cloud.downloadFailure = undefined
+          if (cycle === 3) cloud.finish(run.id, { report: "# Report" })
+          return Effect.void
+        })
+    })
+    expect(events).toEqual(["back Ended", "back CollectionFailed 1", "back Ended", "back Collected"])
+  }))
+
 timed("a watch gives a run up only when each status check for it failed for two hours", () =>
   Effect.gen(function*() {
     const { cloud, engine, launch, reconciler, statusCalls } = yield* local
