@@ -3,6 +3,7 @@ import { Database } from "bun:sqlite"
 import { expect, spyOn } from "bun:test"
 import { closeSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
+import { parse } from "yaml"
 import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate, Result } from "effect"
 import type { StopSignal } from "../src/runtime"
 import { exitCode, Subprocess } from "../src/subprocess"
@@ -655,6 +656,11 @@ const flushedAndCommittedTwice = (staged: StagedRun): Array<string> => [`-f ${st
 const EXPORT_STOPPED = { path: "raw/workspace", reason: "Export stopped at the time limit; the workspace stays in the run store" }
 const REDACTION_STOPPED = { path: ".", reason: "Worker redaction pass stopped at the time limit; the collector redacts again before it packages" }
 
+const MISSING_REPORT = "report.md is missing or empty"
+
+const runWithoutSession = (behaviour: (place: { readonly root: string; readonly raw: string }) => string) =>
+  stagedRun({ afterVersion: (place) => `cat >/dev/null\n${behaviour(place)}` })
+
 const unlessRoot = process.getuid?.() === 0 ? live.skip : live
 
 live("the cutoffs of the first call, of the continuation and of the export are fixed shares of the configured time before one deadline, also for a short run", () =>
@@ -678,6 +684,7 @@ live("a missing report gets exactly one continuation in the same session, and th
     expect(yield* textOf(join(staged.raw, "stderr.log"))).not.toContain(FIXTURE_KEY)
     expect(yield* completionOf(staged)).toEqual(record)
     expect(yield* isThere(join(staged.job.output_dir, "run.yml"))).toBe(true)
+    expect("continuation_skipped" in record).toBe(false)
   }), 20_000)
 
 live("a first call that reached its time limit stays in the record after a continuation that completed, and the worker keeps the profile digest that the host made", () =>
@@ -830,6 +837,7 @@ live("a stop request during the first call keeps the transcript and gives no con
     yield* Deferred.succeed(received, "SIGTERM")
     const record = yield* Fiber.join(worker)
     expect([record.end, record.continuation]).toEqual(["cancelled", null])
+    expect(record.continuation_skipped).toBe("cancelled")
     expect(yield* isThere(join(staged.raw, "transcript.jsonl"))).toBe(true)
     expect(yield* isThere(join(staged.root, "complete.json"))).toBe(true)
   }), 20_000)
@@ -856,13 +864,16 @@ live("a run that reaches the deadline of its job during the first call ends as a
     })
     const record = yield* workerOn(staged)
     expect([record.end, record.continuation]).toEqual(["timeout", null])
+    expect([record.session_id, record.continuation_skipped]).toEqual(["ses_test", "insufficient-time"])
+    expect([record.exit_code, record.error]).toEqual([null, MISSING_REPORT])
     expect(yield* textOf(join(staged.raw, "transcript.jsonl"))).toContain("ses_test")
   }), 20_000)
 
 live("the store is flushed and committed before and after the completion record, and a run without a failure writes no worker.log", () =>
   Effect.gen(function*() {
     const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
-    yield* workerOn(staged)
+    const record = yield* workerOn(staged)
+    expect("continuation_skipped" in record).toBe(false)
     expect(yield* syncCallsOf(staged)).toEqual(flushedAndCommittedTwice(staged))
     expect(yield* isThere(join(staged.raw, "worker.log"))).toBe(false)
   }), 20_000)
@@ -1062,3 +1073,122 @@ live("a report of white space only and a link to a report are not a report: the 
     const linked = yield* workerOn(yield* stagedRun({ afterVersion: ({ raw }) => `echo '# Report' > '${raw}/real.md'; ln -s real.md '${raw}/report.md'` }))
     expect([linked.status, linked.end, linked.error]).toEqual(["failed", "completed", "report.md is missing or empty"])
   }), 20_000)
+
+live("a run without a report and without a session ID gets no continuation, and every record of the worker says why", () =>
+  Effect.gen(function*() {
+    const staged = yield* runWithoutSession(() => "exit 0")
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ status: "failed", end: "completed", exit_code: 0, session_id: null, continuation: null, continuation_skipped: "no-session" })
+    expect(record.error).toBe(MISSING_REPORT)
+    expect(yield* completionOf(staged)).toEqual(record)
+    expect(JSON.parse(yield* textOf(join(staged.root, "run.json"))).continuation_skipped).toBe("no-session")
+    expect(parse(yield* textOf(join(staged.job.output_dir, "run.yml"))).continuation_skipped).toBe("no-session")
+    expect(yield* isThere(join(staged.raw, "continuation.txt"))).toBe(false)
+  }), 20_000)
+
+live("the reason for no continuation is the first that holds: a stop request, then no session ID, then fewer than five minutes", () =>
+  Effect.gen(function*() {
+    const stopped = yield* runWithoutSession(({ root }) => `: > '${root}/ready'\nsleep 20`)
+    const deadline = yield* deadlineIn(50_000)
+    yield* stagedAgain(stopped, (job) => {
+      job.deadline_at = deadline
+      job.record.executor.timeout_seconds = 60
+    })
+    const received = yield* Deferred.make<StopSignal>()
+    const worker = yield* Effect.forkChild(workerOn(stopped, { stop: stopOn(received) }))
+    yield* untilThere(join(stopped.root, "ready"))
+    yield* Deferred.succeed(received, "SIGTERM")
+    expect(yield* Fiber.join(worker)).toMatchObject({ end: "cancelled", session_id: null, continuation: null, continuation_skipped: "cancelled" })
+    const late = yield* runWithoutSession(() => "sleep 20")
+    const soon = yield* deadlineIn(1000)
+    yield* stagedAgain(late, (job) => {
+      job.deadline_at = soon
+      job.record.executor.timeout_seconds = 1
+    })
+    expect(yield* workerOn(late)).toMatchObject({ end: "timeout", session_id: null, continuation: null, continuation_skipped: "no-session" })
+  }), 30_000)
+
+live("a run that failed before the harness was called has no reason for a skipped continuation", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* runWithoutSession(() => "exit 0")
+    yield* fs.remove(join(staged.bin, "opencode"))
+    const record = yield* workerOn(staged)
+    expect(record.error).toStartWith("Harness unavailable: ")
+    expect("continuation_skipped" in record).toBe(false)
+  }), 20_000)
+
+const missingReportAfter = (code: number, said?: string): string => `${MISSING_REPORT}. Harness exited with code ${code}${said === undefined ? "" : `: ${said}`}`
+
+live("a harness that fails without a report adds its exit code and its last line of error output, redacted, to the stored sentence, and the evidence is kept", () =>
+  Effect.gen(function*() {
+    const staged = yield* runWithoutSession(() =>
+      `echo '{"type":"result","result":"on standard output"}'\necho 'first line' >&2\nprintf 'Invalid API key %s  \\r\\n\\n  \\n' "$OPENROUTER_API_KEY" >&2\nexit 1`
+    )
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ status: "failed", end: "error", exit_code: 1, continuation: null, continuation_skipped: "no-session" })
+    expect(record.error).toBe(missingReportAfter(1, "Invalid API key [REDACTED]"))
+    expect(yield* textOf(join(staged.raw, "stderr.log"))).toBe("first line\nInvalid API key [REDACTED]  \r\n\n  \n")
+    expect(yield* textOf(join(staged.raw, "transcript.jsonl"))).toBe('{"type":"result","result":"on standard output"}\n')
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("without error output the last line of standard output is added, and a harness that printed nothing adds its exit code only", () =>
+  Effect.gen(function*() {
+    const event = '{"type":"result","is_error":true,"result":"Not logged in"}'
+    const spoke = yield* runWithoutSession(() => `echo '{"type":"system"}'\necho '${event}'\necho\nexit 2`)
+    expect((yield* workerOn(spoke)).error).toBe(missingReportAfter(2, event))
+    const silent = yield* runWithoutSession(() => "exit 3")
+    expect((yield* workerOn(silent)).error).toBe(missingReportAfter(3))
+  }), 20_000)
+
+live("the added line is redacted first and then cut to 500 characters, and never in the middle of a character", () =>
+  Effect.gen(function*() {
+    const long = yield* runWithoutSession(() => `head -c 600 /dev/zero | tr '\\0' 'e' >&2\nexit 1`)
+    expect((yield* workerOn(long)).error).toBe(missingReportAfter(1, "e".repeat(500)))
+    const keyAtTheCut = yield* runWithoutSession(() => `printf '%s%s\\n' "$(head -c 495 /dev/zero | tr '\\0' 'e')" "$OPENROUTER_API_KEY" >&2\nexit 1`)
+    expect((yield* workerOn(keyAtTheCut)).error).toBe(missingReportAfter(1, `${"e".repeat(495)}[REDA`))
+    const pairAtTheCut = yield* runWithoutSession(() => `printf '%s🦊 tail\\n' "$(head -c 499 /dev/zero | tr '\\0' 'e')" >&2\nexit 1`)
+    expect((yield* workerOn(pairAtTheCut)).error).toBe(missingReportAfter(1, "e".repeat(499)))
+  }), 20_000)
+
+const SIGNED_TOKEN_HEAD = Buffer.from(JSON.stringify({ alg: "HS256" })).toString("base64url")
+
+const SIGNED_TOKEN_OF_16_000 = `${SIGNED_TOKEN_HEAD}.${Buffer.from(JSON.stringify({ p: "x".repeat(11_950) })).toString("base64url")}.sig`
+
+live("a last line longer than the 16,384 characters that are kept adds the exit code only, so no part of a secret that the cut divided is shown", () =>
+  Effect.gen(function*() {
+    const padding = 16_384 - SIGNED_TOKEN_OF_16_000.length - 1 - 10
+    const keyOnTheCut = yield* runWithoutSession(() =>
+      `printf '%s %s%s tail\\n' '${SIGNED_TOKEN_OF_16_000}' "$(head -c ${padding} /dev/zero | tr '\\0' 'p')" "$OPENROUTER_API_KEY" >&2\nexit 1`
+    )
+    const collapsed = yield* workerOn(keyOnTheCut)
+    expect(collapsed.error).toBe(missingReportAfter(1))
+    expect(yield* textOf(join(keyOnTheCut.root, "complete.json"))).not.toContain("test-secre")
+    expect(yield* textOf(join(keyOnTheCut.raw, "stderr.log"))).toBe(`[REDACTED JWT] ${"p".repeat(padding)}[REDACTED] tail\n`)
+    const long = yield* runWithoutSession(() => `printf 'start %s\\n' "$(head -c 20000 /dev/zero | tr '\\0' 'e')" >&2\nexit 1`)
+    expect((yield* workerOn(long)).error).toBe(missingReportAfter(1))
+    const whole = yield* runWithoutSession(() => `printf 'start %s\\n' "$(head -c 16378 /dev/zero | tr '\\0' 'e')" >&2\nexit 1`)
+    expect((yield* workerOn(whole)).error).toBe(missingReportAfter(1, `start ${"e".repeat(494)}`))
+  }), 30_000)
+
+live("a harness that exits with 0 and without a report keeps the sentence as it is, whatever it wrote as error output", () =>
+  Effect.gen(function*() {
+    const staged = yield* runWithoutSession(() => "echo 'some error' >&2\nexit 0")
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ end: "completed", exit_code: 0, error: MISSING_REPORT, continuation_skipped: "no-session" })
+    expect(yield* textOf(join(staged.raw, "stderr.log"))).toBe("some error\n")
+  }), 20_000)
+
+live("after a continuation the added exit code and line are those of the second call, and a second call that exits with 0 leaves the sentence as it is", () =>
+  Effect.gen(function*() {
+    const failedTwice = yield* openCodeRun(() => `if [[ "$*" == *"--session ses_test"* ]]; then echo 'second failure' >&2; exit 2; fi\necho 'first failure' >&2\nexit 1`)
+    const twice = yield* workerOn(failedTwice)
+    expect(twice.continuation).toMatchObject({ initial_exit_code: 1, exit_code: 2, report_after: false })
+    expect(twice.error).toBe(missingReportAfter(2, "second failure"))
+    const failedOnce = yield* openCodeRun(() => `if [[ "$*" == *"--session ses_test"* ]]; then exit 0; fi\necho 'first failure' >&2\nexit 1`)
+    const once = yield* workerOn(failedOnce)
+    expect(once.continuation).toMatchObject({ initial_exit_code: 1, exit_code: 0, report_after: false })
+    expect(once.error).toBe(MISSING_REPORT)
+    expect("continuation_skipped" in once).toBe(false)
+  }), 30_000)

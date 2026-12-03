@@ -116,6 +116,7 @@ export const RunRecord = Schema.Struct({
   ...HostOwnedRunFields.fields,
   session_id: Schema.NullOr(Schema.String),
   continuation: Schema.NullOr(Continuation),
+  continuation_skipped: Schema.optional(Schema.Literals(["no-session", "cancelled", "insufficient-time"])),
   inputs: Schema.Array(InputRecord),
   omitted: Schema.Array(Schema.Struct({ path: Schema.String, reason: Schema.String })),
   redactions: Schema.optional(Schema.Finite),
