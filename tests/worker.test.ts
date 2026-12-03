@@ -1036,6 +1036,26 @@ for (const { title, moved, remains } of MOVED_AWAY) {
     }), 20_000)
 }
 
+live("a process of the harness that does not heed the end of its group and writes new tokens into auth.json after the harness ended is ended before the file is taken back, so the file is gone and the new token values are replaced", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const refreshed = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: REFRESHED_TOKENS })
+    const staged = yield* codexOnChatGpt(({ root, raw }) => [
+      `printf '%s\\n' ${quoted(REFRESHED_TOKENS)} > '${raw}/after.txt'`,
+      `( trap '' TERM; sleep 0.4; cat '${root}/refreshed.json' > "$CODEX_HOME/auth.json"; ) >/dev/null 2>&1 &`
+    ])
+    yield* fs.writeFileString(join(staged.root, "refreshed.json"), refreshed)
+    const record = yield* workerOn(staged, withLogin)
+    yield* fs.remove(join(staged.root, "refreshed.json"))
+    yield* Effect.sleep(600)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed", omitted: [] })
+    expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
+    expect(yield* namedAuthJsonBelow(staged.root)).toEqual([])
+    expect(yield* fs.readFileString(join(staged.raw, "after.txt"))).toBe("[REDACTED]\n".repeat(4))
+    const kept = yield* everythingKeptOf(staged)
+    expect(Object.values(REFRESHED_TOKENS).filter((token) => kept.includes(token))).toEqual([])
+  }), 20_000)
+
 live("a worker on a ChatGPT subscription that is killed while the harness runs does not take the login file back: the file stays in the run store, and there is no completion record", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

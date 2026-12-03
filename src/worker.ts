@@ -400,6 +400,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const stop: { requestedAt: number | undefined } = { requestedAt: undefined }
   const running: { harness: Handle | undefined } = { harness: undefined }
   const reached: { plan: Deadlines | undefined; context: HarnessContext | undefined; lastCall: InvocationResult | undefined } = { plan: undefined, context: undefined, lastCall: undefined }
+  const groupKills: Array<Fiber.Fiber<void>> = []
   const events: Array<HarnessEvent> = []
   const baseline = new Map<string, string>()
   const stopRequested = (): boolean => stop.requestedAt !== undefined
@@ -507,7 +508,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     const endGroupAfterLeadExit = yield* Effect.forkScoped(Effect.gen(function*() {
       yield* harness.exited
       yield* harness.signal("SIGTERM")
-      yield* Effect.forkIn(Effect.andThen(Effect.sleep(KILL_GROUP_AFTER_LEAD_EXIT_MS), harness.signal("SIGKILL")), lifetime)
+      groupKills.push(yield* Effect.forkIn(Effect.andThen(Effect.sleep(KILL_GROUP_AFTER_LEAD_EXIT_MS), harness.signal("SIGKILL")), lifetime))
     }))
     const onRedaction = (count: number): void => {
       record.redactions = (record.redactions ?? 0) + count
@@ -625,6 +626,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
 
   const takeBackLogin = Effect.gen(function*() {
     if (Result.isFailure(route) || !isLoginFile(route.success)) return
+    yield* Fiber.awaitAll(groupKills)
     const taken = yield* Effect.result(defectAsFailure(Effect.timeoutOption(takeBackLoginFile(root), LOGIN_TAKEN_BACK_WITHIN)))
     if (Result.isFailure(taken)) return yield* loginNotTakenBack(`${asTheSystemPrintsIt(taken.failure)}; it may remain in the run store`)
     if (Option.isNone(taken.success)) return yield* loginNotTakenBack("it was not read and removed in time; it may remain in the run store")
