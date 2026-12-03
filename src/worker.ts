@@ -23,6 +23,7 @@ import {
   Stream
 } from "effect"
 import { stringify as yaml } from "yaml"
+import { secretValuesOf } from "./codex-login"
 import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 import { type HarnessEvent, isAccountingEvent, jsonObjectOfLine, sessionFromEvent, usageFromEvents } from "./harness-adapters"
 import {
@@ -36,14 +37,16 @@ import {
   harnessCommand,
   type HarnessContext,
   harnessUser,
+  LOGIN_FILE_BELOW_ROOT,
   pathExists,
   prepareHarness,
   readTextKeepingBom,
   regularFilesBelow,
+  takeBackLoginFile,
   WorkerEnvironment
 } from "./harnesses"
 import { exactSecretsReplaced, redactDirectory, redactText, type WalkStep } from "./redaction"
-import { routeOf } from "./routes"
+import { isLoginFile, routeOf } from "./routes"
 import { FAILURE_EXIT_CODE, ProcessExit, runMain, Stop } from "./runtime"
 import { extractSourceArchive } from "./source-archive"
 import { type Command, exitCode, type Handle, type PipeError, Subprocess } from "./subprocess"
@@ -82,6 +85,7 @@ const EXPORT_SHARE_OF_GRACE = 1 / 2
 const REDACTION_SHARE_OF_GRACE = 1 / 10
 const EXPORT_TIME_WITHOUT_A_PLAN_MS = MINUTE_MS
 const SHORTEST_USEFUL_CONTINUATION_MINUTES = 5
+const LOGIN_TAKEN_BACK_WITHIN: Duration.Input = "30 seconds"
 
 const FULL_SCALE_RUN_MS = 60 * MINUTE_MS
 const CONTINUATION_WINDOW_MS = 20 * MINUTE_MS
@@ -387,7 +391,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const record = job.record
   const route = routeOf({ harness: record.harness.name, auth: record.harness.auth })
   const key = Result.isSuccess(route) ? environment[route.success.variable] ?? "" : ""
-  const secrets = [key]
+  const secrets = Result.isSuccess(route) ? secretValuesOf(route.success, key) : [key]
   const raw = join(job.output_dir, "raw")
   const report = join(raw, "report.md")
   yield* failInSystemWords(fs.makeDirectory(raw, { recursive: true }))
@@ -542,8 +546,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* copyDirectory(job.profile_dir, join(raw, "profile"))
     if (stopRequested()) return yield* failed("Cancelled before harness launch")
     if (Result.isFailure(route)) return yield* failed(route.failure)
-    const credential = { variable: route.success.variable, value: key }
-    if (!key) return yield* failed(`${credential.variable} is required`)
+    if (!key) return yield* failed(`${route.success.variable} is required`)
     record.state = "running"
     record.started_at = yield* nowIso
     record.last_observed_at = yield* nowIso
@@ -552,7 +555,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* extractSourceArchive({ archive: join(root, "source.tar.gz"), into: job.workspace, cutoffEpochMs: plan.initial, stopRequested })
     if (!(yield* beforeFirstCutoff)) return yield* failed("Stopped during source preparation")
     yield* removeHarnessAutoDiscoveryInputs(job.workspace)
-    const context = yield* prepareHarness({ root, job, credential })
+    const context = yield* prepareHarness({ root, job, route: route.success, credential: key })
     reached.context = context
     yield* eachWorkspaceFile({
       root: job.workspace,
@@ -612,6 +615,21 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     record.end = stopRequested() ? "cancelled" : pastFirstCutoff ? "timeout" : "error"
     record.error = sentenceOf(Cause.squash(cause))
     yield* logBestEffort(record.error)
+  })
+
+  const loginNotTakenBack = Effect.fn("Worker.loginNotTakenBack")(function*(reason: string) {
+    record.omitted.push({ path: LOGIN_FILE_BELOW_ROOT, reason: `Login file in the run store, not in the outputs: ${reason}` })
+    yield* logBestEffort(`The login file of the run was not read back: ${reason}`)
+  })
+
+  const takeBackLogin = Effect.gen(function*() {
+    if (Result.isFailure(route) || !isLoginFile(route.success)) return
+    const taken = yield* Effect.result(defectAsFailure(Effect.timeoutOption(takeBackLoginFile(root), LOGIN_TAKEN_BACK_WITHIN)))
+    if (Result.isFailure(taken)) return yield* loginNotTakenBack(`${asTheSystemPrintsIt(taken.failure)}; it may remain in the run store`)
+    if (Option.isNone(taken.success)) return yield* loginNotTakenBack("it was not read and removed in time; it may remain in the run store")
+    const login = taken.success.value
+    if (login._tag === "Read") secrets.push(...login.tokens)
+    if (login._tag === "Refused") yield* loginNotTakenBack(login.reason)
   })
 
   const exportNativeSessions = Effect.fn("Worker.exportNativeSessions")(function*(context: HarnessContext, currentExportDeadline: () => number) {
@@ -774,7 +792,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* publishCompletionRecord
   })
 
-  yield* Effect.raceFirst(Effect.catchCause(firstCallAndOneContinuation, recordAsFailed), Deferred.await(heartbeatFailure))
+  yield* Effect.raceFirst(Effect.catchCause(firstCallAndOneContinuation, recordAsFailed), Deferred.await(heartbeatFailure)).pipe(Effect.ensuring(takeBackLogin))
   yield* exportRedactAndComplete
   return record
 }, Effect.scoped)

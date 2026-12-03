@@ -42,6 +42,7 @@ import {
   withResources
 } from "./support/docker"
 import { workspaceWithSource } from "./support/cloud"
+import { chatGptLogin, LOGIN_TOKENS } from "./support/codex-login"
 import * as it from "./support/effect"
 import { engineWith } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
@@ -230,6 +231,20 @@ live("the create line of a Claude Code run on a subscription names CLAUDE_CODE_O
     expect(docker.calls.flatMap((call) => call.clientEnvironment === undefined ? [] : [call.clientEnvironment])).toEqual([{ CLAUDE_CODE_OAUTH_TOKEN: KEY }])
     expect(JSON.stringify(argsOf(docker.calls))).not.toContain(KEY)
     expect(JSON.stringify(argsOf(docker.calls))).not.toContain("ANTHROPIC_API_KEY")
+  }))
+
+live("the create line of a Codex run on a ChatGPT subscription names ULTRAFUZZ_CODEX_AUTH_JSON and no variable of an API key, and the text of the login is in the environment of the client and in no argument", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    const { variable } = routeFor("codex", "subscription")
+    const login = chatGptLogin({ refreshedAt: "2026-12-03T11:00:00.000Z" })
+    yield* executor.launch({ record: run, stagingDirectory: yield* stagedRun(run), credential: { variable, value: login } })
+    const passedByName = docker.find("create").flatMap((call) => call.args.flatMap((argument, index) => argument === "--env" ? [call.args[index + 1]] : []))
+    expect(passedByName).toEqual(["ULTRAFUZZ_CODEX_AUTH_JSON"])
+    expect(docker.calls.flatMap((call) => call.clientEnvironment === undefined ? [] : [call.clientEnvironment])).toEqual([{ ULTRAFUZZ_CODEX_AUTH_JSON: login }])
+    const lines = JSON.stringify(argsOf(docker.calls))
+    expect([...Object.values(LOGIN_TOKENS), "CODEX_API_KEY", "OPENAI_API_KEY"].filter((word) => lines.includes(word))).toEqual([])
   }))
 
 live("a run without a configured image builds the Dockerfile of the package, from a context that holds only the runtime, and says so", () =>

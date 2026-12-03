@@ -9,6 +9,8 @@ import type { StopSignal } from "../src/runtime"
 import { exitCode, Subprocess } from "../src/subprocess"
 import type { RunRecord, WorkerJob } from "../src/types"
 import { deadlines, splitAtSafeCut, WorkerLimits } from "../src/worker"
+import { packaged } from "./support/artifacts"
+import { chatGptLogin, LOGIN_TOKENS, LOGIN_VARIABLE, REFRESHED_TOKENS } from "./support/codex-login"
 import * as it from "./support/effect"
 import { stopOn } from "./support/stop"
 import { TestTime } from "./support/time"
@@ -686,7 +688,7 @@ for (const [harness, variable] of ROUTE_VARIABLES) {
     }), 20_000)
 }
 
-for (const harness of ["opencode", "codex"] as const) {
+for (const harness of ["opencode"] as const) {
   live(`a ${harness} run whose record holds an auth mode without a route ends as failed with the sentence of the route table, also when the worker holds the key of every route, and the harness is not started`, () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
@@ -770,6 +772,251 @@ live("a Claude Code run on a subscription starts the harness with CLAUDE_CODE_OA
     expect(record.usage).toEqual({ input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: SUBSCRIPTION_ESTIMATE })
     expect(yield* fs.readFileString(join(staged.job.output_dir, "usage.yml"))).toContain("cost_usd: 0.5\n")
     expect(yield* fs.readFileString(join(staged.job.output_dir, "run.yml"))).toContain("  provider: anthropic\n  auth: subscription\n")
+  }), 20_000)
+
+const LOGIN = chatGptLogin({ refreshedAt: "2026-12-03T11:00:00.000Z" })
+
+const LOGIN_BELOW_ROOT = "state/home/.codex/auth.json"
+
+const CHATGPT_USAGE = { input_tokens: 1000, output_tokens: 100, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." }
+
+const quoted = (values: Readonly<Record<string, string>>): string => Object.values(values).map((value) => `'${value}'`).join(" ")
+
+const printedEverywhere = (tokens: Readonly<Record<string, string>>, raw: string, name: string): ReadonlyArray<string> => [
+  `printf 'tokens %s %s %s %s end\\n' ${quoted(tokens)}`,
+  `printf 'tokens %s %s %s %s end\\n' ${quoted(tokens)} >&2`,
+  `printf '%s\\n' ${quoted(tokens)} > '${raw}/${name}.txt'`,
+  `printf '{"token":"%s"}\\n' ${quoted(tokens)} > "$CODEX_HOME/sessions/${name}.jsonl"`
+]
+
+const codexOnChatGpt = (behaviour: (place: { readonly root: string; readonly raw: string }) => ReadonlyArray<string>) =>
+  stagedRun({
+    harness: "codex",
+    auth: "subscription",
+    afterVersion: (place) =>
+      [
+        "cat >/dev/null",
+        CODEX_THREAD,
+        `mkdir -p "$CODEX_HOME/sessions"`,
+        `printf '%s\\n' ${ROLLOUT.map((line) => `'${line}'`).join(" ")} > "$CODEX_HOME/sessions/rollout-a.jsonl"`,
+        ...behaviour(place),
+        `echo '# Report' > '${place.raw}/report.md'`
+      ].join("\n")
+  })
+
+const withLogin = { credentials: { [LOGIN_VARIABLE]: LOGIN, CODEX_API_KEY: "key-of-openai", OPENAI_API_KEY: "key-of-the-host", OPENROUTER_API_KEY: "key-of-openrouter" } }
+
+const everythingKeptOf = Effect.fn("everythingKeptOf")(function*(staged: StagedRun) {
+  const fs = yield* FileSystem.FileSystem
+  const records = yield* Effect.forEach(["complete.json", "run.json"], (name) => fs.readFileString(join(staged.root, name)), { concurrency: 1 })
+  return `${yield* textsOfFilesBelow(staged.job.output_dir)}\n${records.join("\n")}`
+})
+
+const namedAuthJsonBelow = Effect.fn("namedAuthJsonBelow")(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  return (yield* fs.readDirectory(directory, { recursive: true })).filter((name) => name.endsWith("auth.json"))
+})
+
+const isAbsent = (path: string) => Effect.map(Effect.flatMap(FileSystem.FileSystem, (fs) => Effect.result(fs.lstat(path))), Result.isFailure)
+
+const syncThatLooksFor = (staged: StagedRun, path: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.writeFileString(
+      join(staged.bin, "sync"),
+      `#!/bin/sh\nif [ -e '${path}' ] || [ -L '${path}' ]; then echo there; else echo gone; fi >> '${staged.root}/login-at-sync.txt'\n[ -e '${staged.root}/complete.json' ] && echo complete >> '${staged.root}/login-at-sync.txt'\necho "$*" >> '${staged.syncCalls}'\n`
+    ))
+
+live("a Codex run on a subscription without ULTRAFUZZ_CODEX_AUTH_JSON ends as failed with the name of the variable, also when the worker holds an OpenAI API key, and the harness is not started", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    for (const credentials of [{}, { CODEX_API_KEY: FIXTURE_KEY, OPENAI_API_KEY: FIXTURE_KEY }, { [LOGIN_VARIABLE]: "" }]) {
+      const staged = yield* codexOnChatGpt(({ raw }) => [`echo started > '${raw}/started.txt'`])
+      const record = yield* workerOn(staged, { credentials })
+      expect(record).toMatchObject({ state: "finished", status: "failed", end: "error", error: "ULTRAFUZZ_CODEX_AUTH_JSON is required", started_at: null })
+      expect(record.harness).toMatchObject({ provider: "openai", auth: "subscription" })
+      expect(yield* fs.exists(join(staged.raw, "started.txt"))).toBe(false)
+      expect(yield* namedAuthJsonBelow(staged.root)).toEqual([])
+    }
+  }), 20_000)
+
+live("a Codex run on a subscription starts the harness with the login as auth.json of its home, for the owner alone, and with no credential in its environment, and the file is gone before the first sync and the completion record", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* codexOnChatGpt(({ root }) => [
+      `${CREDENTIAL_NAMES} > '${root}/names.txt'`,
+      `stat -c '%a %u' "$CODEX_HOME/auth.json" > '${root}/mode.txt'`,
+      `cmp -s "$CODEX_HOME/auth.json" '${root}/expected.json' && echo same > '${root}/same.txt'`,
+      `grep -c 'forced_login_method = "chatgpt"' "$CODEX_HOME/config.toml" > '${root}/forced.txt'`,
+      `ls '${root}/outputs/raw/profile/installed/codex' > '${root}/snapshot.txt'`
+    ])
+    yield* fs.writeFileString(join(staged.root, "expected.json"), LOGIN)
+    yield* syncThatLooksFor(staged, join(staged.root, LOGIN_BELOW_ROOT))
+    const record = yield* workerOn(staged, withLogin)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed", omitted: [] })
+    expect(record.harness).toMatchObject({ name: "codex", provider: "openai", auth: "subscription" })
+    expect(yield* fs.readFileString(join(staged.root, "names.txt"))).toBe("")
+    expect(yield* fs.readFileString(join(staged.root, "mode.txt"))).toBe(`600 ${process.getuid?.()}\n`)
+    expect(yield* fs.readFileString(join(staged.root, "same.txt"))).toBe("same\n")
+    expect(yield* fs.readFileString(join(staged.root, "forced.txt"))).toBe("1\n")
+    expect(yield* fs.readFileString(join(staged.root, "snapshot.txt"))).toBe("config.toml\n")
+    expect(yield* fs.readFileString(join(staged.root, "login-at-sync.txt"))).toBe("gone\ngone\ngone\ncomplete\ngone\ncomplete\n")
+    expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
+    expect(yield* namedAuthJsonBelow(staged.root)).toEqual([])
+    expect(yield* completionOf(staged)).toEqual(record)
+    expect(record.usage).toEqual(CHATGPT_USAGE)
+    expect(yield* fs.readFileString(join(staged.job.output_dir, "usage.yml"))).toContain("cost_usd: null\n")
+    expect(yield* fs.readFileString(join(staged.job.output_dir, "run.yml"))).toContain("  provider: openai\n  auth: subscription\n")
+  }), 20_000)
+
+live("every token value of the login that a Codex run on a subscription prints and writes is replaced in the transcript, the error output, the record, the exported sessions and the package, and no auth.json is in the outputs or the package", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* codexOnChatGpt(({ raw }) => [
+      ...printedEverywhere(LOGIN_TOKENS, raw, "printed"),
+      `cat "$CODEX_HOME/auth.json"`,
+      `echo "the harness failed with ${LOGIN_TOKENS.refresh_token}" >&2`,
+      `echo '# Report' > '${raw}/report.md'`,
+      "exit 3"
+    ])
+    const record = yield* workerOn(staged, withLogin)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "error", exit_code: 3 })
+    const fourReplaced = "tokens [REDACTED] [REDACTED] [REDACTED] [REDACTED] end\n"
+    expect(yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).toBe(`{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-00000000e902"}\n${fourReplaced}[REDACTED]`)
+    expect(yield* fs.readFileString(join(staged.raw, "stderr.log"))).toBe(`${fourReplaced}the harness failed with [REDACTED]\n`)
+    expect(yield* fs.readFileString(join(staged.raw, "printed.txt"))).toBe("[REDACTED]\n".repeat(4))
+    expect(yield* fs.readFileString(join(staged.raw, "sessions/printed.jsonl"))).toBe('{"token":"[REDACTED]"}\n'.repeat(4))
+    const kept = `${yield* everythingKeptOf(staged)}\n${JSON.stringify(record)}`
+    expect(Object.values(LOGIN_TOKENS).filter((token) => kept.includes(token))).toEqual([])
+    expect(yield* namedAuthJsonBelow(staged.job.output_dir)).toEqual([])
+    const destination = join(staged.root, "package")
+    yield* packaged({ source: staged.job.output_dir, destination, record })
+    expect(yield* namedAuthJsonBelow(destination)).toEqual([])
+    const inThePackage = yield* textsOfFilesBelow(destination)
+    expect(Object.values(LOGIN_TOKENS).filter((token) => inThePackage.includes(token))).toEqual([])
+    expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
+  }), 20_000)
+
+live("a harness that writes new tokens into auth.json, as a refresh does, leaves no old and no new token value in any output, and the file is gone when the run is complete", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const refreshed = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: REFRESHED_TOKENS })
+    const staged = yield* codexOnChatGpt(({ root, raw }) => [
+      ...printedEverywhere(LOGIN_TOKENS, raw, "before"),
+      `cat '${root}/refreshed.json' > "$CODEX_HOME/auth.json"`,
+      ...printedEverywhere(REFRESHED_TOKENS, raw, "after"),
+      `echo "refused: ${REFRESHED_TOKENS.refresh_token}" >&2`,
+      `echo '# Report' > '${raw}/report.md'`,
+      "exit 4"
+    ])
+    yield* fs.writeFileString(join(staged.root, "refreshed.json"), refreshed)
+    const record = yield* workerOn(staged, withLogin)
+    yield* fs.remove(join(staged.root, "refreshed.json"))
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "error", exit_code: 4, omitted: [] })
+    const fourReplaced = "tokens [REDACTED] [REDACTED] [REDACTED] [REDACTED] end\n"
+    expect(yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).toBe(`{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-00000000e902"}\n${fourReplaced}${fourReplaced}`)
+    expect(yield* fs.readFileString(join(staged.raw, "stderr.log"))).toBe(`${fourReplaced}${fourReplaced}refused: [REDACTED]\n`)
+    expect(yield* fs.readFileString(join(staged.raw, "after.txt"))).toBe("[REDACTED]\n".repeat(4))
+    expect(yield* fs.readFileString(join(staged.raw, "sessions/after.jsonl"))).toBe('{"token":"[REDACTED]"}\n'.repeat(4))
+    const kept = `${yield* everythingKeptOf(staged)}\n${JSON.stringify(record)}`
+    expect([...Object.values(LOGIN_TOKENS), ...Object.values(REFRESHED_TOKENS)].filter((token) => kept.includes(token))).toEqual([])
+    expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
+    expect(yield* namedAuthJsonBelow(staged.root)).toEqual([])
+    expect(record.usage).toEqual(CHATGPT_USAGE)
+  }), 20_000)
+
+const NOT_REGULAR = "it is not a regular file, so it was removed without being read"
+
+const LEFT_AT_THE_PATH: ReadonlyArray<{ readonly title: string; readonly left: (root: string) => ReadonlyArray<string>; readonly reason: string }> = [
+  { title: "a named pipe", left: () => [`rm "$CODEX_HOME/auth.json"`, `mkfifo "$CODEX_HOME/auth.json"`], reason: NOT_REGULAR },
+  { title: "a symbolic link to another file", left: (root) => [`rm "$CODEX_HOME/auth.json"`, `ln -s '${root}/elsewhere.json' "$CODEX_HOME/auth.json"`], reason: NOT_REGULAR },
+  { title: "a symbolic link to nothing", left: (root) => [`rm "$CODEX_HOME/auth.json"`, `ln -s '${root}/nothing.json' "$CODEX_HOME/auth.json"`], reason: NOT_REGULAR },
+  {
+    title: "a directory with a file in it",
+    left: () => [`rm "$CODEX_HOME/auth.json"`, `mkdir "$CODEX_HOME/auth.json"`, `echo kept > "$CODEX_HOME/auth.json/inside.txt"`],
+    reason: NOT_REGULAR
+  },
+  {
+    title: "a file of one byte more than 64 KiB",
+    left: () => [`head -c 65537 /dev/zero | tr '\\0' 'a' > "$CODEX_HOME/auth.json"`],
+    reason: "it is larger than 65536 bytes, so it was removed without being read"
+  }
+]
+
+const ELSEWHERE_TOKEN = "token-of-a-file-that-is-not-the-login"
+
+for (const { title, left, reason } of LEFT_AT_THE_PATH) {
+  live(`${title} at the path of auth.json when the harness ends does not hold up the worker: it is not followed and not read, it is removed and listed in omitted, and the tokens of the login are replaced all the same`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* codexOnChatGpt(({ root, raw }) => [...left(root), ...printedEverywhere(LOGIN_TOKENS, raw, "printed"), `echo 'elsewhere ${ELSEWHERE_TOKEN}'`])
+      const elsewhere = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: { access_token: ELSEWHERE_TOKEN } })
+      yield* fs.writeFileString(join(staged.root, "elsewhere.json"), elsewhere)
+      const record = yield* workerOn(staged, withLogin)
+      expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+      expect(record.omitted).toEqual([{ path: LOGIN_BELOW_ROOT, reason: `Login file in the run store, not in the outputs: ${reason}` }])
+      expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
+      expect(yield* fs.readFileString(join(staged.root, "elsewhere.json"))).toBe(elsewhere)
+      expect(yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).toBe(
+        `{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-00000000e902"}\ntokens [REDACTED] [REDACTED] [REDACTED] [REDACTED] end\nelsewhere ${ELSEWHERE_TOKEN}\n`
+      )
+      const kept = yield* everythingKeptOf(staged)
+      expect(Object.values(LOGIN_TOKENS).filter((token) => kept.includes(token))).toEqual([])
+      expect(yield* fs.readFileString(join(staged.raw, "worker.log"))).toContain(`The login file of the run was not read back: ${reason}\n`)
+      expect(yield* completionOf(staged)).toEqual(record)
+    }), 20_000)
+}
+
+live("a file of exactly 64 KiB at the path of auth.json is read, so the token values in it are replaced, and it is removed without an entry in omitted", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const padded = (text: string): string => text.replace('"auth_mode"', `"padding": "${"p".repeat(64 * 1024 - Buffer.byteLength(text) - 15)}", "auth_mode"`)
+    const refreshed = padded(chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: REFRESHED_TOKENS }))
+    expect(Buffer.byteLength(refreshed)).toBe(64 * 1024)
+    const staged = yield* codexOnChatGpt(({ root }) => [`cat '${root}/refreshed.json' > "$CODEX_HOME/auth.json"`, `echo 'new ${REFRESHED_TOKENS.refresh_token}'`])
+    yield* fs.writeFileString(join(staged.root, "refreshed.json"), refreshed)
+    const record = yield* workerOn(staged, withLogin)
+    expect(record).toMatchObject({ status: "succeeded", omitted: [] })
+    expect((yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).split("\n")[1]).toBe("new [REDACTED]")
+    expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
+  }), 20_000)
+
+live("a value of the tokens object that the harness wrote is replaced from 8 characters on, and a shorter one is left, so that a short word cannot blank the outputs", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const written = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: { short: "seven77", atTheFloor: "eight888", number: "12345678" } }).replace('"12345678"', "12345678")
+    const staged = yield* codexOnChatGpt(({ root }) => [`cat '${root}/written.json' > "$CODEX_HOME/auth.json"`, "echo 'seven77 eight888 12345678'"])
+    yield* fs.writeFileString(join(staged.root, "written.json"), written)
+    const record = yield* workerOn(staged, withLogin)
+    expect(record).toMatchObject({ status: "succeeded", omitted: [] })
+    expect((yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).split("\n")[1]).toBe("seven77 [REDACTED] 12345678")
+  }), 20_000)
+
+live("a home of Codex that the harness replaced by a link is not followed: the file behind the link is not read and not removed, and the record says so", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* codexOnChatGpt(({ root }) => [`mv "$CODEX_HOME" "$HOME/moved"`, `ln -s '${root}/elsewhere' "$CODEX_HOME"`, `echo 'elsewhere ${ELSEWHERE_TOKEN}'`])
+    const elsewhere = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: { access_token: ELSEWHERE_TOKEN } })
+    yield* fs.makeDirectory(join(staged.root, "elsewhere"))
+    yield* fs.writeFileString(join(staged.root, "elsewhere/auth.json"), elsewhere)
+    const record = yield* workerOn(staged, withLogin)
+    expect(record.state).toBe("finished")
+    expect(record.omitted).toContainEqual({
+      path: LOGIN_BELOW_ROOT,
+      reason: "Login file in the run store, not in the outputs: its directory was replaced by something that is not a directory, so nothing was read and nothing was removed"
+    })
+    expect(yield* fs.readFileString(join(staged.root, "elsewhere/auth.json"))).toBe(elsewhere)
+    expect((yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).split("\n")[1]).toBe(`elsewhere ${ELSEWHERE_TOKEN}`)
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("a worker on a ChatGPT subscription that ends on a refused heartbeat write, without a completion record, has removed the login file all the same", () =>
+  Effect.gen(function*() {
+    const staged = yield* codexOnChatGpt(({ root }) => [`until mkdir '${root}/run.json' 2>/dev/null; do rm -f '${root}/run.json'; done`, "sleep 30"])
+    const failure = yield* Effect.flip(workerOn(staged, { ...withLogin, limits: { heartbeat: 100 } }))
+    expect(failure.message).toMatch(/EISDIR|directory/i)
+    expect(yield* isThere(join(staged.root, "complete.json"))).toBe(false)
+    expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
+    expect(yield* namedAuthJsonBelow(staged.root)).toEqual([])
   }), 20_000)
 
 const PROVIDER_SHAPED_KEYS = [

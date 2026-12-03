@@ -7,6 +7,7 @@ import { parse as parseToml } from "smol-toml"
 import { adapterOf } from "../src/harness-adapters"
 import { harnessCommand, harnessUser, WorkerEnvironment } from "../src/harnesses"
 import { type Harness, HARNESSES } from "../src/types"
+import { chatGptLogin, LOGIN_TOKENS } from "./support/codex-login"
 import * as it from "./support/effect"
 import { withEnvironment } from "./support/host-tools"
 import { preparedHarness, routeFor, stagedJob } from "./support/worker"
@@ -214,6 +215,39 @@ live("Codex runs on the built-in OpenAI provider: its configuration names no pro
     expect(Object.entries(context.env).filter(([name]) => /CODEX|OPENAI|OPENROUTER|ANTHROPIC/.test(name))).toEqual([["CODEX_API_KEY", "secret"], ["CODEX_HOME", context.nativeHome]])
     expect(yield* fs.exists(join(context.nativeHome, "auth.json"))).toBe(false)
   }))
+
+live("Codex runs on a ChatGPT subscription with the login as auth.json in its home, written for the owner alone after the copy of the profile, and with no credential in its environment", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const login = chatGptLogin({ refreshedAt: "2026-12-03T11:00:00.000Z" })
+    const staged = yield* stagedJob("codex", "subscription")
+    staged.job.record.harness.effort = "high"
+    const context = yield* preparedHarness(staged, login)
+    const written = yield* fs.readFileString(context.configPath)
+    expect({ ...parseToml(written) }).toEqual({
+      model: "gpt-example",
+      approval_policy: "never",
+      sandbox_mode: "danger-full-access",
+      project_doc_max_bytes: 0,
+      check_for_update_on_startup: false,
+      cli_auth_credentials_store: "file",
+      forced_login_method: "chatgpt",
+      model_reasoning_effort: "high",
+      projects: { [resolve(staged.job.workspace)]: { trust_level: "untrusted" } },
+      shell_environment_policy: { exclude: ["ULTRAFUZZ_CODEX_AUTH_JSON"] }
+    })
+    expect(["model_provider", "model_providers", "openrouter", ...Object.values(LOGIN_TOKENS)].filter((word) => written.includes(word))).toEqual([])
+    expect(Object.entries(context.env).filter(([name]) => /CODEX|OPENAI|OPENROUTER|ANTHROPIC|KEY|TOKEN|AUTH|SECRET/.test(name))).toEqual([["CODEX_HOME", context.nativeHome]])
+    expect(Object.values(context.env).filter((value) => Object.values(LOGIN_TOKENS).some((token) => value.includes(token)))).toEqual([])
+    const placed = join(context.nativeHome, "auth.json")
+    expect(yield* fs.readFileString(placed)).toBe(login)
+    expect((yield* fs.stat(placed)).mode & 0o777).toBe(0o600)
+    expect(placed).toBe(join(staged.root, "state/home/.codex/auth.json"))
+    const snapshot = join(staged.raw, "profile/installed/codex")
+    expect(yield* namesBelow(snapshot)).toEqual(["config.toml"])
+    const everywhereElse = (yield* namesBelow(staged.root)).filter((name) => name.endsWith("auth.json"))
+    expect(everywhereElse).toEqual(["state/home/.codex/auth.json"])
+  }).pipe(Effect.provideService(WorkerEnvironment, { ULTRAFUZZ_CODEX_AUTH_JSON: "login-of-the-worker", CODEX_API_KEY: "key-of-the-worker", OPENAI_API_KEY: "key-of-the-host", PATH: "/bin/of/the/worker" })))
 
 live("Claude Code runs on the Anthropic API with the key as ANTHROPIC_API_KEY, without a base address and without a bearer token", () =>
   Effect.gen(function*() {

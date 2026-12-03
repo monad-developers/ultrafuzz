@@ -1,8 +1,9 @@
 import { isUtf8 } from "node:buffer"
 import { createHash } from "node:crypto"
-import { cp } from "node:fs/promises"
+import { constants } from "node:fs"
+import { cp, type FileHandle, open } from "node:fs/promises"
 import { isAbsolute, relative, sep } from "node:path"
-import { type Duration, Effect, FileSystem, PlatformError, Schema, Stream } from "effect"
+import { type Duration, Effect, FileSystem, Option, PlatformError, Schema, Stream } from "effect"
 import { sentenceOf, systemCode } from "./thrown"
 
 export const OWNER_ONLY_DIRECTORY = 0o700
@@ -83,3 +84,37 @@ export const sha256OfFile = Effect.fn("Files.sha256OfFile")(function*(path: stri
   yield* Stream.runForEach(fs.stream(path), (chunk) => Effect.sync(() => hash.update(chunk)))
   return hash.digest("hex")
 }, failInSystemWords)
+
+export type SmallFile =
+  | { readonly _tag: "Read"; readonly bytes: Buffer }
+  | { readonly _tag: "Absent" }
+  | { readonly _tag: "Refused"; readonly reason: string }
+
+const refusedFile = (reason: string): SmallFile => ({ _tag: "Refused", reason })
+
+const WITHOUT_FOLLOWING_OR_WAITING = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+
+const readUpTo = async (handle: FileHandle, limitBytes: number): Promise<SmallFile> => {
+  if (!(await handle.stat()).isFile()) return refusedFile("it is not a regular file")
+  const buffer = Buffer.alloc(limitBytes + 1)
+  const filled = { bytes: 0 }
+  while (filled.bytes < buffer.length) {
+    const { bytesRead } = await handle.read(buffer, filled.bytes, buffer.length - filled.bytes, filled.bytes)
+    if (bytesRead === 0) return { _tag: "Read", bytes: buffer.subarray(0, filled.bytes) }
+    filled.bytes += bytesRead
+  }
+  return refusedFile(`it is larger than ${limitBytes} bytes`)
+}
+
+export const readSmallRegularFile = Effect.fn("Files.readSmallRegularFile")(function*(path: string, limitBytes: number) {
+  const fs = yield* FileSystem.FileSystem
+  const info = yield* failInSystemWords(ifPresent(fs.lstat(path)))
+  if (Option.isNone(info)) return { _tag: "Absent" } satisfies SmallFile
+  if (info.value.type !== "File") return refusedFile("it is not a regular file")
+  const inSystemWordsAsRefusal = (cause: unknown): SmallFile => refusedFile(sentenceOf(cause))
+  return yield* Effect.acquireUseRelease(
+    Effect.tryPromise({ try: () => open(path, WITHOUT_FOLLOWING_OR_WAITING), catch: inSystemWordsAsRefusal }),
+    (handle) => Effect.tryPromise({ try: () => readUpTo(handle, limitBytes), catch: inSystemWordsAsRefusal }),
+    (handle) => Effect.ignore(Effect.tryPromise(() => handle.close()))
+  ).pipe(Effect.catch((refusal) => Effect.succeed(refusal)))
+})

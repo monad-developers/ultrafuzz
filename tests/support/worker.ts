@@ -154,5 +154,5 @@ export const workerOn = Effect.fn("workerOn")((staged: RunToWorkOn, setting: Wor
 )
 
 export const preparedHarness = Effect.fn("preparedHarness")((staged: { readonly root: string; readonly job: WorkerJob }, key: string) =>
-  prepareHarnessInEffect({ root: staged.root, job: staged.job, credential: { variable: routeFor(staged.job.record.harness.name, staged.job.record.harness.auth).variable, value: key } })
+  prepareHarnessInEffect({ root: staged.root, job: staged.job, route: routeFor(staged.job.record.harness.name, staged.job.record.harness.auth), credential: key })
 )

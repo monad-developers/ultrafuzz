@@ -34,7 +34,8 @@ model = ""
 audit_profile = "v2/pareto" # The default profile. "ultrafuzz profiles" lists the others.
 # effort = "high"
 # auth = "api-key" # How the harness signs in to its provider. "api-key" is the default.
-# "subscription" runs "claude-code" on a Claude subscription, with the token that token_env names.
+# "subscription" runs "claude-code" on a Claude subscription, with the token that token_env names,
+# and "codex" on a ChatGPT subscription, with the login file that auth_file names.
 
 # Runs on the local Docker Engine. No cloud account is needed.
 [docker]
@@ -63,9 +64,11 @@ timeout_seconds = 86100
 [openrouter]
 key_env = "OPENROUTER_API_KEY"
 
-# Used by the harness "codex".
+# Used by the harness "codex". auth_file names the login file of the Codex CLI on this machine,
+# for runs with the auth mode "subscription". Ultrafuzz reads the file and never writes it.
 [openai]
 key_env = "OPENAI_API_KEY"
+# auth_file = "~/.codex/auth.json"
 
 # Used by the harness "claude-code". token_env names the variable that holds a token from "claude setup-token",
 # for runs with the auth mode "subscription". Ultrafuzz does not renew the token.
