@@ -20,7 +20,7 @@ Not done:
 
 - Real runs have completed only with OpenCode on Modal: three of `v2/pareto`, one of `v2/property-specification-collaborative` and one of `v2/stateful-fuzzing`. No real run has completed on Docker, or with Claude Code or Codex.
 - No real run of `v2/pareto` has completed on Codex or on Claude Code. Not shown by a run: that Codex offers its agent tools in `codex exec` and accepts the agent settings of the profile, that a Claude Code lead session waits for 20 foreground subagents, and that a coordinating session follows the delegation reference of the skill. See [Pareto v2](profiles.md#pareto-v2-work-in-progress).
-- No real run has used the Recon fuzzer. The build of the worker image and the Worker image workflow start `recon` and `recon-generate` with `--help`. The base of the image moved to Debian 13 for this, and no build on the new base is recorded here yet. The workflow step that fuzzes a small project fails until its three commit values are set. See [Tools in the worker image](worker-image.md).
+- No real run has used the Recon fuzzer. The build of the worker image and the Worker image workflow start `recon` and `recon-generate` with `--help`, and the workflow fuzzes a small generated Chimera project with `recon`. The base of the image moved to Debian 13 for this. See [Tools in the worker image](worker-image.md).
 - No real run has reached its time limit. The collection of such a run is not tested.
 - No publication to a real GitHub repository.
 - The removal of the store of a run, and the `cleanup` pass that asks for it, have run only against the fakes. Each of the two live tests has a case for the removal and a case for the pass.
