@@ -58,14 +58,14 @@ const javaScriptExtensions: ReadonlyArray<string> = [".js", ".jsx", ".mjs", ".cj
 
 const typeScriptExtensions: ReadonlyArray<string> = [".ts", ".tsx", ".mts", ".cts"]
 
-const syntaxOfExtension: Readonly<Record<string, TextSyntax>> = { ".json": "json", ".yml": "yaml", ".yaml": "yaml", ".svg": "xml" }
+const syntaxOfExtension: ReadonlyMap<string, TextSyntax> = new Map([[".json", "json"], [".yml", "yaml"], [".yaml", "yaml"], [".svg", "xml"]])
 
-const syntaxOfName: Readonly<Record<string, TextSyntax>> = {
-  "Dockerfile": "dockerfile",
-  ".gitignore": "ignore-file",
-  ".dockerignore": "ignore-file",
-  "CODEOWNERS": "codeowners"
-}
+const syntaxOfName: ReadonlyMap<string, TextSyntax> = new Map([
+  ["Dockerfile", "dockerfile"],
+  [".gitignore", "ignore-file"],
+  [".dockerignore", "ignore-file"],
+  ["CODEOWNERS", "codeowners"]
+])
 
 const SHELL_SHEBANG = /^#!\s*(?:\/usr\/bin\/env\s+)?(?:\/bin\/|\/usr\/bin\/)?(?:sh|bash|dash)\b/
 
@@ -348,7 +348,7 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
 }
 
 const textSyntaxOf = (file: string, text: string): TextSyntax | undefined =>
-  syntaxOfName[basename(file)] ?? syntaxOfExtension[extname(file)] ?? (extname(file) === "" && SHELL_SHEBANG.test(text) ? "shell" : undefined)
+  syntaxOfName.get(basename(file)) ?? syntaxOfExtension.get(extname(file)) ?? (extname(file) === "" && SHELL_SHEBANG.test(text) ? "shell" : undefined)
 
 const isTypeScript = (file: string): boolean => [...typeScriptExtensions, ...javaScriptExtensions].includes(extname(file))
 

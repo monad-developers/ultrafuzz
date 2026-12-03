@@ -758,13 +758,16 @@ live("the HTML comment forms are reported in a JavaScript file, and the same cha
     ])
   }))
 
-live("a file of a type for which the lint knows no comment form is reported, and Markdown, the profiles and the lock file are not read", () =>
+live("a file of a type for which the lint knows no comment form is reported, also one whose name every object has as a member, and Markdown, the profiles and the lock file are not read", () =>
   Effect.gen(function*() {
     const violations = yield* found({
       "web/page.css": ["/* a comment */"],
       "scripts/tool.py": ["# a comment"],
       "scripts/run": ["#!/usr/bin/env python3", "# a comment"],
       "scripts/notes": ["no shebang"],
+      "scripts/constructor": ["no shebang"],
+      "scripts/toString": ["no shebang"],
+      "scripts/__proto__": ["no shebang"],
       "docs/page.md": ["<!-- a comment in Markdown -->"],
       "LICENSE.md": ["text"],
       "profiles/v2/example/tool.py": ["# a comment in a profile"],
@@ -772,7 +775,7 @@ live("a file of a type for which the lint knows no comment form is reported, and
       "bun.lock": ["{ // a comment in the lock file", "}"],
       "src/clean.ts": ["export const answer = 42"]
     }, ["."])
-    expect(violations).toEqual(["scripts/notes", "scripts/run", "scripts/tool.py", "web/page.css"].map((file) => at({ rule: "no-unknown-file-type", file, line: 1, text: "the lint knows no comment form for this file" })))
+    expect(violations).toEqual(["scripts/__proto__", "scripts/constructor", "scripts/notes", "scripts/run", "scripts/toString", "scripts/tool.py", "web/page.css"].map((file) => at({ rule: "no-unknown-file-type", file, line: 1, text: "the lint knows no comment form for this file" })))
   }))
 
 live("a run that could not check what it was asked to check fails", () =>
