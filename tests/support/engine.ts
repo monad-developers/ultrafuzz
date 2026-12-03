@@ -67,8 +67,8 @@ interface Stores {
 export const retentionAt = ({ home, executors, registry }: Stores) =>
   Effect.provide(
     Effect.map(Retention, (retention) => retention),
-    Layer.provide(
+    Layer.fresh(Layer.provide(
       Retention.layer,
       Layer.provideMerge(Layer.mergeAll(registry ?? RunRegistry.layer, Workspace.layer, executors), Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home)))
-    )
+    ))
   )
