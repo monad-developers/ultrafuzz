@@ -408,6 +408,7 @@ const EXPORTS: Files = {
     "export class ReplacedByATest extends Context.Service<ReplacedByATest, { readonly value: number }>()(\"ReplacedByATest\") {}",
     "export const SetByATest = Context.Reference<number>(\"SetByATest\", { defaultValue: () => 5 })",
     "export const SetByNothing = Context.Reference<number>(\"SetByNothing\", { defaultValue: () => 6 })",
+    "export const WaitLimits = Context.Reference<number>(\"WaitLimits\", { defaultValue: () => 9 })",
     "export interface ShapeForATest { readonly value: number }",
     "export type ShapeForNothing = number",
     "const listed = 7",
@@ -427,15 +428,15 @@ const EXPORTS: Files = {
   "src/worker.ts": ["export const runWorker = 1", "export const helperOfTheWorker = 2"],
   "tests/engine.test.ts": [
     "import { behindAStar, passedOnToATest } from \"../src/barrel\"",
-    "import { calledByATest, deadlines, HandledByItsTag, listed, ReplacedByATest, SetByATest, type ShapeForATest, usedByATest } from \"../src/engine\"",
+    "import { calledByATest, deadlines, HandledByItsTag, listed, ReplacedByATest, SetByATest, type ShapeForATest, usedByATest, WaitLimits } from \"../src/engine\"",
     "import { behindTwoStars } from \"../src/second-barrel\"",
     "import * as Worker from \"../src/worker\"",
-    "export const all = [behindAStar, behindTwoStars, calledByATest, deadlines, HandledByItsTag, listed, passedOnToATest, ReplacedByATest, SetByATest, usedByATest, Worker.runWorker, Worker.helperOfTheWorker]",
+    "export const all = [behindAStar, behindTwoStars, calledByATest, deadlines, HandledByItsTag, listed, passedOnToATest, ReplacedByATest, SetByATest, usedByATest, WaitLimits, Worker.runWorker, Worker.helperOfTheWorker]",
     "export type Shape = ShapeForATest"
   ]
 }
 
-live("an export of src that only tests import is reported, also when another file of src passes it on, and so is one that nothing imports and an exception that is not needed; a service, a reference, a tagged error and a type are for tests too", () =>
+live("an export of src that only tests import is reported, also when another file of src passes it on, and so is one that nothing imports and an exception that is not needed; a service, a reference, a tagged error and a type are judged like every other export, and a name on the list of exceptions is not reported", () =>
   Effect.gen(function*() {
     const checked = yield* lintIn(yield* gitWorkTreeWith(EXPORTS), [])
     expect(checked.stderr.split("\n")).toEqual([
@@ -445,20 +446,30 @@ live("an export of src that only tests import is reported, also when another fil
       "src/engine.ts:5:14 no-unused-export usedByNothing",
       "src/engine.ts:6:14 no-test-only-export deadlines",
       "src/engine.ts:7:17 no-test-only-export calledByATest",
+      "src/engine.ts:8:14 no-test-only-export HandledByItsTag",
+      "src/engine.ts:9:14 no-test-only-export ReplacedByATest",
+      "src/engine.ts:10:14 no-test-only-export SetByATest",
       "src/engine.ts:11:14 no-unused-export SetByNothing",
-      "src/engine.ts:13:13 no-unused-export ShapeForNothing",
-      "src/engine.ts:16:10 no-test-only-export listed",
-      "src/engine.ts:16:18 no-unused-export local as renamed",
+      "src/engine.ts:13:18 no-test-only-export ShapeForATest",
+      "src/engine.ts:14:13 no-unused-export ShapeForNothing",
+      "src/engine.ts:17:10 no-test-only-export listed",
+      "src/engine.ts:17:18 no-unused-export local as renamed",
+      "src/engine.ts:1:1 no-stale-exception FirstRetryDelayMs is on the list of exceptions and needs none",
+      "src/engine.ts:1:1 no-stale-exception HostEnvironment is on the list of exceptions and needs none",
+      "src/engine.ts:1:1 no-stale-exception WaitLimitValues is on the list of exceptions and needs none",
+      "src/engine.ts:1:1 no-stale-exception WatchLimitValues is on the list of exceptions and needs none",
+      "src/engine.ts:1:1 no-stale-exception WatchLimits is on the list of exceptions and needs none",
       "src/limits.ts:3:14 no-test-only-export passedOnToATest",
       "src/second-barrel.ts:1:1 no-test-only-export export * from \"./barrel\"",
       "src/stars.ts:1:14 no-test-only-export behindAStar",
       "src/stars.ts:3:14 no-test-only-export behindTwoStars",
       "src/unused-barrel.ts:1:1 no-unused-export export * from \"./stars\"",
       "src/worker.ts:2:14 no-test-only-export helperOfTheWorker",
+      "src/worker.ts:1:1 no-stale-exception WorkerLimits is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception deadlines is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception splitAtSafeCut is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception workerEntry is on the list of exceptions and needs none",
-      "lint: 9 files, 19 violations no-unused-export=6 no-test-only-export=10 no-stale-exception=3",
+      "lint: 9 files, 29 violations no-unused-export=6 no-test-only-export=14 no-stale-exception=9",
       ""
     ])
     const named = yield* lint(EXPORTS, ["src", "tests"])

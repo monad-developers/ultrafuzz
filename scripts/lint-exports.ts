@@ -19,41 +19,31 @@ interface ReadFile {
 
 const SOURCE_ROOT = "src/"
 
-const exportsThatOnlyTestsCall: Readonly<Record<string, ReadonlyArray<string>>> = {
-  "src/worker.ts": ["deadlines", "runWorker", "splitAtSafeCut", "workerEntry"]
+const exportsThatOnlyTestsImport: Readonly<Record<string, ReadonlyArray<string>>> = {
+  "src/config.ts": ["BundledProfiles", "ConfigError"],
+  "src/docker-cli.ts": ["DockerCliFailure"],
+  "src/docker.ts": ["CleanupTimeLimit"],
+  "src/engine.ts": ["FirstRetryDelayMs", "HostEnvironment", "WaitLimitValues", "WaitLimits", "WatchLimitValues", "WatchLimits"],
+  "src/github.ts": ["PullRequestCreation"],
+  "src/lock.ts": ["LockBusy"],
+  "src/modal.ts": ["ModalFailure", "ModalSettings"],
+  "src/output.ts": ["OutputFormat"],
+  "src/subprocess.ts": ["KillGrace", "OutputWrite", "RunOptions", "SpawnError", "WriteError"],
+  "src/worker.ts": ["WorkerLimits", "deadlines", "runWorker", "splitAtSafeCut", "workerEntry"]
 }
-
-const makersOfASeam: ReadonlyArray<string> = ["Context.Service", "Context.Reference"]
-
-const makersOfATaggedError: ReadonlyArray<string> = ["Schema.TaggedError", "Data.TaggedError"]
 
 const EVERY_NAME = "*"
 
 const NO_IMPORTER: Importers = { inSource: false, elsewhere: false }
 
-type Kind = "value" | "seam" | "tagged-error" | "type"
-
 interface Exported {
   readonly name: string
-  readonly kind: Kind
   readonly span: Span
 }
 
 interface Importers {
   inSource: boolean
   elsewhere: boolean
-}
-
-const madeBy = (made: ts.Expression | undefined, makers: ReadonlyArray<string>): boolean =>
-  made !== undefined && makers.some((maker) => made.getText().startsWith(maker))
-
-const kindOf = (declared: ts.Node): Kind => {
-  if (ts.isInterfaceDeclaration(declared) || ts.isTypeAliasDeclaration(declared)) return "type"
-  const made = ts.isClassDeclaration(declared)
-    ? declared.heritageClauses?.find((clause) => clause.token === ts.SyntaxKind.ExtendsKeyword)?.types[0]?.expression
-    : ts.isVariableDeclaration(declared) ? declared.initializer : undefined
-  if (madeBy(made, makersOfASeam)) return "seam"
-  return madeBy(made, makersOfATaggedError) ? "tagged-error" : "value"
 }
 
 const spanOf = (node: ts.Node): Span => ({ start: node.getStart(), end: node.end })
@@ -67,49 +57,26 @@ const isDefault = (statement: ts.Statement): boolean =>
 const boundNames = (name: ts.BindingName): ReadonlyArray<ts.Identifier> =>
   ts.isIdentifier(name) ? [name] : name.elements.flatMap((element) => ts.isBindingElement(element) ? boundNames(element.name) : [])
 
-const declarationsOf = (source: ts.SourceFile): ReadonlyMap<string, ts.Node> => {
-  const declared = new Map<string, ts.Node>()
-  for (const statement of source.statements) {
-    if (ts.isVariableStatement(statement)) {
-      for (const declaration of statement.declarationList.declarations) for (const name of boundNames(declaration.name)) declared.set(name.text, declaration)
-    } else if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) && statement.name) {
-      declared.set(statement.name.text, statement)
-    }
-  }
-  return declared
-}
-
 const passedOn = (statement: ts.ExportDeclaration): ReadonlyArray<Exported> => {
   const clause = statement.exportClause
-  if (clause === undefined) return [{ name: EVERY_NAME, kind: "value", span: spanOf(statement) }]
-  if (!ts.isNamedExports(clause)) return [{ name: clause.name.text, kind: "value", span: spanOf(clause.name) }]
-  return clause.elements.map((element) => ({ name: element.name.text, kind: statement.isTypeOnly || element.isTypeOnly ? "type" : "value", span: spanOf(element) }))
+  if (clause === undefined) return [{ name: EVERY_NAME, span: spanOf(statement) }]
+  if (!ts.isNamedExports(clause)) return [{ name: clause.name.text, span: spanOf(clause.name) }]
+  return clause.elements.map((element) => ({ name: element.name.text, span: spanOf(element) }))
 }
 
-const exportsOf = (source: ts.SourceFile): ReadonlyArray<Exported> => {
-  const declared = declarationsOf(source)
-  return source.statements.flatMap((statement): ReadonlyArray<Exported> => {
-    if (ts.isExportAssignment(statement)) return [{ name: "default", kind: "value", span: spanOf(statement) }]
-    if (ts.isExportDeclaration(statement)) {
-      if (statement.moduleSpecifier !== undefined) return passedOn(statement)
-      if (statement.exportClause === undefined || !ts.isNamedExports(statement.exportClause)) return []
-      return statement.exportClause.elements.map((element) => {
-        const local = declared.get((element.propertyName ?? element.name).text)
-        return { name: element.name.text, kind: statement.isTypeOnly || element.isTypeOnly || local === undefined ? "type" : kindOf(local), span: spanOf(element) }
-      })
-    }
+const exportsOf = (source: ts.SourceFile): ReadonlyArray<Exported> =>
+  source.statements.flatMap((statement): ReadonlyArray<Exported> => {
+    if (ts.isExportAssignment(statement)) return [{ name: "default", span: spanOf(statement) }]
+    if (ts.isExportDeclaration(statement)) return passedOn(statement)
     if (!isExported(statement)) return []
     if (ts.isVariableStatement(statement)) {
-      return statement.declarationList.declarations.flatMap((declaration) =>
-        boundNames(declaration.name).map((name) => ({ name: name.text, kind: kindOf(declaration), span: spanOf(name) }))
-      )
+      return statement.declarationList.declarations.flatMap((declaration) => boundNames(declaration.name).map((name) => ({ name: name.text, span: spanOf(name) })))
     }
     if ((ts.isFunctionDeclaration(statement) || ts.isClassDeclaration(statement) || ts.isInterfaceDeclaration(statement) || ts.isTypeAliasDeclaration(statement)) && statement.name) {
-      return [{ name: isDefault(statement) ? "default" : statement.name.text, kind: kindOf(statement), span: spanOf(statement.name) }]
+      return [{ name: isDefault(statement) ? "default" : statement.name.text, span: spanOf(statement.name) }]
     }
     return []
   })
-}
 
 interface Use {
   readonly module: string
@@ -221,14 +188,14 @@ export const exportFindings = (files: ReadonlyArray<ReadFile>): ReadonlyArray<Ex
 
   return sources.filter(({ read }) => read.name.startsWith(SOURCE_ROOT)).flatMap(({ read, source }) => {
     const exported = exportsOf(source)
-    const excepted = exportsThatOnlyTestsCall[read.name] ?? []
+    const excepted = exportsThatOnlyTestsImport[read.name] ?? []
     const everyName = importersOf(read.file, EVERY_NAME)
     const judged = exported.map((item) => {
       const names = item.name === EVERY_NAME ? namesImportedFrom(read.file) : [item.name]
       const named = names.map((name) => importersOf(read.file, name))
       const inSource = everyName.inSource || named.some((one) => one.inSource)
       const anywhere = inSource || everyName.elsewhere || named.some((one) => one.elsewhere)
-      return { item, unused: !anywhere, onlyForTests: anywhere && !inSource && item.kind === "value" }
+      return { item, unused: !anywhere, onlyForTests: anywhere && !inSource }
     })
     const stale = excepted.filter((name) => !judged.some((one) => one.item.name === name && one.onlyForTests))
     return [

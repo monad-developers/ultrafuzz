@@ -50,7 +50,7 @@ This table holds every rule that `bun run check` and the CI workflows apply. The
 | `no-boolean-parameter` | Lint | A parameter of a named function whose written type is `boolean`, `true`, `false` or a union with one of them, or whose default is `true` or `false`. | `src/`, `scripts/`, `tests/support/`. | `stop(run, true)` does not say what is true. A field of an object argument, or a union of two words, does. |
 | `no-focused-test` | Lint | `.only`, also written as `["only"]` or taken out with `const { only } = test`. | `tests/`. | A focused test turns every other test of its file off, and the suite stays green. Bun refuses it only when `CI` is set. |
 | `no-unconditional-skip` | Lint | `.skip` and `.todo`, except as one side of a `condition ? a : b` whose condition reads `process`; `.skipIf` and `.todoIf`; `.if` of `test`, `it` and `describe`; each of these written as `["skip"]` or taken out with `const { skip } = test`; the names `xit`, `xtest` and `xdescribe`. | `tests/`. | A skipped test proves nothing and looks like a test. Only a property of the host may skip one: the switch of a live test, the user, the platform. |
-| `no-test-only-export` | Lint | A constant, a function or a class that only files outside `src/` import, also when another file of `src/` passes it on with `export ... from`. | `src/`. | Nothing in the source exists for a test. A test goes through the entry that the program uses, so it still passes when the inside changes. |
+| `no-test-only-export` | Lint | An export that only files outside `src/` import and that is not on the list of excepted exports, also when another file of `src/` passes it on with `export ... from`. | `src/`. | Nothing in the source exists for a test. A test goes through the entry that the program uses, so it still passes when the inside changes. |
 | `no-unused-export` | Lint | An export that no other file imports. | `src/`. | It is dead code, or a name that is public for no reader. |
 | `no-stale-exception` | Lint | An entry of the list of excepted exports that needs no exception any more. | `src/`. | The list must not grow old. |
 | `no-open-record` | Lint | A record of unknown values: `Record<string, unknown>`, `ReadonlyRecord<string, unknown>` and an index signature whose value type is `unknown`. | `src/`, except the two files at a boundary of free JSON. | Past the boundary a value has a type that says what it holds. |
@@ -90,13 +90,13 @@ The `Check` workflow also runs the Docker integration test, and the `Worker imag
 
 **Exports.** The three export rules need the whole tree, so they run only when no path is named. A file imports a name with an `import` line, through a namespace (`Module.name`), or through a dynamic `import()`; for a dynamic import, each member name that the importing file mentions counts. An `export ... from` line imports nothing: the name that it passes on is judged like an export of its own file, and the importers of that name count for the file that declares it. The rules count an import, not a use: a file of `src/` that imports a name and does nothing with it, or an exported object that holds a helper as a member, hides a helper for tests from them.
 
-Three kinds of export may have importers in the tests only, because a test or the composition must name them:
+An export that only tests import must be on the list `exportsThatOnlyTestsImport` in `scripts/lint-exports.ts`. No kind of export is free: a new service, a new tagged error or a new type that only tests import fails the lint until its name is on the list, so each one is a decision, and its reason belongs here. The list has 25 names for 26 exports: `ModalSettings` in `src/modal.ts` is a reference and a type.
+
+22 of the 26 are of three kinds that a test or the composition must name:
 
 - a service or a reference (`Context.Service`, `Context.Reference`): it is the place where a test, or the program, puts another implementation or another limit;
 - a tagged error class (`Schema.TaggedError`, `Data.TaggedError`): the source handles it by its tag, without an import, and a fake must fail in the same way as the real part;
 - a type or an interface: it is erased, and a fake needs it to have the shape of the real part.
-
-The tree has 22 such exports:
 
 | Kind | Exports that only tests import |
 |---|---|
@@ -104,7 +104,7 @@ The tree has 22 such exports:
 | Tagged error (6) | `ConfigError` in `src/config.ts`; `DockerCliFailure` in `src/docker-cli.ts`; `LockBusy` in `src/lock.ts`; `ModalFailure` in `src/modal.ts`; `SpawnError`, `WriteError` in `src/subprocess.ts` |
 | Type (6) | `WaitLimitValues`, `WatchLimitValues` in `src/engine.ts`; `PullRequestCreation` in `src/github.ts`; `ModalSettings` in `src/modal.ts`; `OutputFormat` in `src/output.ts`; `RunOptions` in `src/subprocess.ts` |
 
-Four other exports are excepted by name, in `scripts/lint-exports.ts`. Two are entries of the program, and two are rules of the worker whose test through the entry would be weaker:
+The four other exports are of none of these kinds. Two are entries of the program, and two are rules of the worker whose test through the entry would be weaker:
 
 | Export | Reason |
 |---|---|
@@ -112,7 +112,7 @@ Four other exports are excepted by name, in `scripts/lint-exports.ts`. Two are e
 | `deadlines` in `src/worker.ts` | The cutoffs of a run: the first call, the continuation and the export, as shares of the configured time. The worker runs its harness as a real process in real time, so a test through `runWorker` sees a cutoff only as a moment that it measures, with a tolerance, and it cannot run for an hour. The test of the function pins the three cutoffs of a run of an hour and of a run of a minute to the millisecond. |
 | `splitAtSafeCut` in `src/worker.ts` | The part of the output of a harness that is held back because its end could be the start of the key. Through `runWorker` the held part shows only in the output file while the harness still runs, at a moment that a test must wait for in real time, and the file is the same at the end whatever was held. A text that is shorter than the key leaves nothing in the file to wait for, and the worker refuses a run without a key, so the row of the function for an empty key cannot be reached at all. |
 
-An entry that the tree does not need any more fails the lint.
+An entry that the tree does not need any more fails the lint: a name that a file of `src/` imports, that nothing imports, or that its file does not export. The lint does not find an entry whose file is gone.
 
 In a shell script a comment is a line whose first character after the indentation is `#`, and a `#` that starts a word outside quotes. The first form is also refused inside a quoted text that spans lines, because such a text is a script for another program (`sh -c '...'`, `bun -e '...'`); a comment in the form of that other language, such as `//`, is not found there. The body of a here-document of a shell script is data and is not read. The lint reads these things as a shell script: a file without an extension whose first line is a shebang of `sh`, `bash` or `dash`; the block text of a `run:` key in a YAML file, and of no other key; the text of a `RUN` instruction of a Dockerfile; the here-document of an instruction that starts with `RUN <<`, which Docker runs as a script; and any other here-document of a Dockerfile that starts with a shebang. A here-document that a command of `RUN` reads (`RUN cat <<EOF`) is data. In a Dockerfile a comment is also a line that starts with `#`. In `.gitignore` and `.dockerignore` it is a line whose first character is `#`.
 
