@@ -200,11 +200,14 @@ function isNamedFunction(node: ts.Node): node is ts.SignatureDeclaration {
   return (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && (isTheValueOfADeclaredName(node) || isReturnedByANamedFunction(node))
 }
 
+const BOXED_BOOLEAN = "Boolean"
+
 const isBooleanType = (type: ts.TypeNode | undefined): boolean => {
   if (type === undefined) return false
   if (ts.isParenthesizedTypeNode(type)) return isBooleanType(type.type)
   if (ts.isUnionTypeNode(type)) return type.types.some(isBooleanType)
   if (ts.isLiteralTypeNode(type)) return type.literal.kind === ts.SyntaxKind.TrueKeyword || type.literal.kind === ts.SyntaxKind.FalseKeyword
+  if (ts.isTypeReferenceNode(type)) return ts.isIdentifier(type.typeName) && type.typeName.text === BOXED_BOOLEAN
   return type.kind === ts.SyntaxKind.BooleanKeyword
 }
 
