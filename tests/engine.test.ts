@@ -1296,7 +1296,7 @@ live("a prompt file of the catalog that is changed after the staging does not ch
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const { home } = yield* dockerOnly
-    const executors = ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executorWith({ launch: () => Effect.succeed("container-1") })))
+    const executors = ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executorWith({ launch: () => Effect.succeed({ runtimeId: "container-1" }) })))
     const built = yield* Layer.build(engineWith({ home, executors }))
     const catalog = Context.get(built, ProfileCatalog)
     const edited: Array<string> = []
