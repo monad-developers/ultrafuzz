@@ -1108,17 +1108,28 @@ for (const { title, moved, remains } of MOVED_AWAY) {
     }), 20_000)
 }
 
+const writtenAgainAndAgain = (root: string): string =>
+  [
+    "turn=0",
+    "while [ $turn -lt 100 ]",
+    `do cp '${root}/refreshed.json' '${root}/next.json' && mv '${root}/next.json' "$CODEX_HOME/auth.json"`,
+    `: > '${root}/written-once'`,
+    "sleep 0.05",
+    "turn=$((turn + 1))",
+    "done"
+  ].join("; ")
+
 live("a process of the harness that does not heed the end of its group and writes new tokens into auth.json after the harness ended is ended before the file is taken back, so the file is gone and the new token values are replaced", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const refreshed = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: REFRESHED_TOKENS })
     const staged = yield* codexOnChatGpt(({ root, raw }) => [
       `printf '%s\\n' ${quoted(REFRESHED_TOKENS)} > '${raw}/after.txt'`,
-      `( trap '' TERM; sleep 0.4; cat '${root}/refreshed.json' > "$CODEX_HOME/auth.json"; ) >/dev/null 2>&1 &`
+      `( trap '' TERM; ${writtenAgainAndAgain(root)} ) >/dev/null 2>&1 &`,
+      `while [ ! -e '${root}/written-once' ]; do sleep 0.01; done`
     ])
     yield* fs.writeFileString(join(staged.root, "refreshed.json"), refreshed)
     const record = yield* workerOn(staged, withLogin)
-    yield* fs.remove(join(staged.root, "refreshed.json"))
     yield* Effect.sleep(600)
     expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed", omitted: [] })
     expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
