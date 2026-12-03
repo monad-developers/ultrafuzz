@@ -19,7 +19,7 @@ export const temporaryDirectory = Effect.gen(function*() {
 const files = BunFileSystem.layer
 
 const servicesOfWorkspace = (home: string) =>
-  Layer.provide(Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer), Layer.mergeAll(files, WorkspaceHome.at(home)))
+  Layer.fresh(Layer.provide(Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer), Layer.mergeAll(files, WorkspaceHome.at(home))))
 
 const servicesOfCatalog = (root: string) => Layer.provide(ProfileCatalog.at(root), files)
 
@@ -36,10 +36,10 @@ export const workspaceAt = Effect.fn("workspaceAt")((home: string) =>
 )
 
 const engineOfThisMachineAt = (home: string) =>
-  Layer.provide(
+  Layer.fresh(Layer.provide(
     Engine.layer,
     Layer.provideMerge(Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer), Layer.merge(applicationLayer, WorkspaceHome.at(home)))
-  )
+  ))
 
 export const launchAt = Effect.fn("launchAt")((home: string, options: LaunchOptions) =>
   Effect.provide(Engine.use((engine) => engine.launch(options)), engineOfThisMachineAt(home))
