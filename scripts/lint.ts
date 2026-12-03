@@ -165,9 +165,12 @@ const makesANamedEffectFunction = (call: ts.CallExpression): boolean => {
   return ts.isPropertyAccessExpression(maker) && ts.isIdentifier(maker.expression) && maker.expression.text === "Effect" && maker.name.text.startsWith("fn")
 }
 
+const isTheSameValue = (holder: ts.Node): holder is ts.ParenthesizedExpression | ts.SatisfiesExpression =>
+  ts.isParenthesizedExpression(holder) || ts.isSatisfiesExpression(holder)
+
 const isTheValueOfADeclaredName = (value: ts.Expression): boolean => {
   const holder = value.parent
-  if (ts.isParenthesizedExpression(holder)) return isTheValueOfADeclaredName(holder)
+  if (isTheSameValue(holder)) return isTheValueOfADeclaredName(holder)
   if (ts.isCallExpression(holder)) return holder.arguments[0] === value && makesANamedEffectFunction(holder) && isTheValueOfADeclaredName(holder)
   if (ts.isExportAssignment(holder)) return holder.expression === value
   return (ts.isVariableDeclaration(holder) || ts.isPropertyDeclaration(holder)) && holder.initializer === value
@@ -177,7 +180,7 @@ const functionAround = (node: ts.Node): ts.Node | undefined => ts.findAncestor(n
 
 const isReturnedByANamedFunction = (value: ts.Expression): boolean => {
   const holder = value.parent
-  if (ts.isParenthesizedExpression(holder)) return isReturnedByANamedFunction(holder)
+  if (isTheSameValue(holder)) return isReturnedByANamedFunction(holder)
   if (ts.isArrowFunction(holder)) return holder.body === value && isNamedFunction(holder)
   if (!ts.isReturnStatement(holder)) return false
   const maker = functionAround(holder)

@@ -289,7 +289,10 @@ const SIGNATURES = [
   "export default (a: string, b: string, c: string) => a + b + c",
   "export const curried = (a: string) => (b: string, c: string, d: string) => a + b + c + d",
   "export function maker() { return function(a: string, b: string, visible: boolean) { return visible ? a : b } }",
-  "export const given = [1].map(() => (a: string, b: string, c: string) => a + b + c)"
+  "export const given = [1].map(() => (a: string, b: string, c: string) => a + b + c)",
+  "export const checked = ((a: string, b: string, c: string) => a + b + c) satisfies unknown",
+  "export const makerOfChecked = () => ((a: string, visible: boolean) => visible ? a : \"\") satisfies unknown",
+  "export const givenChecked = [1].map((() => (a: string, b: string, c: string) => a + b + c) satisfies unknown)"
 ]
 
 const TEST_FUNCTIONS = [
@@ -298,7 +301,7 @@ const TEST_FUNCTIONS = [
   "export const declared = (name: string, body: () => unknown, timeout?: number) => name + String(body) + String(timeout)"
 ]
 
-live("a third positional parameter and a boolean parameter of a named function are reported, also of a default export and of a function that a named function returns, and a callback whose shape another interface gives is not", () =>
+live("a third positional parameter and a boolean parameter of a named function are reported, also of a default export, of a function that a named function returns and of a function behind satisfies, and a callback whose shape another interface gives is not", () =>
   Effect.gen(function*() {
     const roots = ["scripts", "src", "tests/support"]
     const violations = yield* found(Object.fromEntries([...roots, "tests", "plugins"].map((root) => [`${root}/signatures.ts`, SIGNATURES])), ["."])
@@ -321,7 +324,9 @@ live("a third positional parameter and a boolean parameter of a named function a
         at({ rule: "no-third-parameter", file, line: 25, text: "c: string" }),
         at({ rule: "no-third-parameter", file, line: 26, text: "d: string" }),
         at({ rule: "no-third-parameter", file, line: 27, text: "visible: boolean" }),
-        at({ rule: "no-boolean-parameter", file, line: 27, text: "visible: boolean" })
+        at({ rule: "no-boolean-parameter", file, line: 27, text: "visible: boolean" }),
+        at({ rule: "no-third-parameter", file, line: 29, text: "c: string" }),
+        at({ rule: "no-boolean-parameter", file, line: 30, text: "visible: boolean" })
       ]
     }))
   }))
