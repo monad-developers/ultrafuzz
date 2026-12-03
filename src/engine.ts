@@ -623,6 +623,7 @@ export class Engine extends Context.Service<Engine, {
         const rows = new Map<string, WatchedRun>()
         const reportedAsDamaged = new Set<string>()
         const attemptedByThisWatch = new Set<string>()
+        const removalNotRecorded = new Set<string>()
         const cycle = { first: true, listFailureReported: false, passFailureReported: false, progressLineAt: 0 }
 
         const watchUnlessWatched = (found: { readonly id: string; readonly run: RunRecord | null; readonly startedBeforeTheWatch: boolean }): void => {
@@ -710,12 +711,20 @@ export class Engine extends Context.Service<Engine, {
           yield* statusCall(row, before)
         })
 
-        const statusAfterRemoval = (id: string) =>
-          Effect.suspend(() => {
-            const row = rows.get(id)
-            const held = row?.run ?? null
-            return row === undefined || held === null || settled(held) ? Effect.void : statusCall(row, held)
-          })
+        const statusAfterRemoval = Effect.fn("Engine.statusAfterRemoval")(function*(id: string) {
+          const row = rows.get(id)
+          const held = row?.run ?? null
+          if (row === undefined || held === null || settled(held)) return
+          yield* statusCall(row, held)
+          if (row.failingSince !== null) removalNotRecorded.add(id)
+        })
+
+        const recordAfterRemoval = Effect.fn("Engine.recordAfterRemoval")(function*(id: string) {
+          const row = rows.get(id)
+          const held = row?.run ?? null
+          if (row === undefined || held === null || settled(held)) return
+          row.run = (yield* Effect.orElseSucceed(usableRecord(id), () => held)) ?? held
+        })
 
         const storeEvents = Effect.fn("Engine.storeEvents")(function*(cleaned: CleanedRun) {
           if (cleaned.outcome !== "deleted" && cleaned.outcome !== "failed") return
@@ -770,6 +779,7 @@ export class Engine extends Context.Service<Engine, {
           }
           yield* pauseThatAStopRequestEnds
         }
+        yield* Effect.forEach(removalNotRecorded, recordAfterRemoval, { concurrency: 1, discard: true })
         return [...rows.values()].map(rowOf)
       })
 

@@ -1171,6 +1171,23 @@ timed("a watch that gave a run up and then removes its store records the failed 
     expect(cloud.downloads).toBe(1)
   }))
 
+timed("a watch that ends in the cycle in which the status call after the removal of a store failed returns the record of the registry for that run: the run is settled, and its store is removed", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, registry, reconciler, statusCalls } = yield* local
+    yield* decided(home, "accepted")
+    yield* registry.write(endedBefore(8 * DAY, { id: OLD_ON_DOCKER, label: "lost", collection: NOT_COLLECTED }))
+    cloud.downloadFailure = "the volume cannot be read"
+    storesOn(cloud)
+    const calls = { made: 0 }
+    statusCalls.answer = (id) => Effect.suspend(() => ++calls.made === 1 ? reconciler.status(id) : Effect.fail(new RunBusy({ id, lock: "operation" })))
+    const { rows, events, lines, cycles } = yield* watched(engine, { selection: { _tag: "Ids", ids: [OLD_ON_DOCKER] }, once: true, limits: { firstRetryDelayMs: 2 * MINUTE } })
+    expect([events, cycles, calls.made]).toEqual([["lost CollectionFailed 1", "lost StoreRemoved"], 0, 2])
+    expect(lines).toEqual([`Run ${OLD_ON_DOCKER}: another command is working on this run. The watch tries again at each cycle.`])
+    expect(rows).toMatchObject([{ _tag: "Watched", gaveUp: false, run: { collection: { state: "failed", error: "the volume cannot be read" }, cleanup: { state: "deleted" } } }])
+    expect(runsOf(rows).map(settled)).toEqual([true])
+    expect(runsOf(rows)).toEqual([yield* registry.read(OLD_ON_DOCKER)])
+  }))
+
 const OPEN_PUBLICATION = { state: "pending", repository: "owner/private-results", branch: `ultrafuzz/${OLD_ON_DOCKER}`, path: `attempts/baseline/runs/${OLD_ON_DOCKER}`, pr_url: null } as const
 
 timed("a watch that removes the store of a watched run that is collected makes no status call for it: the next publication attempt waits for its pause", () =>
