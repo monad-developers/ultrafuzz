@@ -17,6 +17,7 @@ export interface Credential {
 export type CredentialSource =
   | { readonly table: Provider; readonly key: "key_env" }
   | { readonly table: "anthropic"; readonly key: "token_env" }
+  | { readonly table: "openai"; readonly key: "auth_file" }
 
 export interface Route {
   readonly harness: Harness

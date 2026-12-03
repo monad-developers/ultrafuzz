@@ -182,7 +182,7 @@ const refused: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [otherSources.replace('key_env = "ANTHROPIC_EXAMPLE"\n', "") + base + docker, "Config anthropic.key_env must be a non-empty string."],
   [base.replace('"EXAMPLE_KEY"', '"sk-or-v1-0123456789abcdef0123456789abcdef"') + docker, "Config openrouter.key_env must name an environment variable."],
   [otherSources.replace("[anthropic]\n", `[anthropic]\napi_key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"\n`) + base + docker, "Unknown config anthropic field: api_key"],
-  [otherSources.replace("[openai]\n", `[openai]\nkey = "sk-proj-abcdefghijklmnopqrstuvwxyz"\nauth_file = "~/.codex/auth.json"\n`) + base + docker, "Unknown config openai field: key, auth_file"],
+  [otherSources.replace("[openai]\n", `[openai]\nkey = "sk-proj-abcdefghijklmnopqrstuvwxyz"\nauth_json = "~/.codex/auth.json"\n`) + base + docker, "Unknown config openai field: key, auth_json"],
   [inDefaults(`provider = "openai"`) + docker, "Unknown config defaults field: provider"],
   [inDefaults(`auth = "oauth"`) + docker, "Config defaults.auth must be one of api-key, subscription."],
   [inDefaults("auth = true") + docker, "Config defaults.auth must be one of api-key, subscription."],
@@ -672,6 +672,50 @@ const tokenFaults: ReadonlyArray<readonly [toml: string, sentence: string]> = [
 live("a fault of anthropic.token_env has its sentence and its place in the check order after anthropic.key_env, and no other table takes the key", () =>
   Effect.gen(function*() {
     for (const [toml, sentence] of tokenFaults) {
+      expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])
+    }
+  }))
+
+const loginFileOnly = `[openai]\nauth_file = "~/.codex/auth.json"\n`
+const keyAfterLoginFile = `[openai]\nauth_file = "/made/up/auth.json"\nkey_env = "OPENAI_EXAMPLE"\n`
+
+live("the openai table takes auth_file beside key_env or alone, as the path that was written, and the loaded table holds key_env first", () =>
+  Effect.gen(function*() {
+    expect(JSON.stringify(yield* loadedFrom(loginFileOnly + base + docker))).toBe(
+      `{${dockerDefaults},${dockerTable},${key},"openai":{"auth_file":"~/.codex/auth.json"},"repositories":{}}`
+    )
+    expect(JSON.stringify(yield* loadedFrom(keyAfterLoginFile + base + docker))).toBe(
+      `{${dockerDefaults},${dockerTable},${key},"openai":{"key_env":"OPENAI_EXAMPLE","auth_file":"/made/up/auth.json"},"repositories":{}}`
+    )
+  }))
+
+const NOT_A_PLACE_OF_A_FILE = "Config openai.auth_file must be an absolute path or a path that starts with ~/."
+
+const loginFileFaults: ReadonlyArray<readonly [toml: string, sentence: string]> = [
+  [loginFileOnly.replace('"~/.codex/auth.json"', "5") + base + docker, "Config openai.auth_file must be a non-empty string."],
+  [loginFileOnly.replace('"~/.codex/auth.json"', '""') + base + docker, "Config openai.auth_file must be a non-empty string."],
+  [loginFileOnly.replace('"~/.codex/auth.json"', "true") + base + docker, "Config openai.auth_file must be a non-empty string."],
+  [loginFileOnly.replace('"~/.codex/auth.json"', '"auth.json"') + base + docker, NOT_A_PLACE_OF_A_FILE],
+  [loginFileOnly.replace('"~/.codex/auth.json"', '"./auth.json"') + base + docker, NOT_A_PLACE_OF_A_FILE],
+  [loginFileOnly.replace('"~/.codex/auth.json"', '"~other/.codex/auth.json"') + base + docker, NOT_A_PLACE_OF_A_FILE],
+  [loginFileOnly.replace('"~/.codex/auth.json"', '"~/"') + base + docker, NOT_A_PLACE_OF_A_FILE],
+  [loginFileOnly.replace('"~/.codex/auth.json"', '"/"') + base + docker, NOT_A_PLACE_OF_A_FILE],
+  [loginFileOnly.replace('"~/.codex/auth.json"', `'{"auth_mode":"chatgpt","tokens":{}}'`) + base + docker, NOT_A_PLACE_OF_A_FILE],
+  [keyAfterLoginFile.replace('"/made/up/auth.json"', "5") + base + docker, "Config openai.auth_file must be a non-empty string."],
+  [`[openai]\n` + base + docker, "Config openai.key_env must be a non-empty string."],
+  [`[anthropic]\nauth_file = "~/.codex/auth.json"\nkey_env = "ANTHROPIC_EXAMPLE"\n` + base + docker, "Unknown config anthropic field: auth_file"],
+  [base + `auth_file = "~/.codex/auth.json"\n` + docker, "Unknown config openrouter field: auth_file"],
+  [inDefaults(`auth_file = "~/.codex/auth.json"`) + docker, "Unknown config defaults field: auth_file"],
+  [keyAfterLoginFile.replace('"/made/up/auth.json"', '"auth.json"').replace('"OPENAI_EXAMPLE"', '"1KEY"') + base + docker, "Config openai.key_env must name an environment variable."],
+  [tokenOnly.replace('"CLAUDE_TOKEN_EXAMPLE"', '"1TOKEN"') + loginFileOnly.replace('"~/.codex/auth.json"', '"auth.json"') + base + docker, "Config anthropic.token_env must name an environment variable."],
+  [loginFileOnly.replace('"~/.codex/auth.json"', '"auth.json"') + badModel + docker, NOT_A_PLACE_OF_A_FILE],
+  [loginFileOnly.replace('"~/.codex/auth.json"', '"auth.json"') + base + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."],
+  [loginFileOnly.replace('"~/.codex/auth.json"', '"auth.json"') + base + docker.replace("cpu = 2", "cpu = 0"), "Config docker.cpu must be a positive number."]
+]
+
+live("a fault of openai.auth_file has its sentence and its place in the check order after anthropic.token_env, and no other table takes the key", () =>
+  Effect.gen(function*() {
+    for (const [toml, sentence] of loginFileFaults) {
       expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])
     }
   }))
