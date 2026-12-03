@@ -45,7 +45,7 @@ Other pages describe these parts of the file:
 days = 7
 ```
 
-`days` is the retention period: `cleanup` removes the store of a run at the executor when the run ended at least this many days ago ([Cleanup](executors.md#cleanup)). The table is optional, and without it the period is 7 days. The value is a number above zero, and it can be a part of a day: `0.5` is 12 hours. The period is read from the file at each `cleanup`, so a change also holds for the runs that exist. The table has no other key.
+`days` is the retention period: `cleanup` removes the store of a run at the executor when the run ended at least this many days ago ([Cleanup](executors.md#cleanup)). The table is optional, and without it the period is 7 days. The value is a number above zero, and it can be a part of a day: `0.5` is 12 hours. The period is read from the file at each `cleanup` and at the start of each `watch`, so a change also holds for the runs that exist. The table has no other key.
 
 ## The workspace
 
@@ -54,6 +54,7 @@ days = 7
 ```text
 ~/.ultrafuzz/
   ultrafuzz.toml
+  automatic-cleanup.json      the answer about automatic cleanup, when one was given
   prompts/v2/<profile>/
   runs/<run-id>/run.json      the run record
   runs/<run-id>/staging/      what was sent to the worker

@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { join, resolve } from "node:path"
 import { Clock, Deferred, Effect, FileSystem, Layer, Option } from "effect"
 import { FirstRetryDelayMs, HostEnvironment } from "../src/engine"
-import { type Executor, ExecutorFailure, ExecutorRegistry, type Observation, type StoreIdentity } from "../src/executor"
+import { CredentialsNotFound, type Executor, ExecutorFailure, ExecutorRegistry, type Observation, type StoreIdentity } from "../src/executor"
 import { signalExitCode, type StopSignal } from "../src/runtime"
 import { exitCode, Subprocess } from "../src/subprocess"
 import type { ExecutorName, RunRecord } from "../src/types"
@@ -1327,6 +1327,35 @@ live("cleanup ends with code 1 only when the removal of a selected run failed: a
     expect((yield* Effect.provide(cli(home, "cleanup"), storesThat({ inspectStore: lastIsGone }).layer)).code).toBe(0)
   }))
 
+live("cleanup without Modal credentials leaves the Modal runs with one line on stderr, removes the Docker store and ends with code 0", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const onModal = (run: string): RunRecord => ({
+      ...oldRun(home, { id: run }),
+      executor: { name: "modal", app: "ultrafuzz", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, volume_name: run, runtime_id: "sb-1", volume_id: "vo-1" }
+    })
+    yield* writeRecord(home, onModal(id))
+    yield* writeRecord(home, oldRun(home, { id: second }))
+    yield* writeRecord(home, onModal(third))
+    const withoutCredentials = Effect.fail(new ExecutorFailure({ cause: new CredentialsNotFound({ message: "Modal credentials were not found." }) }))
+    const stores = storesThat({ inspectStore: (record) => record.executor.name === "modal" ? withoutCredentials : Effect.succeed(Option.some(volumeOf(record.id))) })
+    const pass = yield* Effect.provide(cli(home, "cleanup"), stores.layer)
+    expect(pass).toEqual({
+      code: 0,
+      err: "The credentials of the modal executor were not found. Cleanup leaves the runs of that executor as they are.\n",
+      out: [
+        `${id}  baseline  kept: the credentials of the executor were not found`,
+        `${second}  baseline  deleted docker-volume ultrafuzz-${second}`,
+        `${third}  baseline  kept: the credentials of the executor were not found`,
+        "Cleanup. Retention period in days: 7. Selected: 3. Deleted: 1. Absent: 0. Kept: 2. Failed: 0. Not old enough: 0.",
+        ""
+      ].join("\n")
+    })
+    expect(stores.asked).toEqual([`inspect ${id}`, `inspect ${second}`, `remove ${second}`])
+    const registry = yield* registryAt(home)
+    expect([(yield* registry.read(id)).cleanup, (yield* registry.read(second)).cleanup?.state, (yield* registry.read(third)).cleanup]).toEqual([undefined, "deleted", undefined])
+  }))
+
 const ENVELOPE_OF_A_RUN = ["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"]
 
 live("after cleanup removed the store of a run that was not collected, status says so once and asks no executor, collect and wait fail, and watch and recover leave the run alone", () =>
@@ -1378,4 +1407,95 @@ live("after cleanup removed the store of a collected run, the report stays where
     expect(yield* fs.readFileString(reportOf(home))).toBe("# Report\n")
     expect(yield* cli(home, "watch", "--once")).toEqual({ code: 0, err: "", out: "No runs to watch.\n" })
     expect(Object.keys(JSON.parse((yield* cli(home, "collect", id, "--json")).out))).toEqual(ENVELOPE_OF_A_RUN)
+  }))
+
+const decided = (home: string, decision: "accepted" | "declined") =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.writeFileString(
+      join(home, "automatic-cleanup.json"),
+      JSON.stringify({ schema: "ultrafuzz.automatic-cleanup.v2", decision, decided_at: "2026-11-01T00:00:00.000Z", timer: null })
+    ))
+
+const IN_USE: Executor["removeStore"] = ({ expected }) => Effect.succeed([{ kind: expected.kind, name: expected.name, id: expected.id, outcome: "retained", error: "volume is in use" }])
+
+const FIELDS_OF_A_WATCH_EVENT = ["schema", "type", "at", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "label", "repository"]
+
+live("watch removes nothing without an accepted decision, and with one it prints a line for each removed store and each failed removal, as text and as JSON, which change neither its summary nor its exit code", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, oldRun(home, { id }))
+    yield* writeRecord(home, oldRun(home, { id: second, label: "nightly" }))
+    const stores = storesThat({ removeStore: (removal) => removal.record.id === second ? IN_USE(removal) : Effect.succeed([{ kind: "docker-volume", name: removal.expected.name, id: removal.expected.id, outcome: "deleted" }]) })
+    const watch = (...flags: ReadonlyArray<string>) => Effect.provide(cli(home, "watch", "--once", ...flags), stores.layer)
+    const nothingToWatch = { code: 0, err: "", out: "No runs to watch.\n" }
+    expect(yield* watch()).toEqual(nothingToWatch)
+    yield* decided(home, "declined")
+    expect(yield* watch()).toEqual(nothingToWatch)
+    expect(stores.asked).toEqual([])
+    yield* decided(home, "accepted")
+    expect(yield* watch()).toEqual({
+      code: 0,
+      err: "",
+      out: [
+        `${id}  baseline  ${repository}  store removed: docker-volume ultrafuzz-${id}`,
+        `${second}  nightly  ${repository}  store removal failed: volume is in use`,
+        "No runs to watch.",
+        ""
+      ].join("\n")
+    })
+    expect(stores.asked).toEqual([`inspect ${id}`, `remove ${id}`, `inspect ${second}`, `remove ${second}`])
+    yield* writeRecord(home, oldRun(home, { id: third, collection: NOT_COLLECTED }))
+    const json = yield* watch("--label", "of-no-run", "--json")
+    const [failed, removed, summary] = linesOf(json.out)
+    const store = { kind: "docker-volume", name: `ultrafuzz-${third}`, id: `ultrafuzz-${third}@2026-11-03T12:00:00Z` }
+    expect([json.code, json.err]).toEqual([0, ""])
+    expect(failed).toEqual({
+      schema: "ultrafuzz.watch.v2",
+      type: "store_removal_failed",
+      at: expect.stringMatching(ISO_TIME),
+      id: second,
+      state: "finished",
+      status: "succeeded",
+      end: "completed",
+      executor: "docker",
+      collection: "collected",
+      publication: "disabled",
+      package_path: packageOf(home),
+      report_path: reportOf(home),
+      pr_url: null,
+      label: "nightly",
+      repository,
+      store: { kind: "docker-volume", name: `ultrafuzz-${second}`, id: `ultrafuzz-${second}@2026-11-03T12:00:00Z` },
+      error: "volume is in use"
+    })
+    expect(removed).toMatchObject({ schema: "ultrafuzz.watch.v2", type: "store_removed", at: expect.stringMatching(ISO_TIME), id: third, collection: "pending", store, report_lost: true })
+    expect([Object.keys(removed), Object.keys(failed)]).toEqual([[...FIELDS_OF_A_WATCH_EVENT, "store", "report_lost"], [...FIELDS_OF_A_WATCH_EVENT, "store", "error"]])
+    expect(summary).toMatchObject({ type: "summary", total: 0, settled: 0, failed: 0, not_settled: 0, runs: [] })
+    expect((yield* Effect.provide(cli(home, "watch", third, "--once"), stores.layer)).out).toBe([
+      `${second}  nightly  ${repository}  store removal failed: volume is in use`,
+      "Summary. Runs: 1. With a report: 0. Settled: 1. Watch failures: 0. Not settled: 0.",
+      `${third}  baseline  ${repository}  succeeded (completed)  no report`,
+      ""
+    ].join("\n"))
+  }))
+
+live("watch without Modal credentials leaves the old Modal runs with one line on stderr, removes the Docker store and ends with code 0", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* decided(home, "accepted")
+    yield* writeRecord(home, {
+      ...oldRun(home, { id }),
+      executor: { name: "modal", app: "ultrafuzz", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, volume_name: id, runtime_id: "sb-1", volume_id: "vo-1" }
+    })
+    yield* writeRecord(home, oldRun(home, { id: second }))
+    const withoutCredentials = Effect.fail(new ExecutorFailure({ cause: new CredentialsNotFound({ message: "Modal credentials were not found." }) }))
+    const stores = storesThat({ inspectStore: (record) => record.executor.name === "modal" ? withoutCredentials : Effect.succeed(Option.some(volumeOf(record.id))) })
+    expect(yield* Effect.provide(cli(home, "watch", "--once"), stores.layer)).toEqual({
+      code: 0,
+      err: "The credentials of the modal executor were not found. Cleanup leaves the runs of that executor as they are.\n",
+      out: `${second}  baseline  ${repository}  store removed: docker-volume ultrafuzz-${second}\nNo runs to watch.\n`
+    })
+    expect(stores.asked).toEqual([`inspect ${id}`, `inspect ${second}`, `remove ${second}`])
+    const registry = yield* registryAt(home)
+    expect([(yield* registry.read(id)).cleanup, (yield* registry.read(second)).cleanup?.state]).toEqual([undefined, "deleted"])
   }))

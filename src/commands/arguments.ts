@@ -42,6 +42,10 @@ export const executorName = oneOf({ flag: "--executor", names: EXECUTORS, decode
 
 export const harnessName = oneOf({ flag: "--harness", names: HARNESSES, decode: Schema.decodeUnknownOption(Harness) })
 
+const TIMER_ACTIONS = ["install", "remove"] as const
+
+export const timerAction = oneOf({ flag: "--timer", names: TIMER_ACTIONS, decode: Schema.decodeUnknownOption(Schema.Literals(TIMER_ACTIONS)) })
+
 export const runId = Effect.fn("Arguments.runId")(function*(id: string) {
   if (!isRunId(id)) return yield* invalidRunId(id)
   return id

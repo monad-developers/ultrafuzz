@@ -4,6 +4,7 @@ import { DockerCli } from "./docker-cli"
 import { ExecutorFailure, ExecutorRegistry } from "./executor"
 import { Git } from "./git"
 import { GitHubCli } from "./github"
+import { HostTimer } from "./host-timer"
 import { Publisher } from "./publish"
 import { Subprocess } from "./subprocess"
 
@@ -21,6 +22,6 @@ const executorsOfThisMachine = ExecutorRegistry.loadedOnceBy((name) =>
 const hostTools = Layer.provideMerge(Layer.mergeAll(DockerCli.layer, Git.layer, GitHubCli.layer), Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
 
 export const applicationLayer = Layer.provideMerge(
-  Layer.mergeAll(executorsOfThisMachine, Publisher.layer),
+  Layer.mergeAll(executorsOfThisMachine, Publisher.layer, HostTimer.layer),
   hostTools
 )

@@ -8,6 +8,7 @@ import {
   admitStagedInputs,
   type CancelAnswer,
   COMPLETION_RECORD_SLACK_SECONDS,
+  CredentialsNotFound,
   type Executor,
   ExecutorFailure,
   type ExecutorRefused,
@@ -172,7 +173,7 @@ class ModalRequestFailed extends Schema.TaggedError<ModalRequestFailed>()("Modal
 
 type SdkFailure = ModalObjectNotFound | UntranslatedGrpcFailure | SandboxFileNotFound | SandboxFileTooLarge | ModalRequestFailed
 
-type Failure = SdkFailure | ModalFailure | StoredRecordUnusable | ExecutorRefused | FileSystemFailure
+type Failure = SdkFailure | ModalFailure | CredentialsNotFound | StoredRecordUnusable | ExecutorRefused | FileSystemFailure
 
 const asExecutorFailure = Effect.mapError((cause: Failure) => new ExecutorFailure({ cause }))
 
@@ -370,14 +371,17 @@ export const makeModalExecutor = Effect.gen(function*() {
 
   const removedQuietly = (path: string): Effect.Effect<void> => Effect.ignore(Effect.timeoutOption(fs.remove(path, { force: true }), LOCAL_CLEANUP_TIMEOUT))
 
-  const clientWithCredentials: Effect.Effect<ModalClient, ModalFailure> = Effect.suspend(() =>
+  const clientWithCredentials: Effect.Effect<ModalClient, ModalFailure | CredentialsNotFound> = Effect.suspend(() =>
     checked.client === undefined
       ? Effect.flatMap(sdk.client, (client) => {
         const profile = client.profile
         if (!(profile.tokenId && profile.tokenSecret) && !(profile.oauthRefreshToken && profile.oauthClientId)) {
-          return Effect.fail(failed(
-            "Modal credentials were not found. Set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET, or run `modal token new` to write them to ~/.modal.toml. To run on this machine instead, use --executor docker."
-          ))
+          return Effect.fail(
+            new CredentialsNotFound({
+              message:
+                "Modal credentials were not found. Set MODAL_TOKEN_ID and MODAL_TOKEN_SECRET, or run `modal token new` to write them to ~/.modal.toml. To run on this machine instead, use --executor docker."
+            })
+          )
         }
         checked.client = client
         return Effect.succeed(client)

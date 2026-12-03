@@ -223,6 +223,29 @@ timed("a record that cannot be read does not stop the pass: one line names it, a
     expect(yield* fs.readFileString(join(home, "runs", second, "run.json"))).toBe('{"schema":')
   }))
 
+timed("a pass that gets the set of the runs that earlier passes worked on leaves those runs out and adds each run that it works on, whatever the outcome, also a run whose record cannot be read", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, home, retention } = yield* workspaceWith([ended(first), ended(second, { finished_at: null }), ended(third), ended(fourth, { finished_at: ago(DAY) })])
+    yield* fs.writeFileString(join(home, "runs", third, "run.json"), '{"schema":')
+    const attempted = new Set([first])
+    const earlier = yield* printedBy(retention.cleanup({ dryRun: false, attempted }))
+    expect([outcomes(earlier.value.selected), earlier.value.not_old_enough, earlier.lines.length, docker.asked]).toEqual([[[second, "kept"]], 1, 1, []])
+    expect([...attempted]).toEqual([first, second, third])
+    const later = yield* printedBy(retention.cleanup({ dryRun: false, attempted }))
+    expect([later.value.selected, later.value.not_old_enough, later.lines]).toEqual([[], 1, []])
+    expect(outcomes((yield* retention.cleanup({ dryRun: false })).selected)).toEqual([[first, "deleted"], [second, "kept"]])
+  }))
+
+timed("a pass looks at the stop request of its caller before each run: the run in work is completed, and the runs after it are left for the next pass", () =>
+  Effect.gen(function*() {
+    const { docker, registry, retention } = yield* workspaceWith([ended(first), ended(second), ended(third)])
+    const result = yield* retention.cleanup({ dryRun: false, stopRequested: Effect.sync(() => docker.asked.length > 0) })
+    expect(outcomes(result.selected)).toEqual([[first, "deleted"]])
+    expect(docker.asked).toEqual([`inspect ${first}`, `remove ${first} ultrafuzz-${first}@${VOLUME_CREATED_AT}`])
+    expect([(yield* registry.read(first)).cleanup?.state, (yield* registry.read(second)).cleanup]).toEqual(["deleted", undefined])
+  }))
+
 const NOT_ENDED = { status: "pending", end: null, exit_code: null, finished_at: null, collection: { state: "pending", path: null, report: null } } as const
 
 const UNRECORDED = { status: "failed", exit_code: null, unrecorded: true, error: "Worker exited without a completion record; retained outputs will be collected." } as const
@@ -780,6 +803,28 @@ timed("on the Docker and the Modal executor, a store that was made again under t
     expect([docker.volumes.has(DOCKER_NAME), modal.stores.has(MODAL_RUN), modal.deletesById]).toEqual([true, true, []])
     expect((yield* registry.read(DOCKER_RUN)).cleanup).toMatchObject({ state: "failed", deleted_at: null, resources: [{ outcome: "deleted" }, { outcome: "retained" }] })
     expect((yield* registry.read(MODAL_RUN)).cleanup).toMatchObject({ state: "failed", deleted_at: null, resources: [{ outcome: "retained" }] })
+  }))
+
+const LATER_MODAL_RUN = "20261130-120000-0badc0de"
+
+const LEFT_WITHOUT_CREDENTIALS = "The credentials of the modal executor were not found. Cleanup leaves the runs of that executor as they are."
+
+timed("without Modal credentials, a dry run and a pass leave every old Modal run with one line on stderr, write nothing to their records, send Modal no request, and the pass still removes the Docker store", () =>
+  Effect.gen(function*() {
+    const { docker, home, modal, ofModal, registry, retention } = yield* onRealExecutors
+    yield* writeRecord(home, { ...ofModal, id: LATER_MODAL_RUN, executor: { ...ofModal.executor, volume_name: LATER_MODAL_RUN } })
+    modal.profile = {}
+    const before = [yield* textOfRecord(home, MODAL_RUN), yield* textOfRecord(home, LATER_MODAL_RUN)]
+    const left = [[MODAL_RUN, "kept", "the credentials of the executor were not found", undefined], [LATER_MODAL_RUN, "kept", "the credentials of the executor were not found", undefined]]
+    const dry = yield* printedBy(retention.cleanup({ dryRun: true }))
+    expect(dry.value.selected.map((run) => [run.id, run.outcome, run.reason, run.error])).toEqual([[DOCKER_RUN, "would-delete", undefined, undefined], ...left])
+    expect(dry.lines).toEqual([LEFT_WITHOUT_CREDENTIALS])
+    const pass = yield* printedBy(retention.cleanup({ dryRun: false }))
+    expect(pass.value.selected.map((run) => [run.id, run.outcome, run.reason, run.error])).toEqual([[DOCKER_RUN, "deleted", undefined, undefined], ...left])
+    expect(pass.lines).toEqual([LEFT_WITHOUT_CREDENTIALS])
+    expect([docker.volumes.has(DOCKER_NAME), modal.stores.has(MODAL_RUN), modal.deletesById, modal.volumeRequests, modal.lookups]).toEqual([false, true, [], [], []])
+    expect([yield* textOfRecord(home, MODAL_RUN), yield* textOfRecord(home, LATER_MODAL_RUN)]).toEqual(before)
+    expect((yield* registry.read(DOCKER_RUN)).cleanup?.state).toBe("deleted")
   }))
 
 timed("a Modal run from before the Volume ID was recorded is kept with the reason, by the dry run and by the pass, and Modal is not asked", () =>
