@@ -1009,6 +1009,23 @@ live("a home of Codex that the harness replaced by a link is not followed: the f
     expect(yield* completionOf(staged)).toEqual(record)
   }), 20_000)
 
+live("a worker on a ChatGPT subscription that is killed while the harness runs does not take the login file back: the file stays in the run store, and there is no completion record", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const subprocess = yield* Subprocess
+    const staged = yield* codexOnChatGpt(({ root, raw }) => [`echo $$ > '${raw}/harness.pid'`, `: > '${root}/ready'`, "sleep 30"])
+    const env = { PATH: `${staged.bin}:${dirname(process.execPath)}:/usr/bin:/bin`, [LOGIN_VARIABLE]: LOGIN }
+    const worker = yield* subprocess.spawn([process.execPath, WORKER_ENTRY, "--root", staged.root], { env, cwd: staged.root })
+    yield* untilThere(join(staged.root, "ready"))
+    const harness = yield* harnessProcess(staged.raw)
+    yield* Effect.sync(() => process.kill(worker.pid, "SIGKILL"))
+    expect(yield* worker.exited).toEqual({ _tag: "Signaled", signal: "SIGKILL" })
+    yield* Effect.sync(() => process.kill(-harness, "SIGKILL"))
+    while (isRunning(harness)) yield* Effect.sleep(10)
+    expect(yield* fs.readFileString(join(staged.root, LOGIN_BELOW_ROOT))).toBe(LOGIN)
+    expect(yield* isThere(join(staged.root, "complete.json"))).toBe(false)
+  }), 20_000)
+
 live("a worker on a ChatGPT subscription that ends on a refused heartbeat write, without a completion record, has removed the login file all the same", () =>
   Effect.gen(function*() {
     const staged = yield* codexOnChatGpt(({ root }) => [`until mkdir '${root}/run.json' 2>/dev/null; do rm -f '${root}/run.json'; done`, "sleep 30"])
