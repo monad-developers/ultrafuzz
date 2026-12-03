@@ -1,168 +1,162 @@
-/** Keep this equal to the version in package.json. A test checks it. */
-export const VERSION = "0.2.0-experimental";
-export const HARNESSES = ["claude-code", "opencode", "codex"] as const;
-export type Harness = (typeof HARNESSES)[number];
+import { Schema, type Types } from "effect"
 
-export const EXECUTORS = ["docker", "modal"] as const;
-export type ExecutorName = (typeof EXECUTORS)[number];
+export const VERSION = "0.2.0-experimental"
 
-export interface RepositoryConfig {
-  url: string;
-  /** Optional: only needed for runs launched with publication enabled. */
-  results_repository?: string;
-  scope?: string;
-  /** Optional commit, tag or branch to audit. Without it the default branch is cloned. */
-  revision?: string;
+export const HARNESSES = ["claude-code", "opencode", "codex"] as const
+export const Harness = Schema.Literals(HARNESSES)
+export type Harness = typeof Harness.Type
+
+export const EXECUTORS = ["docker", "modal"] as const
+export const ExecutorName = Schema.Literals(EXECUTORS)
+export type ExecutorName = typeof ExecutorName.Type
+
+export const RunId = Schema.String.check(Schema.isPattern(/^\d{8}-\d{6}-[a-f0-9]{8}$/))
+export type RunId = typeof RunId.Type
+export const isRunId = Schema.is(RunId)
+
+export const SIMPLE_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+export const GITHUB_OWNER_AND_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/
+export const ENVIRONMENT_VARIABLE_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/
+
+type Untransformed<S extends Schema.Constraint> = [S["Type"]] extends [S["Encoded"]] ? ([S["Encoded"]] extends [S["Type"]] ? S : never) : never
+
+export const checked = <S extends Schema.Constraint>(schema: Untransformed<S>) => {
+  const conforms = Schema.is(schema)
+  return (stored: unknown): stored is Types.DeepMutable<S["Type"]> => conforms(stored)
 }
 
-/** Settings every executor shares. The timeout covers continuation and export time. */
-export interface ExecutorResources {
-  cpu: number;
-  memory_mib: number;
-  timeout_seconds: number;
-  image?: string;
-}
-export type DockerConfig = ExecutorResources;
-export interface ModalConfig extends ExecutorResources {
-  app: string;
-  environment?: string;
+export const ExecutorResources = Schema.Struct({
+  cpu: Schema.Finite,
+  memory_mib: Schema.Finite,
+  timeout_seconds: Schema.Finite,
+  image: Schema.optional(Schema.String)
+})
+export type ExecutorResources = typeof ExecutorResources.Type
+
+const ExecutorHandles = {
+  ...ExecutorResources.fields,
+  volume_name: Schema.String,
+  runtime_id: Schema.NullOr(Schema.String)
 }
 
-export interface Config {
-  defaults: { executor: ExecutorName; harness: Harness; model: string; effort?: string; audit_profile: string };
-  /** Only the table of the selected executor is required. */
-  docker?: DockerConfig;
-  modal?: ModalConfig;
-  openrouter: { key_env: string };
-  repositories: Record<string, RepositoryConfig>;
-}
+export const ExecutorRecord = Schema.Union([
+  Schema.Struct({ ...ExecutorHandles, name: Schema.Literal("modal"), app: Schema.String, environment: Schema.optional(Schema.String) }),
+  Schema.Struct({ ...ExecutorHandles, name: Schema.Literal("docker"), container_name: Schema.String })
+])
+export type ExecutorRecord = Types.DeepMutable<typeof ExecutorRecord.Type>
 
-export interface Profile {
-  name: string;
-  description: string;
-  harnesses: Harness[];
-  available: boolean;
-  requires_properties?: boolean;
-  directory: string;
-}
+export const InputRecord = Schema.Struct({
+  name: Schema.String,
+  path: Schema.String,
+  sha256: Schema.String,
+  source_run: Schema.optional(Schema.String)
+})
+export type InputRecord = Types.DeepMutable<typeof InputRecord.Type>
 
-export interface InputRecord {
-  name: string;
-  path: string;
-  sha256: string;
-  source_run?: string;
-}
+export const Usage = Schema.Struct({
+  input_tokens: Schema.NullOr(Schema.Finite),
+  output_tokens: Schema.NullOr(Schema.Finite),
+  cost_usd: Schema.NullOr(Schema.Finite),
+  cost_provenance: Schema.String
+})
+export type Usage = Types.DeepMutable<typeof Usage.Type>
 
-export interface Usage {
-  input_tokens: number | null;
-  output_tokens: number | null;
-  cost_usd: number | null;
-  cost_provenance: string;
-}
+const HarnessEnd = Schema.Literals(["completed", "error", "timeout"])
+export type HarnessEnd = typeof HarnessEnd.Type
 
-export interface Continuation {
-  trigger: "missing-report";
-  sent_at: string;
-  minutes_left: number;
-  exit_code: number | null;
-  report_after: boolean;
-  /** How the first harness call ended. `end` and `exit_code` of the record describe the last call. Absent in older records. */
-  initial_end?: "completed" | "error" | "timeout";
-  initial_exit_code?: number | null;
-}
+export const Continuation = Schema.Struct({
+  trigger: Schema.Literal("missing-report"),
+  sent_at: Schema.String,
+  minutes_left: Schema.Finite,
+  exit_code: Schema.NullOr(Schema.Finite),
+  report_after: Schema.Boolean,
+  initial_end: Schema.optional(HarnessEnd),
+  initial_exit_code: Schema.optional(Schema.NullOr(Schema.Finite))
+})
+export type Continuation = Types.DeepMutable<typeof Continuation.Type>
 
-export interface RunRecord {
-  schema: "ultrafuzz.run.v2";
-  id: string;
-  label: string;
-  ultrafuzz_version: string;
-  source: { repository: string; commit: string; scope?: string };
-  profile: { name: string; sha256: string };
-  harness: { name: Harness; version?: string; model: string; effort?: string };
-  state: "prepared" | "launching" | "running" | "finished";
-  status: "pending" | "succeeded" | "failed";
-  end: "completed" | "error" | "timeout" | "cancelled" | "lost" | null;
-  exit_code: number | null;
-  created_at: string;
-  started_at: string | null;
-  finished_at: string | null;
-  last_observed_at: string | null;
-  /** Host-owned. Since when the platform has not known a run that the host holds as running. Absent or null when it knows the run. */
-  unknown_since?: string | null;
-  /**
-   * Host-owned. True when the host ended the run without the worker's completion record. A later `status`
-   * asks the executor again, and uses the record if it is there then.
-   */
-  unrecorded?: boolean;
-  session_id: string | null;
-  continuation: Continuation | null;
-  inputs: InputRecord[];
-  omitted: Array<{ path: string; reason: string }>;
-  redactions?: number;
-  usage: Usage;
-  executor: ExecutorRecord;
-  collection: Collection;
-  publication: {
-    /** "disabled" is the normal state of a local-only run. */
-    state: "disabled" | "pending" | "published" | "failed";
-    repository: string | null;
-    branch: string;
-    path: string;
-    pr_url: string | null;
-    error?: string;
-  };
-  error?: string;
-}
+export const Collection = Schema.Struct({
+  state: Schema.Literals(["pending", "collected", "failed"]),
+  path: Schema.NullOr(Schema.String),
+  report: Schema.NullOr(Schema.String),
+  error: Schema.optional(Schema.String)
+})
+export type Collection = Types.DeepMutable<typeof Collection.Type>
 
-/** Local collection outcome. It is kept apart from the optional publication outcome. */
-export interface Collection {
-  state: "pending" | "collected" | "failed";
-  /**
-   * Absolute local directory of the collected package, once one exists.
-   * "collected" with a null path means that the run never reached the executor, so nothing exists to collect.
-   */
-  path: string | null;
-  /** Absolute local path of a nonempty report.md inside the package, or null. */
-  report: string | null;
-  error?: string;
-}
+const Publication = Schema.Struct({
+  state: Schema.Literals(["disabled", "pending", "published", "failed"]),
+  repository: Schema.NullOr(Schema.String),
+  branch: Schema.String,
+  path: Schema.String,
+  pr_url: Schema.NullOr(Schema.String),
+  error: Schema.optional(Schema.String)
+})
 
-/** Resolved resources and stable handles of the executor that owns a run. */
-interface ExecutorHandles extends ExecutorResources {
-  /** The per-run durable store: a Modal Volume or a named Docker volume. */
-  volume_name: string;
-  /** Modal sandbox ID or Docker container ID. It is null until the executor reports it. */
-  runtime_id: string | null;
-}
-export type ExecutorRecord =
-  | (ExecutorHandles & { name: "modal"; app: string; environment?: string })
-  | (ExecutorHandles & { name: "docker"; container_name: string });
+const HostOwnedRunFields = Schema.Struct({
+  unknown_since: Schema.optional(Schema.NullOr(Schema.String)),
+  unrecorded: Schema.optional(Schema.Boolean)
+})
 
-// This file is staged in the per-run durable store. Credentials are never part of it.
-export interface WorkerJob {
-  record: RunRecord;
-  deadline_at: string;
-  workspace: string;
-  output_dir: string;
-  profile_dir: string;
-  reference_dir: string;
-  prompt_path: string;
+export const RunRecord = Schema.Struct({
+  schema: Schema.Literal("ultrafuzz.run.v2"),
+  id: RunId,
+  label: Schema.String,
+  ultrafuzz_version: Schema.String,
+  source: Schema.Struct({ repository: Schema.String, commit: Schema.String, scope: Schema.optional(Schema.String) }),
+  profile: Schema.Struct({ name: Schema.String, sha256: Schema.String }),
+  harness: Schema.Struct({ name: Harness, version: Schema.optional(Schema.String), model: Schema.String, effort: Schema.optional(Schema.String) }),
+  state: Schema.Literals(["prepared", "launching", "running", "finished"]),
+  status: Schema.Literals(["pending", "succeeded", "failed"]),
+  end: Schema.NullOr(Schema.Literals([...HarnessEnd.literals, "cancelled", "lost"])),
+  exit_code: Schema.NullOr(Schema.Finite),
+  created_at: Schema.String,
+  started_at: Schema.NullOr(Schema.String),
+  finished_at: Schema.NullOr(Schema.String),
+  last_observed_at: Schema.NullOr(Schema.String),
+  ...HostOwnedRunFields.fields,
+  session_id: Schema.NullOr(Schema.String),
+  continuation: Schema.NullOr(Continuation),
+  inputs: Schema.Array(InputRecord),
+  omitted: Schema.Array(Schema.Struct({ path: Schema.String, reason: Schema.String })),
+  redactions: Schema.optional(Schema.Finite),
+  usage: Usage,
+  executor: ExecutorRecord,
+  collection: Collection,
+  publication: Publication,
+  error: Schema.optional(Schema.String)
+})
+export type RunRecord = Types.DeepMutable<typeof RunRecord.Type>
+
+export const WorkerJob = Schema.Struct({
+  record: RunRecord,
+  deadline_at: Schema.String,
+  workspace: Schema.String,
+  output_dir: Schema.String,
+  profile_dir: Schema.String,
+  reference_dir: Schema.String,
+  prompt_path: Schema.String
+})
+export type WorkerJob = Types.DeepMutable<typeof WorkerJob.Type>
+
+export interface LaunchInput {
+  readonly name: string
+  readonly path?: string | undefined
+  readonly repository?: string | undefined
+  readonly revision?: string | undefined
 }
 
 export interface LaunchOptions {
-  repository: string;
-  label: string;
-  audit_profile?: string;
-  executor?: ExecutorName;
-  /** Commit, tag or branch to audit; overrides the repository's configured revision. */
-  revision?: string;
-  /** Publication is off unless this is true. */
-  publish?: boolean;
-  harness?: Harness;
-  model?: string;
-  effort?: string;
-  properties?: string;
-  key_env?: string;
-  inputs?: Array<{ name: string; path?: string; repository?: string; revision?: string }>;
-  timeout_seconds?: number;
+  readonly repository: string
+  readonly label: string
+  readonly audit_profile?: string | undefined
+  readonly executor?: ExecutorName | undefined
+  readonly revision?: string | undefined
+  readonly publish?: boolean | undefined
+  readonly harness?: Harness | undefined
+  readonly model?: string | undefined
+  readonly effort?: string | undefined
+  readonly properties?: string | undefined
+  readonly key_env?: string | undefined
+  readonly inputs?: ReadonlyArray<LaunchInput> | undefined
+  readonly timeout_seconds?: number | undefined
 }

@@ -15,9 +15,14 @@ jobs:
           bun-version: 1.4.4
       - run: bun install --frozen-lockfile
       - run: bun run check
-      # The tests import the source. This step runs the built command line, which every command in the README and in docs/ uses. It stays offline.
       - run: bun dist/cli.js --version && bun dist/cli.js --home "$RUNNER_TEMP/uf" init && bun dist/cli.js --home "$RUNNER_TEMP/uf" profiles
-  # The Docker executor against a real Docker Engine. No model is called and no secret is used.
+      - run: |
+          mkdir "$RUNNER_TEMP/bare" && cp -r dist profiles "$RUNNER_TEMP/bare/" && cd "$RUNNER_TEMP/bare"
+          if bun --no-install -e 'await import("modal")' 2>/dev/null; then echo "This folder can load the modal package, so the step proves nothing."; exit 1; fi
+          bun --no-install dist/cli.js --version
+          bun --no-install dist/cli.js --home "$RUNNER_TEMP/bare-home" init
+          bun --no-install dist/cli.js --home "$RUNNER_TEMP/bare-home" profiles
+          bun --no-install dist/cli.js --home "$RUNNER_TEMP/bare-home" list
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 45

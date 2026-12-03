@@ -1,7 +1,3 @@
-# Test image for the Docker integration test. It is not the worker image.
-# It has Bun, Git and a fake OpenCode command, so a run calls no model and needs no real key.
-# The Docker executor builds it the same way as the real Dockerfile: the build
-# context holds this file, dist/worker.js and plugins/.
 FROM oven/bun:1.4.4-slim
 
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates git \
@@ -11,15 +7,10 @@ RUN useradd --create-home --uid 10001 --shell /usr/sbin/nologin ultrafuzz
 
 COPY <<'EOF' /usr/local/bin/opencode
 #!/bin/sh
-# Fake OpenCode CLI for tests. It reads the prompt, prints JSON events and writes files.
-# The model name selects the behaviour: a name with "slow" waits for a stop signal.
-# Like the real command, every call appends to a log in the home directory. A call as another user
-# leaves a file that the next call cannot open.
 mkdir -p "$HOME/.local/share/opencode/log" && echo "$1 as $(id -u)" >> "$HOME/.local/share/opencode/log/opencode.log" || { echo "cannot write the log" >&2; exit 13; }
 if [ "$1" = "--version" ]; then echo "0.0.0-test"; exit 0; fi
 session="ses_dockertest"
 database="$XDG_DATA_HOME/opencode/opencode.db"
-# Like the real command, "export" opens the database for writing, as the user of the harness, after the worker has read it.
 if [ "$1" = "export" ]; then
   DATABASE="$database" SESSION="$2" bun -e '
     const { Database } = require("bun:sqlite");
@@ -39,16 +30,13 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 cat > /dev/null
-# The worker sets HOME to <run root>/state/home.
 raw="$HOME/../../outputs/raw"
-# Write a script into a directory and run it from there. Tools of a real audit run from the workspace and from the home.
 executes() {
   printf '#!/bin/sh\necho executed\n' > "$1/exec-check.sh" && chmod +x "$1/exec-check.sh" && [ "$("$1/exec-check.sh")" = "executed" ]
   status="$?"
   rm -f "$1/exec-check.sh"
   return "$status"
 }
-# Take a file lock. While it is held, a second holder must be refused.
 locks() {
   flock -n "$1" true || { echo "failed (not taken)"; return; }
   if flock "$1" flock -n "$1" true; then echo "failed (not exclusive)"; else echo "ok"; fi
@@ -70,14 +58,10 @@ case "$model" in
       echo
       ls
     } > "$raw/report.md"
-    # A link that points out of the outputs. Collection must drop it and record it.
     if ln -s /etc/hostname "$raw/outside-link"; then echo "Link: made" >> "$raw/report.md"; fi
-    # What the real command and its tools need from the file system of the run store.
     if executes "$PWD"; then echo "Exec in workspace: ok"; else echo "Exec in workspace: failed"; fi >> "$raw/report.md"
     if executes "$HOME"; then echo "Exec in home: ok"; else echo "Exec in home: failed"; fi >> "$raw/report.md"
     echo "Lock: $(locks "$HOME/lock-check" 2>&1)" >> "$raw/report.md"
-    # The session database, in the place and the journal mode of the real command, with the tables that the worker
-    # reads at the end. Its usage numbers differ from the event below, so the test can tell the two sources apart.
     mkdir -p "$XDG_DATA_HOME/opencode"
     echo "Database: $(DATABASE="$database" SESSION="$session" bun -e '
       const { Database } = require("bun:sqlite");
@@ -98,7 +82,6 @@ esac
 EOF
 RUN chmod 755 /usr/local/bin/opencode
 
-# The same lines as in the real Dockerfile. They prove that the build context holds the worker runtime.
 COPY dist/worker.js /opt/ultrafuzz/worker.js
 COPY plugins/ /opt/ultrafuzz/plugins/
 WORKDIR /run-data

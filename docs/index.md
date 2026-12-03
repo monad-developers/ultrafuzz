@@ -19,7 +19,6 @@ To follow and collect runs:
 
 - [Command line](cli.md): every command and option, and what the commands do when a step fails.
 - [Watch many runs](watch.md): the `watch` command.
-- [Dashboard](dashboard.md): the local web page of the `viewer` command.
 - [Completion and timeouts](completion.md): when a run ends and what its outcome fields mean.
 - [Result package](results.md): the files of a collected run, the size limits and redaction.
 - [Optional GitHub publication](publication.md): a pull request with the result package.
@@ -28,4 +27,4 @@ To judge and change this release:
 
 - [Security](security.md): credentials, limits and the other security notes.
 - [Status](status.md): what is tested, what is not done and what is not included.
-- [Development and tests](development.md): the checks, the two live tests and the CI workflows.
+- [Development and tests](development.md): the checks, the layout of the source with its internals pages, the two live tests and the CI workflows.

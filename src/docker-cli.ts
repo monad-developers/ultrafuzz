@@ -1,0 +1,99 @@
+import { absurd, Context, Effect, Layer, Schema } from "effect"
+import { environmentOfThisProcessWith, exitCode, type RunOutput, Subprocess, type SubprocessError } from "./subprocess"
+
+export type DockerArguments = readonly [verb: string, ...rest: ReadonlyArray<string>]
+
+type DockerStdout =
+  | { readonly _tag: "KeptInMemory" }
+  | { readonly _tag: "ShownOnStderr" }
+  | { readonly _tag: "File"; readonly file: string }
+  | { readonly _tag: "BoundedFile"; readonly file: string; readonly maxBytes: number }
+
+export interface DockerCommand {
+  readonly args: DockerArguments
+  readonly stdin?: string | { readonly file: string } | undefined
+  readonly stdout?: DockerStdout | undefined
+  readonly clientEnvironment?: Readonly<Record<string, string>> | undefined
+}
+
+export type DockerAnswer =
+  | { readonly _tag: "Exited"; readonly code: number; readonly stdout: string; readonly stderr: string }
+  | { readonly _tag: "OutputLimitReached"; readonly stderr: string }
+
+export class DockerCliFailure extends Schema.TaggedError<DockerCliFailure>()("DockerCliFailure", { message: Schema.String }) {}
+
+const failed = (message: string): DockerCliFailure => new DockerCliFailure({ message })
+
+const COMMAND_NOT_FOUND =
+  "The docker command was not found. Install Docker Engine and make sure docker is on PATH, or use another executor (--executor modal)."
+
+const DOCKER = "docker"
+const STDOUT_CHARACTERS_KEPT = 4 * 1024 * 1024
+const STDERR_CHARACTERS_KEPT = 64 * 1024
+const SIGNALED_EXIT_CODE = 1
+const KEPT_IN_MEMORY: DockerStdout = { _tag: "KeptInMemory" }
+
+const outputOf = (stdout: DockerStdout): RunOutput => {
+  switch (stdout._tag) {
+    case "KeptInMemory":
+      return { _tag: "Captured", stdoutTail: STDOUT_CHARACTERS_KEPT, stderrTail: STDERR_CHARACTERS_KEPT }
+    case "ShownOnStderr":
+      return { _tag: "ParentStderr" }
+    case "File":
+      return { _tag: "File", file: stdout.file, stderrTail: STDERR_CHARACTERS_KEPT }
+    case "BoundedFile":
+      return { _tag: "BoundedFile", file: stdout.file, limit: stdout.maxBytes, stderrTail: STDERR_CHARACTERS_KEPT }
+    default:
+      return absurd(stdout)
+  }
+}
+
+const inWordsOfTheClient = (failure: SubprocessError): DockerCliFailure => {
+  switch (failure._tag) {
+    case "SpawnError":
+      return failed(failure.code === "ENOENT" ? COMMAND_NOT_FOUND : failure.reason)
+    case "RedirectError":
+      return failed(failure.reason)
+    case "WriteError":
+    case "PipeError":
+      return failed(failure.message)
+    default:
+      return absurd(failure)
+  }
+}
+
+export class DockerCli extends Context.Service<DockerCli, {
+  readonly run: (command: DockerCommand) => Effect.Effect<DockerAnswer, DockerCliFailure>
+  readonly startAndLeaveRunning: (args: DockerArguments) => Effect.Effect<void, DockerCliFailure>
+}>()("ultrafuzz/DockerCli") {
+  static readonly layer = Layer.effect(
+    DockerCli,
+    Effect.gen(function*() {
+      const subprocess = yield* Subprocess
+
+      const run = Effect.fn("DockerCli.run")(function*(command: DockerCommand) {
+        const result = yield* subprocess.run([DOCKER, ...command.args], {
+          env: environmentOfThisProcessWith(command.clientEnvironment),
+          input: command.stdin,
+          output: outputOf(command.stdout ?? KEPT_IN_MEMORY),
+          group: "inherited"
+        })
+        const answer: DockerAnswer = result.cutoff === "output-limit-reached"
+          ? { _tag: "OutputLimitReached", stderr: result.stderr }
+          : {
+            _tag: "Exited",
+            code: exitCode(result.ending) ?? SIGNALED_EXIT_CODE,
+            stdout: result.stdout,
+            stderr: result.stderr
+          }
+        return answer
+      }, Effect.mapError(inWordsOfTheClient))
+
+      const startAndLeaveRunning = Effect.fn("DockerCli.startAndLeaveRunning")(function*(args: DockerArguments) {
+        yield* subprocess.detached([DOCKER, ...args], { env: environmentOfThisProcessWith(undefined) })
+      }, Effect.mapError(inWordsOfTheClient))
+
+      return DockerCli.of({ run, startAndLeaveRunning })
+    })
+  )
+}

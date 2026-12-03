@@ -1,6 +1,3 @@
-# The worker image. The Docker executor builds this file with docker build.
-# The Modal executor builds the same instructions on Modal, without a Docker
-# daemon on the host. Runtime inputs and model credentials are separate.
 FROM node:22.23.4-bookworm-slim
 
 ARG OPENCODE_VERSION=1.19.3
@@ -23,7 +20,6 @@ ARG RUSTUP_VERSION=1.28.2
 ARG RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd43c
 ARG RUST_TOOLCHAIN=1.85.0
 
-# python3-dev has the headers to build Python packages that have no wheel.
 RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential ca-certificates curl git git-lfs jq libssl3 libudev1 procps \
     python3 python-is-python3 python3-dev python3-venv ripgrep unzip zstd \
@@ -38,8 +34,6 @@ RUN npm install --global "bun@${BUN_VERSION}" "opencode-ai@${OPENCODE_VERSION}" 
     && test "$(codex --version)" = "codex-cli ${CODEX_VERSION}" \
     && test "$(bun --version)" = "${BUN_VERSION}"
 
-# The pinned tools are linux/amd64 builds. Verify the pinned upstream release
-# archive before installing its binaries (no mutable foundryup installer).
 RUN test "$(dpkg --print-architecture)" = amd64 \
     && curl --fail --location --retry 3 \
        "https://github.com/foundry-rs/foundry/releases/download/v${FOUNDRY_VERSION}/foundry_v${FOUNDRY_VERSION}_linux_amd64.tar.gz" \
@@ -49,9 +43,6 @@ RUN test "$(dpkg --print-architecture)" = amd64 \
     && rm /tmp/foundry.tar.gz \
     && forge --version
 
-# Optional security tools that reviewers may use; a run's prompt decides whether
-# to use them. Release archives are verified like Foundry. roundme has no binary
-# release, so it is built with a temporary pinned Rust toolchain that is removed.
 RUN curl --fail --location --retry 3 \
        "https://github.com/crytic/medusa/releases/download/v${MEDUSA_VERSION}/medusa-linux-x64.tar.gz" \
        --output /tmp/medusa.tar.gz \
@@ -70,7 +61,6 @@ RUN curl --fail --location --retry 3 \
     && rm /tmp/medusa.tar.gz /tmp/echidna.tar.gz /tmp/traverse.tar.gz \
     && medusa --version && echidna --version && test -x /usr/local/bin/sol2cg
 
-# "solc" is the command of solc-select: it runs the compiler version that "solc-select use" selected.
 RUN python3 -m venv /opt/sectools \
     && /opt/sectools/bin/pip install --no-cache-dir "slither-analyzer==${SLITHER_VERSION}" "solc-select==${SOLC_SELECT_VERSION}" \
     && ln -s /opt/sectools/bin/slither /opt/sectools/bin/crytic-compile /opt/sectools/bin/solc-select /opt/sectools/bin/solc /usr/local/bin/ \
@@ -88,7 +78,6 @@ RUN curl --fail --location --retry 3 \
     && test -x /usr/local/bin/roundme
 
 ARG RECON_VERSION=0.4.17
-# GitHub release asset digest, verified against Recon-Fuzz/recon-fuzzer v0.4.17.
 ARG RECON_SHA256=8b7c8bee2ff9da88ce5eada7f021b8c933f2c6c0d6c597e2171cef84cd9884de
 ARG RECON_GENERATE_VERSION=0.0.42
 RUN curl --fail --location --retry 3 \
@@ -104,12 +93,6 @@ RUN curl --fail --location --retry 3 \
     && ln -s /opt/sectools/bin/covg-eval /usr/local/bin/covg-eval \
     && covg-eval --help >/dev/null
 
-# Vyper compilers, as the official release binaries. "vyper" is 0.3.9: Slither
-# and crytic-compile in this image read the output of Vyper 0.3 only. The second
-# version is the latest stable release. Each installed version is at
-# /opt/vyper/<version>/vyper and on PATH as vyper-<version>. To use the other
-# version as "vyper" for one command, put its directory first:
-# PATH="/opt/vyper/0.4.3:$PATH" forge build
 ARG VYPER_VERSION=0.3.9
 ARG VYPER_COMMIT=66b96705
 ARG VYPER_SHA256=72470456d4e387950e58a3f5af97482c76cfe8753e5f7df63a50b3a9712e4fc8
@@ -135,9 +118,6 @@ RUN mkdir -p "/opt/vyper/${VYPER_VERSION}" "/opt/vyper/${VYPER_SECOND_VERSION}" 
     && test "$(vyper --version)" = "${VYPER_VERSION}+commit.${VYPER_COMMIT}" \
     && test "$("vyper-${VYPER_SECOND_VERSION}" --version)" = "${VYPER_SECOND_VERSION}+commit.${VYPER_SECOND_COMMIT}"
 
-# uv makes a Python environment for the project under review (uv venv, uv pip
-# install) and can download other Python versions. Test frameworks such as
-# titanoboa are not preinstalled: they must match the compiler of the project.
 ARG UV_VERSION=0.13.8
 ARG UV_SHA256=5acfd9177cfecf0bf87578f059728215ccc884388988f55f7a65041b57387d91
 RUN curl --fail --location --retry 3 \

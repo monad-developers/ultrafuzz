@@ -1,0 +1,19 @@
+name: Pull request
+on:
+  pull_request:
+    types: [opened, edited, reopened, synchronize]
+permissions: {}
+jobs:
+  title:
+    runs-on: ubuntu-latest
+    steps:
+      - name: The title is a conventional-commit title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test'
+          if printf '%s\n' "$TITLE" | grep -Eqx "($types)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^ ].*"; then exit 0; fi
+          printf 'This title is not a conventional-commit title: %s\n' "$TITLE"
+          printf 'Write it as type(scope)!: subject, with one space after the colon. The scope and the "!" are optional.\n'
+          printf 'The types are: %s.\n' "$types" | sed 's/|/, /g'
+          exit 1
