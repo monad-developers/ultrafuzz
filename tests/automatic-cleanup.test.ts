@@ -316,7 +316,7 @@ live("cleanup --timer ends with code 1 and still remembers the decision when the
     ])
     expect(yield* cliAs(invocation, "cleanup", "--timer", "remove")).toEqual({
       code: 1,
-      out: `Automatic cleanup is off, but the timer could not be removed (${NO_SESSION}).\n`,
+      out: `Automatic cleanup is off, but the timer ${unitOf(home)}.timer could not be removed (${NO_SESSION}). Disable it with systemctl --user disable --now ${unitOf(home)}.timer.\n`,
       err: ""
     })
   }))
@@ -335,7 +335,7 @@ live("the line for a timer that could not be installed or removed has one period
     expect(yield* decisionOf(home)).toMatchObject({ decision: "accepted", timer: null, error: "systemctl --user daemon-reload failed (1)." })
     expect(yield* cliAs({ home, operator: WITHOUT_TERMINAL, platform }, "cleanup", "--timer", "remove")).toEqual({
       code: 1,
-      out: "Automatic cleanup is off, but the timer could not be removed (systemctl --user daemon-reload failed (1)).\n",
+      out: `Automatic cleanup is off, but the timer ${unitOf(home)}.timer could not be removed (systemctl --user daemon-reload failed (1)). Disable it with systemctl --user disable --now ${unitOf(home)}.timer.\n`,
       err: ""
     })
   }))
@@ -365,7 +365,7 @@ live("a no at the question takes away the timer that an earlier install left for
     expect(seen.questions.length).toBe(2)
   }))
 
-live("a no at the question whose timer cannot be removed says so in one line with the name of the unit and the way to remove it, and the error is remembered", () =>
+live("a no at the question whose timer cannot be removed says so in one line with the name of the unit and the systemctl command that disables it, and the error is remembered", () =>
   Effect.gen(function*() {
     const home = yield* workspaceWithSource
     const { answering, layer, seen } = host()
@@ -374,7 +374,7 @@ live("a no at the question whose timer cannot be removed says so in one line wit
     expect(yield* launchAs({ home, operator, platform })).toEqual({
       code: 0,
       out: LAUNCHED_AS_TEXT,
-      err: `Automatic cleanup is off, but the timer ${unitOf(home)}.timer could not be removed (${NO_SESSION}). Remove it with ultrafuzz cleanup --timer remove.\n`
+      err: `Automatic cleanup is off, but the timer ${unitOf(home)}.timer could not be removed (${NO_SESSION}). Disable it with systemctl --user disable --now ${unitOf(home)}.timer.\n`
     })
     expect(yield* decisionOf(home)).toEqual({
       schema: "ultrafuzz.automatic-cleanup.v2",
@@ -385,6 +385,28 @@ live("a no at the question whose timer cannot be removed says so in one line wit
     })
     expect(yield* launchAs({ home, operator, platform })).toEqual({ code: 0, out: LAUNCHED_AS_TEXT, err: OFF })
     expect([seen.questions.length, seen.launches]).toEqual([1, 2])
+  }))
+
+live("after a removal that failed at systemctl the unit files are gone and cleanup --timer remove runs no systemctl, so the line of the failure names the systemctl command", () =>
+  Effect.gen(function*() {
+    const home = yield* workspaceWithSource
+    const session = { gone: false }
+    const units = yield* hostWhoseSystemctl(() => session.gone ? { code: 1, stderr: "Failed to connect to bus" } : { code: 0, stderr: "" })
+    const { layer } = host()
+    const invocation = { home, operator: WITHOUT_TERMINAL, platform: Layer.merge(layer, Layer.provide(units.layer, BunFileSystem.layer)) }
+    const timer = `${unitOf(home)}.timer`
+    expect((yield* cliAs(invocation, "cleanup", "--timer", "install")).code).toBe(0)
+    session.gone = true
+    units.calls.length = 0
+    expect(yield* cliAs(invocation, "cleanup", "--timer", "remove")).toEqual({
+      code: 1,
+      out: `Automatic cleanup is off, but the timer ${timer} could not be removed (systemctl --user daemon-reload failed (1): Failed to connect to bus). Disable it with systemctl --user disable --now ${timer}.\n`,
+      err: ""
+    })
+    expect([units.calls, yield* units.unitFiles]).toEqual([[`systemctl --user disable --now ${timer}`, "systemctl --user daemon-reload"], []])
+    units.calls.length = 0
+    expect(yield* cliAs(invocation, "cleanup", "--timer", "remove")).toEqual({ code: 0, out: "Automatic cleanup is off.\n", err: "" })
+    expect(units.calls).toEqual([])
   }))
 
 live("an interruption while the timer is installed or removed does not cut the change from the write of the decision: both end before the command does", () =>

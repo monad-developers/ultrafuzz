@@ -41,14 +41,19 @@ const ONE_QUESTION_AT_A_TIME: LockPolicy = { ...registryPolicy, retries: 0 }
 
 const inBrackets = (sentence: string): string => `(${sentence.replace(/\.$/, "")})`
 
-export const automaticCleanupLine = (stored: Omit<AutomaticCleanup, "schema">): string => {
+const lineAbout = (stored: Omit<AutomaticCleanup, "schema">, unit: string): string => {
   if (stored.decision === "declined") {
-    return stored.error === undefined ? "Automatic cleanup is off." : `Automatic cleanup is off, but the timer could not be removed ${inBrackets(stored.error)}.`
+    return stored.error === undefined
+      ? "Automatic cleanup is off."
+      : `Automatic cleanup is off, but the timer ${unit} could not be removed ${inBrackets(stored.error)}. Disable it with systemctl --user disable --now ${unit}.`
   }
   return stored.timer === null
     ? `Automatic cleanup is on, but the timer is not installed ${inBrackets(stored.error ?? "unknown error")}. ultrafuzz watch still runs the cleanup pass in each cycle.`
     : `Automatic cleanup is on. The timer ${stored.timer.unit} runs ultrafuzz cleanup every hour, and ultrafuzz watch runs it in each cycle.`
 }
+
+export const automaticCleanupLine = (stored: Omit<AutomaticCleanup, "schema">) =>
+  Effect.map(WorkspaceHome, (home) => lineAbout(stored, timerUnitOf(home)))
 
 const fileOf = Effect.map(WorkspaceHome, (home) => join(home, DECISION_FILE))
 
@@ -105,11 +110,9 @@ const askedUnderLock = Effect.gen(function*() {
   const answer = yield* (yield* Operator).answer(QUESTION)
   if (!YES.test(answer.trim())) {
     const declined = yield* declinedWithoutTimer
-    if (declined.error === undefined) return yield* Console.error(OFF)
-    const unit = timerUnitOf(yield* WorkspaceHome)
-    return yield* Console.error(`Automatic cleanup is off, but the timer ${unit} could not be removed ${inBrackets(declined.error)}. Remove it with ultrafuzz cleanup --timer remove.`)
+    return yield* Console.error(declined.error === undefined ? OFF : yield* automaticCleanupLine(declined))
   }
-  yield* Console.error(automaticCleanupLine(yield* accepted))
+  yield* Console.error(yield* automaticCleanupLine(yield* accepted))
 })
 
 const notOffered = (failure: unknown) => Console.error(`Automatic cleanup was not set up ${inBrackets(sentenceOf(failure))}. ${OFF}`)

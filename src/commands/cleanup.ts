@@ -16,7 +16,7 @@ interface CleanupArguments {
 
 const changeAutomaticCleanup = Effect.fn("Commands.cleanup.timer")(function*(action: "install" | "remove") {
   const { schema: _schema, ...automatic } = yield* (action === "install" ? turnedOn : turnedOff)
-  yield* emit({ command: "cleanup", fields: { automatic }, text: automaticCleanupLine(automatic) })
+  yield* emit({ command: "cleanup", fields: { automatic }, text: yield* automaticCleanupLine(automatic) })
   if (automatic.error !== undefined) return yield* new ProcessExit({ code: FAILURE_EXIT_CODE })
 })
 
