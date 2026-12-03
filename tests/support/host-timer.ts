@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { join } from "node:path"
 import { Effect, FileSystem, Layer } from "effect"
-import { HostTimer, TimerPlace } from "../../src/host-timer"
+import { HostTimer } from "../../src/host-timer"
 import { SpawnError, Subprocess } from "../../src/subprocess"
 import { temporaryDirectory } from "./workspace"
 
@@ -18,6 +18,8 @@ interface Exit {
 }
 
 const exited = ({ code, stderr, cutoff }: Exit) => ({ stdout: "", stderr, ending: { _tag: "Exited", code } as const, cutoff })
+
+type TimerPlace = Parameters<typeof HostTimer.layerAt>[0]
 
 const startsNoProcess = () => Effect.die("The timer starts no process that it does not wait for.")
 
@@ -44,8 +46,13 @@ export const hostWhoseSystemctl = Effect.fn("hostWhoseSystemctl")(function*(answ
     detached: startsNoProcess
   }))
   const place: TimerPlace = { unitDirectory, runtime: paths.runtime ?? "/usr/local/bin/bun", entry: paths.entry ?? "/opt/ultrafuzz/dist/cli.js" }
-  const layer = Layer.provide(HostTimer.layer, Layer.merge(subprocess, Layer.succeed(TimerPlace, place)))
+  const layer = Layer.provide(HostTimer.layerAt(place), subprocess)
   const timer = yield* Effect.provide(Effect.map(HostTimer, (service) => service), layer)
   const unitFiles = Effect.map(Effect.orElseSucceed(fs.readDirectory(unitDirectory), () => []), (names) => [...names].sort())
   return { timer, layer, calls, unitDirectory, unitFiles, textOf: (name: string) => fs.readFileString(join(unitDirectory, name)) }
+})
+
+export const failedReloadSaying = Effect.fn("failedReloadSaying")(function*(stderr: string) {
+  const host = yield* hostWhoseSystemctl(() => ({ code: 1, stderr }))
+  return yield* Effect.flip(host.timer.install("/home/of/a/failed/reload"))
 })

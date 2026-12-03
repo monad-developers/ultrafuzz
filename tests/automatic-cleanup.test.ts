@@ -5,7 +5,6 @@ import { Deferred, Effect, Fiber, FileSystem, Layer, Option } from "effect"
 import { remembered } from "../src/automatic-cleanup"
 import { HostEnvironment } from "../src/engine"
 import { WorkspaceHome } from "../src/home"
-import { HostTimerFailure } from "../src/host-timer"
 import { lock, registryPolicy } from "../src/lock"
 import { Operator } from "../src/operator"
 import { exitCode, Subprocess } from "../src/subprocess"
@@ -13,7 +12,7 @@ import type { RunRecord } from "../src/types"
 import { stillRunningAfterAMoment } from "./support/cloud"
 import { commandLineRun, executorThat, hostOfCommandTests, KEY_VARIABLE, refusal, refusalAsJson, timerThat, WITHOUT_TERMINAL, workspace, writeRecord } from "./support/commands"
 import * as it from "./support/effect"
-import { hostWhoseSystemctl, systemctlAnswers, unitOf } from "./support/host-timer"
+import { failedReloadSaying, hostWhoseSystemctl, systemctlAnswers, unitOf } from "./support/host-timer"
 
 const live = it.liveLayer(Layer.merge(hostOfCommandTests, Subprocess.layer))
 
@@ -24,7 +23,8 @@ const RUN_ID = /\d{8}-\d{6}-[0-9a-f]{8}/g
 const OFF =
   "Automatic cleanup is off: the stores of runs stay at the executor until ultrafuzz cleanup is run. Turn it on with ultrafuzz cleanup --timer install.\n"
 const ON = `Automatic cleanup is on. The timer ${UNIT} runs ultrafuzz cleanup every hour, and ultrafuzz watch runs it in each cycle.\n`
-const NO_SESSION = "systemctl --user daemon-reload failed (1): Failed to connect to bus: No medium found"
+const NO_BUS = "Failed to connect to bus: No medium found"
+const NO_SESSION = `systemctl --user daemon-reload failed (1): ${NO_BUS}`
 const ON_WITHOUT_TIMER = `Automatic cleanup is on, but the timer is not installed (${NO_SESSION}). ultrafuzz watch still runs the cleanup pass in each cycle.\n`
 const QUESTION =
   "Remove the stores of old runs automatically? An hourly timer of this user then runs ultrafuzz cleanup, and ultrafuzz watch does the same in each cycle. The store of a run is removed at its executor when the retention period after its end is over, also when the run was not collected. The local reports stay. [y/N] "
@@ -153,7 +153,8 @@ live("a yes on a host where the timer cannot be installed is remembered as accep
   Effect.gen(function*() {
     const home = yield* workspaceWithSource
     const { answering, layer, seen } = host()
-    const platform = Layer.merge(layer, timerThat({ install: () => Effect.fail(new HostTimerFailure({ message: NO_SESSION })) }))
+    const failing = yield* failedReloadSaying(NO_BUS)
+    const platform = Layer.merge(layer, timerThat({ install: () => Effect.fail(failing) }))
     const operator = answering(Effect.succeed("y"))
     expect(yield* launchAs({ home, operator, platform })).toEqual({ code: 0, out: LAUNCHED_AS_TEXT, err: ON_WITHOUT_TIMER })
     expect(yield* decisionOf(home)).toEqual({
@@ -296,7 +297,7 @@ live("cleanup --timer ends with code 1 and still remembers the decision when the
   Effect.gen(function*() {
     const home = yield* workspaceWithSource
     const { layer } = host()
-    const failing = new HostTimerFailure({ message: NO_SESSION })
+    const failing = yield* failedReloadSaying(NO_BUS)
     const platform = Layer.merge(layer, timerThat({ install: () => Effect.fail(failing), remove: () => Effect.fail(failing) }))
     const invocation = { home, operator: WITHOUT_TERMINAL, platform }
     for (const args of [["--timer", "install", "--dry-run"], ["--timer", "remove", "--executor", "docker"]]) {
@@ -325,7 +326,7 @@ live("the line for a timer that could not be installed or removed has one period
   Effect.gen(function*() {
     const home = yield* workspaceWithSource
     const { answering, layer } = host()
-    const silent = new HostTimerFailure({ message: "systemctl --user daemon-reload failed (1)." })
+    const silent = yield* failedReloadSaying("")
     const platform = Layer.merge(layer, timerThat({ install: () => Effect.fail(silent), remove: () => Effect.fail(silent) }))
     expect(yield* launchAs({ home, operator: answering(Effect.succeed("y")), platform })).toEqual({
       code: 0,
@@ -369,7 +370,8 @@ live("a no at the question whose timer cannot be removed says so in one line wit
   Effect.gen(function*() {
     const home = yield* workspaceWithSource
     const { answering, layer, seen } = host()
-    const platform = Layer.merge(layer, timerThat({ remove: () => Effect.fail(new HostTimerFailure({ message: NO_SESSION })) }))
+    const failing = yield* failedReloadSaying(NO_BUS)
+    const platform = Layer.merge(layer, timerThat({ remove: () => Effect.fail(failing) }))
     const operator = answering(Effect.succeed("n"))
     expect(yield* launchAs({ home, operator, platform })).toEqual({
       code: 0,
@@ -442,7 +444,7 @@ live("a line with words in brackets has one period after the bracket when the wo
   Effect.gen(function*() {
     const home = yield* workspaceWithSource
     const { answering, layer } = host()
-    const silent = new HostTimerFailure({ message: "systemctl --user daemon-reload failed (1)." })
+    const silent = yield* failedReloadSaying("")
     const platform = Layer.merge(layer, timerThat({ remove: () => Effect.fail(silent) }))
     const gone = answering(Effect.die(new Error("The terminal is gone.")))
     expect(yield* launchAs({ home, operator: gone, platform })).toEqual({
