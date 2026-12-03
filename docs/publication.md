@@ -15,7 +15,7 @@ To turn it on:
 `publish <id>` publishes a run that has ended. It starts no audit and no harness: it reads the local package of the run. What it does depends on the run:
 
 - The run is collected and was launched without `--publish`: the local package is published. Nothing is downloaded.
-- The run has ended and has no local package, because its collection failed or is not done, or because the package was removed: the run is collected first, as `collect` does it, and then it is published. If the collection fails, nothing is published, the publication stays pending, and the exit code is 1.
+- The run has ended and has no local package, because its collection failed or is not done, or because the package was removed: the run is collected first, as `collect` does it, and then it is published. If the collection fails, nothing is published, and the exit code is 1. The publication is then `pending`, or it is still `failed` or `published` when it was that before the command.
 - The publication of the run failed or is pending: it is tried again.
 - The run is already published: the publication runs again. The same files give no new commit and the same pull request. A closed pull request is opened again. If the pull request was merged and the local package differs from the merged files, the run stays published and the command does not fail, as described below.
 - The run is still active: the command is refused with `Run <id> is still active. Publish it when it has ended.` The command asks the executor first, so a run that has just ended is collected and published, one time. A publication that fails then is not tried a second time by the same command.
