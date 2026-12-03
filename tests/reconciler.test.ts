@@ -5,7 +5,7 @@ import { DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } fr
 import { Engine } from "../src/engine"
 import type { ExecutorFailure, Observation } from "../src/executor"
 import { PublicationFailed, Publisher, ResultsMerged } from "../src/publish"
-import { endedWithNothingOnExecutor, PreparedLimitMs, RunReconciler, settled } from "../src/reconciler"
+import { endedWithNothingOnExecutor, RunReconciler, settled } from "../src/reconciler"
 import { RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
@@ -825,14 +825,14 @@ timed("a prepared run of exactly two hours is left as it is by status, and one m
     expect(yield* engine.status(prepared.id)).toMatchObject({ state: "finished", status: "failed", end: "error", error: LAUNCH_ENDED_EARLY })
   }))
 
-timed("wait on a prepared run returns when the run passes the limit, which a test can set, and a stop request that came first ends the run as cancelled", () =>
+timed("wait on a prepared run returns at the first poll after the two-hour limit, and a stop request that came first ends the run as cancelled", () =>
   Effect.gen(function*() {
     const time = yield* TestTime
     const { engine, prepared } = yield* preparedSince({ hours: 0 })
     const waiting = withWaitLimits(engine.wait(prepared.id), { pollIntervalMs: 30 * MINUTE })
-    const waited = yield* time.pace(waiting, 30 * MINUTE).pipe(Effect.provideService(PreparedLimitMs, 45 * MINUTE))
+    const waited = yield* time.pace(waiting, 30 * MINUTE)
     expect(waited).toMatchObject({ state: "finished", status: "failed", end: "error", error: LAUNCH_ENDED_EARLY, collection: { state: "collected", path: null } })
-    expect(Date.parse(waited.finished_at ?? "") - Date.parse(prepared.created_at)).toBe(60 * MINUTE)
+    expect(Date.parse(waited.finished_at ?? "") - Date.parse(prepared.created_at)).toBe(150 * MINUTE)
     const stopped = yield* preparedSince({ hours: 3 })
     yield* stopped.engine.cancel(stopped.prepared.id)
     expect(yield* stopped.engine.wait(stopped.prepared.id)).toMatchObject({ state: "finished", end: "cancelled" })

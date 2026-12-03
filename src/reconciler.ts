@@ -15,7 +15,7 @@ const LOST_AFTER_UNKNOWN_MS = 30 * 60_000
 
 export const MILLIS_PER_MINUTE = 60_000
 
-export const PreparedLimitMs = Context.Reference<number>("ultrafuzz/PreparedLimitMs", { defaultValue: () => 120 * MILLIS_PER_MINUTE })
+const PREPARED_LIMIT_MS = 120 * MILLIS_PER_MINUTE
 
 const LAUNCH_ENDED_EARLY = "The launch command ended before the run reached the executor."
 
@@ -300,7 +300,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
 
       const reconcilePrepared = Effect.fn("RunReconciler.reconcilePrepared")(function*(record: RunRecord) {
         const now = yield* DateTime.now
-        const launchEndedLongAgo = millisSince(record.created_at, now) > (yield* PreparedLimitMs)
+        const launchEndedLongAgo = millisSince(record.created_at, now) > PREPARED_LIMIT_MS
         if (record.end !== "cancelled" && !launchEndedLongAgo) return record
         const at = DateTime.formatIso(now)
         return yield* registry.update(record.id, (current) => {
