@@ -1,11 +1,12 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join, resolve } from "node:path"
-import { Effect, FileSystem, Layer, Result, Schema } from "effect"
+import { Effect, FileSystem, Layer, Schema } from "effect"
+import { TestConsole } from "effect/testing"
 import { parse } from "yaml"
-import { contextFreeDockerInstructions } from "../src/modal"
 import { environmentOfThisProcessWith, exitCode, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
+import { modalWorld, record } from "./support/fake-modal"
 import { fakeTool } from "./support/host-tools"
 
 const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
@@ -40,7 +41,14 @@ const textOf = Effect.fn("textOf")(function*(path: string) {
   return yield* fs.readFileString(join(ROOT, path))
 })
 
-const dockerfile = Effect.map(textOf("Dockerfile"), (text) => Result.getOrThrow(contextFreeDockerInstructions(text)))
+const dockerfile = Effect.gen(function*() {
+  const { executor, modal, packageRoot } = yield* modalWorld
+  const fs = yield* FileSystem.FileSystem
+  yield* fs.writeFileString(join(packageRoot, "Dockerfile"), yield* textOf("Dockerfile"))
+  yield* executor.prepare(record())
+  const [build] = modal.builds
+  return { base: build?.base ?? "", commands: build?.commands ?? [] }
+}).pipe(Effect.provide(TestConsole.layer))
 
 const debianOfTheImage = Effect.map(dockerfile, ({ base }) => DEBIAN[/-([a-z]+)-slim$/.exec(base)?.[1] ?? ""])
 
