@@ -129,6 +129,18 @@ live("the removal of a timer that was never installed runs no systemctl, and a r
     expect(yield* host.unitFiles).toEqual([])
   }))
 
+live("a runtime path with a dollar sign is refused before a unit is written or systemctl is run, and a dollar sign in the entry or in the workspace is doubled", () =>
+  Effect.gen(function*() {
+    const refused = yield* hostWhoseSystemctl(answers, { runtime: "/opt/$tools/bun" })
+    const failure = yield* Effect.flip(refused.timer.install(HOME))
+    expect([failure._tag, failure.message]).toEqual(["HostTimerFailure", 'A program path with a dollar sign cannot be written to a systemd unit: "/opt/$tools/bun"'])
+    expect([yield* refused.unitFiles, refused.calls]).toEqual([[], []])
+    const home = "/home/$USER/runs"
+    const host = yield* hostWhoseSystemctl(answers, { entry: "/opt/$tools/cli.js" })
+    yield* host.timer.install(home)
+    expect(yield* host.textOf(`${unitOf(home)}.service`)).toBe(serviceUnit(`"/usr/local/bin/bun" "/opt/$$tools/cli.js" --home "/home/$$USER/runs" cleanup`))
+  }))
+
 timed("a failed install does not wait longer than 10 seconds for a unit file that the file system does not delete", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

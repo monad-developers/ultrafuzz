@@ -93,6 +93,7 @@ export class HostTimer extends Context.Service<HostTimer, {
       const install = Effect.fn("HostTimer.install")(function*(home: string) {
         const unsafe = [place.runtime, place.entry, home].find((path) => ENDS_A_UNIT_LINE_OR_A_QUOTE.test(path))
         if (unsafe !== undefined) return yield* failed(`A path with a double quote or a line break cannot be written to a systemd unit: ${JSON.stringify(unsafe)}`)
+        if (place.runtime.includes("$")) return yield* failed(`A program path with a dollar sign cannot be written to a systemd unit: ${JSON.stringify(place.runtime)}`)
         const { paths, timer } = filesOf(home)
         const [service, schedule] = paths
         const withdrawn = deleted(paths).pipe(Effect.timeoutOption(UNIT_FILE_REMOVAL_LIMIT), Effect.ignore)
