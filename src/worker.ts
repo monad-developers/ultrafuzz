@@ -364,9 +364,9 @@ interface InvocationResult {
 
 const MISSING_REPORT = "report.md is missing or empty"
 
-const missingReport = (lastCall: InvocationResult | undefined, key: string): string => {
+const missingReport = (lastCall: InvocationResult | undefined, secrets: ReadonlyArray<string>): string => {
   if (lastCall === undefined || lastCall.code === null || lastCall.code === 0) return MISSING_REPORT
-  const line = lastCall.lastLine.cut ? "" : redactText(lastCall.lastLine.text, [key]).text
+  const line = lastCall.lastLine.cut ? "" : redactText(lastCall.lastLine.text, [...secrets]).text
   const length = Math.min(line.length, LAST_LINE_IN_AN_ERROR_CHARACTERS)
   const said = line.slice(0, endsWithHighSurrogate(line, length) ? length - 1 : length)
   return `${MISSING_REPORT}. Harness exited with code ${lastCall.code}${said ? `: ${said}` : ""}`
@@ -808,7 +808,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (stopRequested()) record.end = "cancelled"
     record.finished_at = yield* nowIso
     record.last_observed_at = yield* nowIso
-    if (!(yield* nonemptyReport(report)) && !record.error) record.error = missingReport(reached.lastCall, key)
+    if (!(yield* nonemptyReport(report)) && !record.error) record.error = missingReport(reached.lastCall, secrets)
     yield* redactOutputs(currentExportDeadline)
     const sanitized = redactedCopy(record, secrets)
     if (!isTrustedAsRunRecord(sanitized)) return yield* Effect.die(new Error("The redacted run record is not a run record."))

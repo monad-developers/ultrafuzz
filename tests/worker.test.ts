@@ -1734,6 +1734,15 @@ live("the added line is redacted first and then cut to 500 characters, and never
     expect((yield* workerOn(pairAtTheCut)).error).toBe(missingReportAfter(1, "e".repeat(499)))
   }), 20_000)
 
+live("the last line of a Codex run on a ChatGPT subscription that fails without a report has each token value of the login replaced before it is cut, so no part of a token is in the stored sentence", () =>
+  Effect.gen(function*() {
+    const staged = yield* codexOnChatGpt(() => [`printf '%s%s\\n' "$(head -c 495 /dev/zero | tr '\\0' 'e')" '${LOGIN_TOKENS.refresh_token}' >&2`, "exit 3"])
+    const record = yield* workerOn(staged, withLogin)
+    expect(record).toMatchObject({ status: "failed", end: "error", exit_code: 3 })
+    expect(record.error).toBe(missingReportAfter(3, `${"e".repeat(495)}[REDA`))
+    expect(yield* textOf(join(staged.root, "complete.json"))).not.toContain("made-up-re")
+  }), 20_000)
+
 const SIGNED_TOKEN_HEAD = Buffer.from(JSON.stringify({ alg: "HS256" })).toString("base64url")
 
 const SIGNED_TOKEN_OF_16_000 = `${SIGNED_TOKEN_HEAD}.${Buffer.from(JSON.stringify({ p: "x".repeat(11_950) })).toString("base64url")}.sig`
