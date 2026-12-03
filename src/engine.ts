@@ -245,7 +245,7 @@ export class Engine extends Context.Service<Engine, {
   readonly wait: (id: string) => Effect.Effect<RunRecord, RegistryFailure | EngineFailure>
   readonly watch: (options: WatchOptions) => Effect.Effect<Array<WatchRow>, RegistryFailure | EngineFailure>
   readonly cancel: (id: string) => Effect.Effect<RunRecord, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
-  readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Recovery, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
+  readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Recovery, EngineFailure>
   readonly launch: (request: LaunchOptions, beforeTheRunIsRecorded?: Effect.Effect<void>) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
 }>()("ultrafuzz/Engine") {
   static readonly layerOverReconciler = Layer.effect(
@@ -360,7 +360,7 @@ export class Engine extends Context.Service<Engine, {
         if (Result.isFailure(usable)) return yield* failed(usable.failure)
         const executor = usable.success.name
         return yield* writeRecovered(yield* storedRecords(executor, id), { executor, id })
-      })
+      }, Effect.mapError((failure) => failed(redactedSentence(failure))))
 
       const recordExcludedSourcePaths = Effect.fn("Engine.recordExcludedSourcePaths")(function*(draft: RunRecord, excluded: ReadonlyArray<string>) {
         if (excluded.length === 0) return

@@ -1267,6 +1267,34 @@ live("recover in a workspace with two executors writes one line for each when ne
     expect((yield* cli(home, "list")).out).toBe("No runs yet.\n")
   }))
 
+const LOGIN_REFUSED = "docker volume ls failed (exit 1): login with [REDACTED] was refused"
+
+const loginRefusedOn = (name: string) => Effect.fail(new ExecutorFailure({ cause: new Error(`${name}: ${LOGIN_REFUSED.replace("[REDACTED]", HOST_SECRET)}`) }))
+
+live("recover that fails as a whole command replaces a secret of the host in the sentence of the executor, in the error line and in the JSON error line, with one executor, with its name and with a run ID", () =>
+  Effect.gen(function*() {
+    yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+    const home = yield* workspace
+    const sentence = `only: ${LOGIN_REFUSED}`
+    expect(yield* cli(home, "recover")).toEqual(refusal(sentence))
+    expect(yield* cli(home, "recover", "--json")).toEqual(refusalAsJson(sentence))
+    expect(yield* cli(home, "recover", "--executor", "docker")).toEqual(refusal(sentence))
+    expect(yield* cli(home, "recover", id)).toEqual(refusal(sentence))
+    expect(yield* cli(home, "recover", id, "--json")).toEqual(refusalAsJson(sentence))
+    expect((yield* cli(home, "list")).out).toBe("No runs yet.\n")
+  }).pipe(Effect.provide(executorThat({ recoverRecords: () => loginRefusedOn("only") }))))
+
+live("recover with two executors that both cannot be read replaces a secret of the host in the line of each and in the sentence of the command", () =>
+  Effect.gen(function*() {
+    yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+    const home = yield* workspace
+    yield* changedConfig(home, (config) => config + MODAL_TABLE)
+    const bothRefuse = ExecutorRegistry.loadedOnceBy((name) => Effect.succeed(executorWith({ recoverRecords: () => loginRefusedOn(name) })))
+    const lines = `The docker executor could not be read: docker: ${LOGIN_REFUSED}\nThe modal executor could not be read: modal: ${LOGIN_REFUSED}\n`
+    expect(yield* Effect.provide(cli(home, "recover"), bothRefuse)).toEqual({ code: 1, err: `${lines}Error: docker: ${LOGIN_REFUSED}\n`, out: "" })
+    expect(yield* Effect.provide(cli(home, "recover", "--json"), bothRefuse)).toEqual({ ...refusalAsJson(`docker: ${LOGIN_REFUSED}`), err: lines })
+  }))
+
 live("wait on a run whose launch ended long ago, before the run reached the executor, returns with code 0 and says why the run did not start", () =>
   Effect.gen(function*() {
     const home = yield* workspace
