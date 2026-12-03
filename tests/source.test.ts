@@ -6,7 +6,7 @@ import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from 
 import { extract, list } from "tar"
 import { Git } from "../src/git"
 import { stagingOperations } from "../src/source"
-import { KillGrace, Subprocess } from "../src/subprocess"
+import { environmentOfThisProcessWith, KillGrace, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
 import { fakeTool, isAlive, withEnvironment } from "./support/host-tools"
 import { listedLastNameFirst } from "./support/listing"
@@ -18,10 +18,12 @@ const live = it.liveLayer(hostTools)
 
 const REAL_GIT = Bun.which("git") ?? "git"
 
+const LFS_OF_THE_HOST_LEAVES_POINTERS = { GIT_LFS_SKIP_SMUDGE: "1" } as const
+
 const fixtureGit = Effect.fn("fixtureGit")(function*(args: ReadonlyArray<string>, cwd: string) {
   const subprocess = yield* Subprocess
   const identity = ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "-c", "protocol.file.allow=always"]
-  const result = yield* subprocess.run([REAL_GIT, ...identity, ...args], { cwd })
+  const result = yield* subprocess.run([REAL_GIT, ...identity, ...args], { cwd, env: environmentOfThisProcessWith(LFS_OF_THE_HOST_LEAVES_POINTERS) })
   if (result.ending._tag !== "Exited" || result.ending.code !== 0) return yield* Effect.die(new Error(result.stderr))
   return result.stdout.trim()
 })
