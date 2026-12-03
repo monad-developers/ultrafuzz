@@ -1628,6 +1628,55 @@ live("watch removes nothing without an accepted decision, and with one it prints
     ].join("\n"))
   }))
 
+timed("a watch whose cleanup pass removes the store of a run that it did not collect records the failed collection in the same cycle: the summary counts the run as settled and as a watch failure, no count is negative, and the code is 1", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const home = yield* workspace
+    yield* decided(home, "accepted")
+    yield* writeRecord(home, oldRun(home, { id, collection: NOT_COLLECTED }))
+    const stores = storesThat()
+    const pauses = { taken: 0 }
+    const watch = (...args: ReadonlyArray<string>) =>
+      time.intercept(Effect.provide(cli(home, "watch", ...args), stores.layer), { every: 60_000, between: () => Effect.sync(() => pauses.taken++) })
+    const row = `${id}  baseline  ${repository}`
+    const summary = ["Summary. Runs: 1. With a report: 0. Settled: 1. Watch failures: 1. Not settled: 0.", `${row}  succeeded (completed)  collection failed  no report`, ""]
+    expect(yield* watch(id)).toEqual({
+      code: 1,
+      err: "",
+      out: [
+        `${row}  collection failed (attempt 1 of 5): ${STORE_FAILURE}`,
+        `${row}  store removed: docker-volume ultrafuzz-${id}  NOT COLLECTED: the report is lost`,
+        ...summary
+      ].join("\n")
+    })
+    expect(pauses.taken).toBe(0)
+    const registry = yield* registryAt(home)
+    const removedAt = (yield* registry.read(id)).cleanup?.deleted_at ?? ""
+    expect(removedAt).toMatch(ISO_TIME)
+    expect((yield* registry.read(id)).collection).toEqual({
+      state: "failed",
+      path: null,
+      report: null,
+      error: `The store of this run was removed by cleanup at ${removedAt}. Nothing can be collected.`
+    })
+    expect(yield* watch(id, "--once")).toEqual({ code: 1, err: "", out: summary.join("\n") })
+    yield* writeRecord(home, oldRun(home, { id: second, label: "nightly", collection: NOT_COLLECTED }))
+    const once = yield* watch(second, "--once", "--json")
+    expect([once.code, once.err]).toEqual([1, ""])
+    expect(linesOf(once.out).map((line) => line.type)).toEqual(["collection_failed", "store_removed", "summary"])
+    expect(linesOf(once.out).at(-1)).toMatchObject({
+      type: "summary",
+      total: 1,
+      reports: 0,
+      settled: 1,
+      failed: 1,
+      not_settled: 0,
+      runs: [{ id: second, collection: "failed", settled: true, gave_up: false }],
+      unknown: []
+    })
+    expect(stores.asked).toEqual([`inspect ${id}`, `remove ${id}`, `inspect ${second}`, `remove ${second}`])
+  }).pipe(Effect.provideService(FirstRetryDelayMs, 0)))
+
 live("watch without Modal credentials leaves the old Modal runs with one line on stderr, removes the Docker store and ends with code 0", () =>
   Effect.gen(function*() {
     const home = yield* workspace

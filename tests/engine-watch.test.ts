@@ -1124,6 +1124,53 @@ timed("a watch reads the decision about automatic cleanup in each cycle, and att
     expect([(yield* registry.read(OLD_ON_DOCKER)).cleanup, (yield* registry.read(OLD_ON_MODAL)).cleanup]).toMatchObject([{ state: "failed", error: "volume is in use" }, undefined])
   }))
 
+const NOT_COLLECTED = { state: "pending", path: null, report: null } as const
+
+const NOTHING_LEFT = /^The store of this run was removed by cleanup at \S+\. Nothing can be collected\.$/
+
+timed("a watch that removes the store of a watched run before its collection makes the status call of that run in the same cycle, also in the pause before the next attempt: the row is settled with a failed collection, the executor is asked for nothing more, and the watch ends", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, registry } = yield* local
+    yield* decided(home, "accepted")
+    yield* registry.write(endedBefore(8 * DAY, { id: OLD_ON_DOCKER, label: "lost", collection: NOT_COLLECTED }))
+    cloud.downloadFailure = "the volume cannot be read"
+    const asked = storesOn(cloud)
+    const { rows, events, lines, cycles } = yield* watched(engine, { selection: { _tag: "Ids", ids: [OLD_ON_DOCKER] }, limits: { firstRetryDelayMs: 2 * MINUTE } })
+    expect(events).toEqual(["lost CollectionFailed 1", "lost StoreRemoved"])
+    expect([cycles, lines, cloud.downloads, cloud.observations, asked]).toEqual([0, [], 1, 0, [`inspect ${OLD_ON_DOCKER}`, `remove ${OLD_ON_DOCKER}`]])
+    expect(rows).toMatchObject([{ _tag: "Watched", id: OLD_ON_DOCKER, gaveUp: false, run: { state: "finished", collection: { state: "failed", path: null, report: null }, cleanup: { state: "deleted" } } }])
+    expect(runsOf(rows).map(settled)).toEqual([true])
+    expect(runsOf(rows).map((run) => run.collection.error)).toEqual([expect.stringMatching(NOTHING_LEFT)])
+    expect(runsOf(rows)).toEqual([yield* registry.read(OLD_ON_DOCKER)])
+  }))
+
+timed("a stop request that comes during the removal of the store of a watched run does not leave the status call of that run out: the watch ends with the run settled", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, registry } = yield* local
+    yield* decided(home, "accepted")
+    yield* registry.write(endedBefore(8 * DAY, { id: OLD_ON_DOCKER, label: "lost", collection: NOT_COLLECTED }))
+    cloud.downloadFailure = "the volume cannot be read"
+    const stop = yield* Deferred.make<StopSignal>()
+    storesOn(cloud, { removeStore: ({ expected: { kind, name, id } }) => Effect.as(Deferred.succeed(stop, "SIGTERM"), [{ kind, name, id, outcome: "deleted" }]) })
+    const { rows, events, cycles } = yield* watched(engine, { selection: { _tag: "Ids", ids: [OLD_ON_DOCKER] }, stop, limits: { firstRetryDelayMs: 2 * MINUTE } })
+    expect([events, cycles]).toEqual([["lost CollectionFailed 1", "lost StoreRemoved"], 0])
+    expect(runsOf(rows).map((run) => [settled(run), run.collection.error])).toEqual([[true, expect.stringMatching(NOTHING_LEFT)]])
+  }))
+
+timed("a watch that gave a run up and then removes its store records the failed collection that names the removal, and holds the run as settled and not as given up", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, registry } = yield* local
+    yield* decided(home, "accepted")
+    yield* registry.write(endedBefore(8 * DAY, { id: OLD_ON_DOCKER, label: "given-up", collection: NOT_COLLECTED }))
+    cloud.downloadFailure = "the volume cannot be read"
+    storesOn(cloud)
+    const { rows, events, cycles } = yield* watched(engine, { selection: { _tag: "Ids", ids: [OLD_ON_DOCKER] }, limits: { firstRetryDelayMs: 0, maxFailedAttemptsInARow: 1 } })
+    expect([events, cycles]).toEqual([["given-up CollectionFailed 1", "given-up GaveUpAfterFailedAttempts 1", "given-up StoreRemoved"], 0])
+    expect(rows).toMatchObject([{ _tag: "Watched", gaveUp: false, run: { collection: { state: "failed" }, cleanup: { state: "deleted" } } }])
+    expect(runsOf(rows).map((run) => [settled(run), run.collection.error])).toEqual([[true, expect.stringMatching(NOTHING_LEFT)]])
+    expect(cloud.downloads).toBe(1)
+  }))
+
 unlessRoot(timed)("a cleanup pass that fails as a whole is told once and does not end the watch: the run in work is collected in a later cycle", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
