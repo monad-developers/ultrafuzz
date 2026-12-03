@@ -468,6 +468,7 @@ const withLoginFile = (path: string): string => `${SOURCES.openrouter}[openai]\n
 
 interface LoginOnTheHost {
   readonly text?: string
+  readonly isDirectory?: true
   readonly named?: (path: string) => string
   readonly sources?: (path: string) => string
   readonly defaults?: string
@@ -480,6 +481,7 @@ const hostWithLogin = Effect.fn("hostWithLogin")(function*(login: LoginOnTheHost
   const path = join(directory, "codex", "auth.json")
   yield* fs.makeDirectory(join(directory, "codex"))
   if (login.text !== undefined) yield* fs.writeFileString(path, login.text, { mode: 0o600 })
+  if (login.isDirectory) yield* fs.makeDirectory(path)
   const world = yield* engineOnCloud({
     results: "none",
     sources: (login.sources ?? withLoginFile)(login.named?.(path) ?? path),
@@ -513,6 +515,11 @@ const withTokens = (tokens: unknown): string => JSON.stringify({ auth_mode: "cha
 
 const loginRefusals: ReadonlyArray<LoginRefusal> = [
   { title: "there is no file at the path", login: {}, sentence: (path) => `No Codex login at ${path}. ${TELLS_TO_LOG_IN}` },
+  {
+    title: "the path is a directory",
+    login: { isDirectory: true },
+    sentence: (path) => `The path ${path} is not a file, so it is not read as a Codex login. Set auth_file under [openai] in ultrafuzz.toml to the auth.json of the Codex CLI.`
+  },
   { title: "the file is the login of an API key", login: { text: apiKeyLogin("sk-made-up-key-of-a-codex-login") }, sentence: apiKeyLoginRefused },
   {
     title: "the file holds an API key and no tokens, without an auth mode",
@@ -589,6 +596,21 @@ for (const refusal of loginRefusals) {
       if (refusal.login.text !== undefined) expect(yield* fs.readFileString(path)).toBe(refusal.login.text)
     }))
 }
+
+const unlessRoot = process.getuid?.() === 0 ? timed.skip : timed
+
+unlessRoot("a codex launch with a subscription is refused before a run is recorded and before an executor is asked: this user may not read the file, and the sentence names the file and the key of the configuration", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { cloud, modal, engine, requested, path, launch } = yield* hostWithLogin({ text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) })
+    yield* fs.chmod(path, 0)
+    const refused = yield* Effect.flip(launch())
+    expect(refused.message).toBe(
+      `The Codex login at ${path} could not be read: EACCES: permission denied, open '${path}'. Set auth_file under [openai] in ultrafuzz.toml to a file that this user can read.`
+    )
+    expect([requested, cloud.launches + modal.launches]).toEqual([[], 0])
+    expect(yield* engine.list).toEqual([])
+  }))
 
 timed("a codex launch with a subscription and a login that was refreshed exactly 6 days ago records the provider openai and the auth mode subscription, and hands over the text of the file as ULTRAFUZZ_CODEX_AUTH_JSON", () =>
   Effect.gen(function*() {

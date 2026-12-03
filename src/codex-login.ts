@@ -1,8 +1,9 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
-import { DateTime, Effect, FileSystem, Option, Predicate, Schema } from "effect"
-import { failInSystemWords, ifPresent } from "./files"
+import { DateTime, Effect, FileSystem, Option, type PlatformError, Predicate, Schema } from "effect"
+import { ifPresent } from "./files"
 import { isLoginFile, type Route } from "./routes"
+import { sentenceOf } from "./thrown"
 
 export const LOGIN_FILE = "auth.json"
 export const LOGIN_FILE_LIMIT_BYTES = 64 * 1024
@@ -66,9 +67,14 @@ const refused = (message: string): LoginRefused => new LoginRefused({ message })
 export const freshLoginText = Effect.fn("CodexLogin.freshLoginText")(function*(file: { readonly named: string; readonly environment: Environment }) {
   const fs = yield* FileSystem.FileSystem
   const path = pathOnHost(file.named, file.environment)
-  const found = yield* ifPresent(fs.readFileString(path))
-  if (Option.isNone(found)) return yield* refused(`No Codex login at ${path}. Run codex login on this machine first.`)
-  const text = found.value
+  const unreadable = (failure: PlatformError.PlatformError) =>
+    refused(`The Codex login at ${path} could not be read: ${sentenceOf(failure.reason.cause ?? failure)}. Set auth_file under [openai] in ultrafuzz.toml to a file that this user can read.`)
+  const info = yield* Effect.mapError(ifPresent(fs.stat(path)), unreadable)
+  if (Option.isNone(info)) return yield* refused(`No Codex login at ${path}. Run codex login on this machine first.`)
+  if (info.value.type !== "File") {
+    return yield* refused(`The path ${path} is not a file, so it is not read as a Codex login. Set auth_file under [openai] in ultrafuzz.toml to the auth.json of the Codex CLI.`)
+  }
+  const text = yield* Effect.mapError(fs.readFileString(path), unreadable)
   if (Buffer.byteLength(text) > LOGIN_FILE_LIMIT_BYTES) {
     return yield* refused(`The file ${path} is larger than 64 KiB, so it is not handed to a run as a Codex login.`)
   }
@@ -88,4 +94,4 @@ export const freshLoginText = Effect.fn("CodexLogin.freshLoginText")(function*(f
     )
   }
   return text
-}, failInSystemWords)
+})
