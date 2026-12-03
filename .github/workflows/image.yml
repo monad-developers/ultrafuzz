@@ -92,7 +92,7 @@ jobs:
               exit 1
             fi
           done
-          docker run --rm --user 10001:10001 --env HOME=/tmp/home --env FORGE_STD_COMMIT --env CHIMERA_COMMIT --env SETUP_HELPERS_COMMIT --workdir /tmp --entrypoint sh ultrafuzz-worker:ci -ec '
+          docker run --rm --user 10001:10001 --env HOME=/tmp/home --env FOUNDRY_DYNAMIC_TEST_LINKING=false --env FORGE_STD_COMMIT --env CHIMERA_COMMIT --env SETUP_HELPERS_COMMIT --workdir /tmp --entrypoint sh ultrafuzz-worker:ci -ec '
             set -x
             mkdir -p /tmp/home
             forge init --no-git --offline /tmp/smoke
@@ -103,7 +103,6 @@ jobs:
               git init --quiet "lib/$1"
               git -C "lib/$1" fetch --quiet --depth 1 "https://github.com/$2" "$3"
               git -C "lib/$1" checkout --quiet FETCH_HEAD
-              git -C "lib/$1" submodule update --init --recursive --depth 1
               test "$(git -C "lib/$1" rev-parse HEAD)" = "$3"
             }
             pinned forge-std foundry-rs/forge-std "$FORGE_STD_COMMIT"
@@ -112,6 +111,8 @@ jobs:
             recon-generate
             find test -name CryticTester.sol | grep .
             test -f echidna.yaml
+            test ! -e lib/setup-helpers/lib/chimera/src
+            printf "\n@chimera/=lib/chimera/src/\n" >> remappings.txt
             test "$(git -C lib/chimera rev-parse HEAD)" = "$CHIMERA_COMMIT"
             test "$(git -C lib/setup-helpers rev-parse HEAD)" = "$SETUP_HELPERS_COMMIT"
             forge build
