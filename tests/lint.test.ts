@@ -807,7 +807,16 @@ live("a here-document on the line of a here-string, of arithmetic or of a quoted
         "RUN let \"wide = 1<<b\"; cat <<'EOF'",
         "# data behind a quoted text",
         "EOF",
-        "# 3 after the end in quotes"
+        "# 3 after the end in quotes",
+        "RUN wide=$[ 1 \\",
+        "  << b ]; cat <<EOF",
+        "# data behind arithmetic of two lines",
+        "EOF",
+        "# 4 after the end behind arithmetic of two lines",
+        "RUN sed 's/$[/((/' <<EOF",
+        "# data behind the start of arithmetic inside quotes",
+        "EOF",
+        "# 5 after the end behind the start of arithmetic inside quotes"
       ],
       [SHELL_SCRIPT]: [
         "#!/usr/bin/env bash",
@@ -832,7 +841,16 @@ live("a here-document on the line of a here-string, of arithmetic or of a quoted
         "let wide=1<<b",
         "# data, because the shell reads a here-document where let has no quotes",
         "b",
-        "# 5 after the end word of let without quotes"
+        "# 5 after the end word of let without quotes",
+        "wide=$[ 1",
+        "  << b ]; cat <<EOF",
+        "# data behind arithmetic of two lines",
+        "EOF",
+        "# 6 after the end behind arithmetic of two lines",
+        "sed 's/$[/((/' <<EOF",
+        "# data behind the start of arithmetic inside quotes",
+        "EOF",
+        "# 7 after the end behind the start of arithmetic inside quotes"
       ]
     }, ["."])
     const comment = (file: string, line: number, text: string) => at({ rule: "no-comment", file, line, text })
@@ -840,11 +858,65 @@ live("a here-document on the line of a here-string, of arithmetic or of a quoted
       comment("Dockerfile", 5, "# 1 after the end"),
       comment("Dockerfile", 9, "# 2 after the end with tabs before it"),
       comment("Dockerfile", 13, "# 3 after the end in quotes"),
+      comment("Dockerfile", 18, "# 4 after the end behind arithmetic of two lines"),
+      comment("Dockerfile", 22, "# 5 after the end behind the start of arithmetic inside quotes"),
       comment(SHELL_SCRIPT, 5, "# 1 after the end"),
       comment(SHELL_SCRIPT, 9, "# 2 after the end with tabs before it"),
       comment(SHELL_SCRIPT, 13, "# 3 after the end in quotes"),
       comment(SHELL_SCRIPT, 19, "# 4 after the end behind a quoted text of more than one line"),
-      comment(SHELL_SCRIPT, 23, "# 5 after the end word of let without quotes")
+      comment(SHELL_SCRIPT, 23, "# 5 after the end word of let without quotes"),
+      comment(SHELL_SCRIPT, 28, "# 6 after the end behind arithmetic of two lines"),
+      comment(SHELL_SCRIPT, 32, "# 7 after the end behind the start of arithmetic inside quotes")
+    ])
+  }))
+
+live("arithmetic that is open at the end of a line is open on the next line: a left shift there opens no here-document, and a comment after it is reported in a shell script, in a run block and in a RUN instruction", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      [WORKFLOW]: [
+        "jobs:",
+        "  build:",
+        "    steps:",
+        "      - run: |",
+        "          wide=$[ 1 \\",
+        "            << b ]",
+        "          # 1 after `$[` behind a backslash",
+        "          (( wider = wide",
+        "            << b ))",
+        "          # 2 after `((`"
+      ],
+      "Dockerfile": [
+        "FROM scratch",
+        "RUN wide=$[ 1 \\",
+        "  << b ]",
+        "# 1 after `$[`",
+        "RUN (( wider = wide \\",
+        "  << b ))",
+        "# 2 after `((`"
+      ],
+      [SHELL_SCRIPT]: [
+        "#!/usr/bin/env bash",
+        "wide=$[ 1",
+        "  << b ]",
+        "# 1 after `$[`",
+        "(( wider = wide",
+        "  << b ))",
+        "# 2 after `((`",
+        "widest=$(( (wide + 1)",
+        "  + \"$wider\"",
+        "  << b ))",
+        "# 3 after `$((` of three lines with parentheses and quotes inside"
+      ]
+    }, ["."])
+    const comment = (file: string, line: number, text: string) => at({ rule: "no-comment", file, line, text })
+    expect(violations).toEqual([
+      comment(WORKFLOW, 7, "# 1 after `$[` behind a backslash"),
+      comment(WORKFLOW, 10, "# 2 after `((`"),
+      comment("Dockerfile", 4, "# 1 after `$[`"),
+      comment("Dockerfile", 7, "# 2 after `((`"),
+      comment(SHELL_SCRIPT, 4, "# 1 after `$[`"),
+      comment(SHELL_SCRIPT, 7, "# 2 after `((`"),
+      comment(SHELL_SCRIPT, 11, "# 3 after `$((` of three lines with parentheses and quotes inside")
     ])
   }))
 

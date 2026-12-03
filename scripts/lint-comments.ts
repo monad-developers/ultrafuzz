@@ -30,56 +30,62 @@ const WORD_BREAK_OF_SHELL = /[\s;|&(]/
 
 const HEREDOC = /(?<!<)<<(?!<)-?\s*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1/g
 
-interface Arithmetic {
-  readonly opens: string
+interface Place {
+  readonly text: string
+  readonly column: number
+}
+
+interface Bracket {
+  readonly opensAt: (place: Place) => boolean
   readonly deeper: string
   readonly closes: string
 }
 
-const ARITHMETIC_FORMS: ReadonlyArray<Arithmetic> = [
-  { opens: "((", deeper: "(", closes: ")" },
-  { opens: "$[", deeper: "[", closes: "]" }
+const opensWith = (opener: string) => ({ text, column }: Place): boolean => text.startsWith(opener, column)
+
+const BRACKETS_WITHOUT_HEREDOCS: ReadonlyArray<Bracket> = [
+  { opensAt: opensWith("(("), deeper: "(", closes: ")" },
+  { opensAt: opensWith("$["), deeper: "[", closes: "]" }
 ]
 
-interface OpenArithmetic {
-  readonly form: Arithmetic
-  readonly opensAt: number
+interface OpenBracket {
+  readonly form: Bracket
+  readonly depth: number
 }
 
-const firstArithmetic = (line: string): OpenArithmetic | undefined =>
-  ARITHMETIC_FORMS
-    .map((form) => ({ form, opensAt: line.indexOf(form.opens) }))
-    .filter((open) => open.opensAt >= 0)
-    .sort((one, other) => one.opensAt - other.opensAt)[0]
-
-const endOfArithmetic = (line: string, { form, opensAt }: OpenArithmetic): number => {
-  let depth = 0
-  for (let column = opensAt; column < line.length; column++) {
-    if (line[column] === form.deeper) depth++
-    else if (line[column] === form.closes && --depth === 0) return column + 1
-  }
-  return line.length
+const afterCharacterOf = ({ form, depth }: OpenBracket, { text, column }: Place): OpenBracket | undefined => {
+  if (text.startsWith(form.closes, column)) return depth > 1 ? { form, depth: depth - 1 } : undefined
+  if (text.startsWith(form.deeper, column)) return { form, depth: depth + 1 }
+  return { form, depth }
 }
 
-const withoutArithmetic = (line: string): string => {
-  const open = firstArithmetic(line)
-  if (open === undefined) return line
-  return line.slice(0, open.opensAt) + withoutArithmetic(line.slice(endOfArithmetic(line, open)))
+const bracketOpenAfter = (place: Place): OpenBracket | undefined => {
+  const form = BRACKETS_WITHOUT_HEREDOCS.find((bracket) => bracket.opensAt(place))
+  return form === undefined ? undefined : afterCharacterOf({ form, depth: 0 }, place)
 }
 
 const delimitersOfHeredocs = (operators: string): ReadonlyArray<string> =>
-  [...withoutArithmetic(operators).matchAll(HEREDOC)].flatMap((match) => match[2] === undefined ? [] : [match[2]])
+  [...operators.matchAll(HEREDOC)].flatMap((match) => match[2] === undefined ? [] : [match[2]])
 
 type Quote = "'" | "\"" | undefined
 
+interface Inside {
+  readonly quote: Quote
+  readonly bracket: OpenBracket | undefined
+}
+
+const INSIDE_NOTHING: Inside = { quote: undefined, bracket: undefined }
+
+const isInsideNothing = ({ quote, bracket }: Inside): boolean => quote === undefined && bracket === undefined
+
 interface StartOfShellLine {
   readonly from: number
-  readonly quote: Quote
+  readonly inside: Inside
 }
 
 interface ShellLine {
   readonly comment: number | undefined
-  readonly quote: Quote
+  readonly inside: Inside
   readonly operators: string
 }
 
@@ -87,7 +93,7 @@ const asNoOperator = (character: string): string => character === "<" ? " " : ch
 
 const readShellLine = (text: string, start: StartOfShellLine): ShellLine => {
   const operators = [text.slice(0, start.from)]
-  let quote = start.quote
+  let { quote, bracket } = start.inside
   for (let column = start.from; column < text.length; column++) {
     const character = text[column] ?? ""
     if (quote === "'") {
@@ -102,12 +108,16 @@ const readShellLine = (text: string, start: StartOfShellLine): ShellLine => {
       quote = character
       operators.push(character)
     } else if (character === "#" && column > start.from && WORD_BREAK_OF_SHELL.test(text[column - 1] ?? "")) {
-      return { comment: column, quote, operators: operators.join("") }
-    } else {
+      return { comment: column, inside: { quote, bracket }, operators: operators.join("") }
+    } else if (bracket === undefined) {
+      bracket = bracketOpenAfter({ text, column })
       operators.push(character)
+    } else {
+      bracket = afterCharacterOf(bracket, { text, column })
+      operators.push(asNoOperator(character))
     }
   }
-  return { comment: undefined, quote, operators: operators.join("") }
+  return { comment: undefined, inside: { quote, bracket }, operators: operators.join("") }
 }
 
 interface ShellReading {
@@ -117,7 +127,7 @@ interface ShellReading {
 const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = { heredocs: "read-here" }): ReadonlyArray<Span> => {
   const found: Array<Span> = []
   const openHeredocs: Array<string> = []
-  let quote: Quote
+  let inside = INSIDE_NOTHING
   lines.forEach((line, index) => {
     const heredoc = openHeredocs[0]
     if (heredoc !== undefined) {
@@ -128,22 +138,22 @@ const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = { her
     const isShebang = index === 0 && line.text.startsWith("#!")
     if (line.text[first] === "#" && !isShebang) {
       found.push(toEndOfLine(line, first))
-      if (quote === undefined) return
+      if (inside.quote === undefined) return
     }
     if (isShebang) return
-    const read = readShellLine(line.text, { from: first, quote })
-    quote = read.quote
+    const read = readShellLine(line.text, { from: first, inside })
+    inside = read.inside
     if (read.comment !== undefined) found.push(toEndOfLine(line, read.comment))
-    else if (quote === undefined && reading.heredocs === "read-here") openHeredocs.push(...delimitersOfHeredocs(read.operators))
+    else if (isInsideNothing(inside) && reading.heredocs === "read-here") openHeredocs.push(...delimitersOfHeredocs(read.operators))
   })
   return found
 }
 
 const heredocsOfInstruction = (instruction: ReadonlyArray<Line>): ReadonlyArray<string> => {
-  let quote: Quote
+  let inside = INSIDE_NOTHING
   return instruction.flatMap((part) => {
-    const read = readShellLine(part.text, { from: indentOf(part.text), quote })
-    quote = read.quote
+    const read = readShellLine(part.text, { from: indentOf(part.text), inside })
+    inside = read.inside
     return delimitersOfHeredocs(read.operators)
   })
 }
