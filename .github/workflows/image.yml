@@ -82,9 +82,9 @@ jobs:
           '
       - name: Fuzz a new Foundry project with Chimera and Recon as the unprivileged user
         env:
-          FORGE_STD_COMMIT: ""
-          CHIMERA_COMMIT: ""
-          SETUP_HELPERS_COMMIT: ""
+          FORGE_STD_COMMIT: f3dae6e6ee381f25eb6a246f7da9b85c91a68219
+          CHIMERA_COMMIT: 463c0d4134931de315234be94eb21f1f032ea138
+          SETUP_HELPERS_COMMIT: 3e1cfb2d50251fe4ee0ca5486b7f9f0b7107b531
         run: |
           for commit in "$FORGE_STD_COMMIT" "$CHIMERA_COMMIT" "$SETUP_HELPERS_COMMIT"; do
             if ! printf "%s\n" "$commit" | grep -Eqx "[0-9a-f]{40}"; then
