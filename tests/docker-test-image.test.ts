@@ -24,7 +24,7 @@ live("the fake harness of the image of the Docker integration test gives the wor
     yield* fs.writeFileString(join(bin, "opencode"), `${script}\n`, { mode: 0o755 })
     yield* fs.writeFileString(join(bin, "sync"), "#!/bin/sh\n", { mode: 0o755 })
     yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))
-    const ended = yield* workerOn({ root, bin }, { sync: "of-the-system" })
+    const ended = yield* workerOn({ root, bin })
     expect(ended).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, session_id: "ses_dockertest", continuation: null })
     expect(ended.harness.version).toBe("0.0.0-test")
     const report = yield* fs.readFileString(join(job.output_dir, "raw/report.md"))
