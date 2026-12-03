@@ -644,10 +644,10 @@ const keyAfterToken = `[anthropic]\ntoken_env = "CLAUDE_TOKEN_EXAMPLE"\nkey_env 
 live("the anthropic table takes token_env beside key_env or alone, and the loaded table holds key_env first", () =>
   Effect.gen(function*() {
     expect(JSON.stringify(yield* loadedFrom(tokenOnly + base + docker))).toBe(
-      `{${dockerDefaults},${dockerTable},${key},"anthropic":{"token_env":"CLAUDE_TOKEN_EXAMPLE"},"repositories":{}}`
+      `{${dockerDefaults},${dockerTable},${key},"anthropic":{"token_env":"CLAUDE_TOKEN_EXAMPLE"},"repositories":{},${sevenDays}}`
     )
     expect(JSON.stringify(yield* loadedFrom(keyAfterToken + base + docker))).toBe(
-      `{${dockerDefaults},${dockerTable},${key},"anthropic":{"key_env":"ANTHROPIC_EXAMPLE","token_env":"CLAUDE_TOKEN_EXAMPLE"},"repositories":{}}`
+      `{${dockerDefaults},${dockerTable},${key},"anthropic":{"key_env":"ANTHROPIC_EXAMPLE","token_env":"CLAUDE_TOKEN_EXAMPLE"},"repositories":{},${sevenDays}}`
     )
   }))
 
