@@ -107,7 +107,7 @@ export const deadlines = (run: { readonly start: number; readonly end: number; r
 const COMPLETION_RECORD_MAX_BYTES = 1024 * 1024
 const LONGEST_ERROR_IN_A_LARGE_RECORD = 4000
 
-export const boundRecord = (record: RunRecord): RunRecord => {
+const boundRecord = (record: RunRecord): RunRecord => {
   const size = (): number => Buffer.byteLength(JSON.stringify(record, null, 2))
   if (size() <= COMPLETION_RECORD_MAX_BYTES) return record
   if (record.error !== undefined && record.error.length > LONGEST_ERROR_IN_A_LARGE_RECORD) {

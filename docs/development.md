@@ -102,7 +102,7 @@ The tree has 22 such exports:
 | Tagged error (6) | `ConfigError` in `src/config.ts`; `DockerCliFailure` in `src/docker-cli.ts`; `LockBusy` in `src/lock.ts`; `ModalFailure` in `src/modal.ts`; `SpawnError`, `WriteError` in `src/subprocess.ts` |
 | Type (6) | `WaitLimitValues`, `WatchLimitValues` in `src/engine.ts`; `PullRequestCreation` in `src/github.ts`; `ModalSettings` in `src/modal.ts`; `OutputFormat` in `src/output.ts`; `RunOptions` in `src/subprocess.ts` |
 
-Nine other exports are excepted by name, in `scripts/lint-exports.ts`:
+Eight other exports are excepted by name, in `scripts/lint-exports.ts`:
 
 | Export | Reason |
 |---|---|
@@ -110,7 +110,7 @@ Nine other exports are excepted by name, in `scripts/lint-exports.ts`:
 | `afterFailedPoll`, `afterStatus` in `src/engine.ts` | The decision tables of `wait` and `watch`. Each row is a rule about time (10 minutes, 2 hours, 5 attempts in a row). The tests give each row its input; through `wait` and `watch` each row needs a script of polls on the test clock, and some rows are already tested that way. |
 | `reconcile` in `src/reconciler.ts` | The step from a record and an observation to the next record, without input or output. The tests give it each pair of a state and an observation. `status` reaches it only through a registry and an executor. |
 | `contextFreeDockerInstructions` in `src/modal.ts` | The check of the worker Dockerfile for Modal. The tests run it on the real Dockerfile, on the Dockerfile of the Modal test image and on each refused instruction. Through a launch each case needs a package of its own. |
-| `boundRecord`, `deadlines`, `splitAtSafeCut` in `src/worker.ts` | Rules of the worker that a run reaches only at a limit: a completion record over its size limit, the shares of a time limit of hours, a secret that is cut by the end of a block of output. The tests give them the limit case. |
+| `deadlines`, `splitAtSafeCut` in `src/worker.ts` | Rules of the worker that a run reaches only at a limit: the shares of a time limit of hours, a secret that is cut by the end of a block of output. The tests give them the limit case. |
 
 An entry that the tree does not need any more fails the lint.
 

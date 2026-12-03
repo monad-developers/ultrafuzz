@@ -6,12 +6,12 @@ import { dirname, join, resolve } from "node:path"
 import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate, Result } from "effect"
 import type { StopSignal } from "../src/runtime"
 import { exitCode, Subprocess } from "../src/subprocess"
-import type { WorkerJob } from "../src/types"
-import { boundRecord, deadlines, splitAtSafeCut, WorkerLimits } from "../src/worker"
+import type { RunRecord, WorkerJob } from "../src/types"
+import { deadlines, splitAtSafeCut, WorkerLimits } from "../src/worker"
 import * as it from "./support/effect"
 import { stopOn } from "./support/stop"
 import { TestTime } from "./support/time"
-import { FIXTURE_KEY, type StagedRun, stagedJob, stagedRun, workerOn } from "./support/worker"
+import { FIXTURE_KEY, type StagedRun, stagedRun, workerOn } from "./support/worker"
 
 const live = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
 const timed = it.layer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
@@ -626,21 +626,6 @@ for (const [title, answer] of [
     }), 20_000)
 }
 
-live("a record that is too large with no omitted path left to cut keeps one line that counts them, and a long error is cut", () =>
-  Effect.gen(function*() {
-    const { job } = yield* stagedJob()
-    const omitted = Array.from({ length: 4 }, (_, index) => ({ path: `raw/workspace/${index}`, reason: "kept in the run store" }))
-    const heavy = boundRecord({ ...structuredClone(job.record), label: "l".repeat(2 * 1024 * 1024), omitted })
-    expect(heavy.omitted).toEqual([{ path: ".", reason: "4 more omitted entries are not listed; the files stay in the run store" }])
-    expect(heavy.label.length).toBe(2 * 1024 * 1024)
-    const failed = boundRecord({ ...structuredClone(job.record), error: "e".repeat(3 * 1024 * 1024), omitted })
-    expect(failed.error).toBe(`${"e".repeat(4000)} [shortened]`)
-    expect(failed.omitted).toEqual(omitted)
-    const short = boundRecord({ ...structuredClone(job.record), error: "e".repeat(4000), label: "l".repeat(2 * 1024 * 1024), omitted: [] })
-    expect(short.error).toBe("e".repeat(4000))
-    expect(short.omitted).toEqual([])
-  }))
-
 const openCodeRun = (behaviour: (place: { readonly root: string; readonly raw: string }) => string, sources: Readonly<Record<string, string>> = {}) =>
   stagedRun({ afterVersion: (place) => `cat >/dev/null\n${SESSION}\n${behaviour(place)}`, sources })
 
@@ -984,22 +969,43 @@ live("a generated directory is one omitted entry with a file count, its new file
     expect(yield* fs.readDirectory(join(staged.raw, "workspace"))).toEqual(["new.sol"])
   }), 20_000)
 
-live("a record with very many omitted paths is cut to far below the size that its readers accept, with one line that counts the rest, and a small record stays as it is", () =>
+const completedFrom = Effect.fn("completedFrom")(function*(staged: Partial<RunRecord>) {
+  const run = yield* stagedRun({ afterVersion: ({ raw }) => reportIn(raw) })
+  yield* stagedAgain(run, (job) => Object.assign(job.record, staged))
+  const record = yield* workerOn(run)
+  expect(yield* completionOf(run)).toEqual(record)
+  return record
+})
+
+live("a completion record that is too large with no omitted path left to cut keeps one line that counts them, and a long error is cut", () =>
   Effect.gen(function*() {
-    const { job } = yield* stagedJob()
+    const omitted = Array.from({ length: 4 }, (_, index) => ({ path: `raw/workspace/${index}`, reason: "kept in the run store" }))
+    const heavy = yield* completedFrom({ label: "l".repeat(2 * 1024 * 1024), omitted })
+    expect(heavy.omitted).toEqual([{ path: ".", reason: "4 more omitted entries are not listed; the files stay in the run store" }])
+    expect(heavy.label.length).toBe(2 * 1024 * 1024)
+    const failed = yield* completedFrom({ error: "e".repeat(3 * 1024 * 1024), omitted })
+    expect(failed.error).toBe(`${"e".repeat(4000)} [shortened]`)
+    expect(failed.omitted).toEqual(omitted)
+    const short = yield* completedFrom({ error: "e".repeat(4000), label: "l".repeat(2 * 1024 * 1024), omitted: [] })
+    expect(short.error).toBe("e".repeat(4000))
+    expect(short.omitted).toEqual([])
+  }), 20_000)
+
+live("a completion record with very many omitted paths is cut to far below the size that its readers accept, with one line that counts the rest, and a small record stays as it is", () =>
+  Effect.gen(function*() {
     const omitted = Array.from({ length: 200_000 }, (_, index) => ({
       path: `raw/workspace/corpus/${String(index).padStart(60, "0")}`,
       reason: "Generated cache/corpus retained in the run store"
     }))
-    const many = { ...job.record, omitted }
-    expect(Buffer.byteLength(JSON.stringify(many, null, 2))).toBeGreaterThan(16 * 1024 * 1024)
-    const bounded = boundRecord(structuredClone(many))
+    expect(Buffer.byteLength(JSON.stringify(omitted, null, 2))).toBeGreaterThan(16 * 1024 * 1024)
+    const bounded = yield* completedFrom({ omitted })
     expect(Buffer.byteLength(JSON.stringify(bounded, null, 2))).toBeLessThan(1024 * 1024)
     const listed = bounded.omitted.length - 1
     expect(bounded.omitted.slice(0, -1)).toEqual(omitted.slice(0, listed))
     expect(bounded.omitted.at(-1)).toEqual({ path: ".", reason: `${200_000 - listed} more omitted entries are not listed; the files stay in the run store` })
-    expect(boundRecord(structuredClone(job.record))).toEqual(job.record)
-  }))
+    const small = omitted.slice(0, 4)
+    expect((yield* completedFrom({ label: "small", omitted: small })).omitted).toEqual(small)
+  }), 20_000)
 
 live("the error of a harness that prints two mebibytes before it fails is cut, and both records stay small", () =>
   Effect.gen(function*() {
