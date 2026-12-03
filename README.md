@@ -32,7 +32,7 @@ bun dist/cli.js launch example --label first-run
 bun dist/cli.js wait RUN_ID
 ```
 
-`launch` prints the run ID. `wait` returns when the run has ended, and it prints the path of `report.md`. [Quick start with Docker](docs/quick-start.md) describes each step, and how to run Codex with an OpenAI key and Claude Code with an Anthropic key.
+`launch` prints the run ID. The first `launch` at a terminal asks one time whether the stores of old runs may be removed automatically ([Automatic cleanup](docs/executors.md#automatic-cleanup)). `wait` returns when the run has ended, and it prints the path of `report.md`. [Quick start with Docker](docs/quick-start.md) describes each step, and how to run Codex with an OpenAI key and Claude Code with an Anthropic key.
 
 ## Documentation
 
