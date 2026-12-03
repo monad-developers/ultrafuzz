@@ -5,7 +5,19 @@ import { fileURLToPath, pathToFileURL } from "node:url"
 import { absurd, Clock, Context, Effect, FileSystem, Option, Predicate, Result, Schema, Stream } from "effect"
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
 import { LOGIN_FILE, LOGIN_FILE_LIMIT_BYTES, tokenValuesOf } from "./codex-login"
-import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, readSmallRegularFile, textWithByteOrderMarkKept } from "./files"
+import type { ExportChildFailure, FileStep } from "./export-child"
+import {
+  BYTES_PER_MEBIBYTE,
+  copyOneFileOrLink,
+  failInSystemWords,
+  FileSystemFailure,
+  ifPresent,
+  notRegularFile,
+  OWNER_ONLY_FILE,
+  readSmallRegularFile,
+  TEMPORARY_FILE_REMOVAL_LIMIT,
+  textWithByteOrderMarkKept
+} from "./files"
 import {
   adapterOf,
   fieldOf,
@@ -286,16 +298,70 @@ interface SessionExportRun {
   readonly context: HarnessContext
   readonly currentDeadline: Effect.Effect<number>
   readonly omit: (path: string, reason: string) => void
+  readonly write: (steps: ReadonlyArray<FileStep>) => Effect.Effect<void, FileSystemFailure | ExportChildFailure>
 }
 
-const readSessionStore = (databasePath: string, snapshotPath: string) =>
+const COPY_CHUNK_BYTES = 1024 * 1024
+const SESSION_STORE_FILE_LIMIT_MIB = 1024
+const SESSION_STORE_COPY_LIMIT_MS = 10_000
+
+const notCopied = (reason: string): FileSystemFailure => new FileSystemFailure({ reason, cause: new Error(reason) })
+
+const tooLargeToCopy = (path: string): FileSystemFailure => notCopied(`Refused to copy a file of the session database above ${SESSION_STORE_FILE_LIMIT_MIB} MiB: ${path}`)
+
+const copiedFromRegularFile = Effect.fn("Harnesses.copiedFromRegularFile")(
+  function*(file: { readonly from: string; readonly to: string }, until: number) {
+    const fs = yield* FileSystem.FileSystem
+    const { from, to } = file
+    const limit = SESSION_STORE_FILE_LIMIT_MIB * BYTES_PER_MEBIBYTE
+    const seen = yield* ifPresent(fs.lstat(from))
+    if (Option.isNone(seen)) return false
+    if (seen.value.type !== "File") return yield* notRegularFile(from)
+    const source = yield* fs.open(from, { flag: "r+", noFollow: true })
+    const opened = yield* source.stat
+    if (opened.type !== "File") return yield* notRegularFile(from)
+    if (Number(opened.size) > limit) return yield* tooLargeToCopy(from)
+    const copy = yield* fs.open(to, { flag: "wx", mode: OWNER_ONLY_FILE })
+    for (let copied = 0;;) {
+      if ((yield* Clock.currentTimeMillis) >= until) {
+        return yield* notCopied(`The copy of the session database did not end in ${SESSION_STORE_COPY_LIMIT_MS / 1000} seconds and was stopped: ${from}`)
+      }
+      const chunk = yield* source.readAlloc(COPY_CHUNK_BYTES)
+      if (Option.isNone(chunk)) return true
+      copied += chunk.value.length
+      if (copied > limit) return yield* tooLargeToCopy(from)
+      yield* copy.writeAll(chunk.value)
+    }
+  },
+  Effect.scoped,
+  failInSystemWords
+)
+
+const DATABASE_FILE = "opencode.db"
+const FILES_THAT_HOLD_THE_SESSIONS = ["", "-journal", "-wal"]
+
+const privateCopyOfSessionStore = Effect.fn("Harnesses.privateCopyOfSessionStore")(function*(databasePath: string, besideSnapshot: string) {
+  const fs = yield* FileSystem.FileSystem
+  const until = (yield* Clock.currentTimeMillis) + SESSION_STORE_COPY_LIMIT_MS
+  const directory = yield* Effect.acquireRelease(
+    failInSystemWords(fs.makeTempDirectory({ directory: besideSnapshot, prefix: "opencode-store-" })),
+    (made) => fs.remove(made, { recursive: true, force: true }).pipe(Effect.timeoutOption(TEMPORARY_FILE_REMOVAL_LIMIT), Effect.ignore)
+  )
+  const copy = join(directory, DATABASE_FILE)
+  for (const suffix of FILES_THAT_HOLD_THE_SESSIONS) {
+    const copied = yield* copiedFromRegularFile({ from: `${databasePath}${suffix}`, to: `${copy}${suffix}` }, until)
+    if (!copied && suffix === "") return Option.none<string>()
+  }
+  return Option.some(copy)
+})
+
+const readSessionStore = (copyPath: string, snapshotPath: string) =>
   Effect.acquireUseRelease(
-    Effect.try({ try: () => new Database(databasePath, { readonly: true }), catch: (cause) => new Thrown({ cause }) }),
+    Effect.try({ try: () => new Database(copyPath), catch: (cause) => new Thrown({ cause }) }),
     (database) =>
       Effect.gen(function*() {
         const fs = yield* FileSystem.FileSystem
         const asked = <A>(question: () => A) => Effect.try({ try: question, catch: (cause) => new Thrown({ cause }) })
-        yield* asked(() => database.exec("PRAGMA busy_timeout = 3000"))
         yield* failInSystemWords(fs.writeFile(snapshotPath, yield* asked(() => database.serialize())))
         const sessions = yield* asked(() => database.query<unknown, []>("SELECT id FROM session").all())
         const parts = yield* asked(() =>
@@ -309,11 +375,17 @@ const readSessionStore = (databasePath: string, snapshotPath: string) =>
     (database) => Effect.sync(() => database.close())
   )
 
+const sessionStoreOf = Effect.fn("Harnesses.sessionStoreOf")(function*(databasePath: string, storeOfWorker: string) {
+  const copy = yield* privateCopyOfSessionStore(databasePath, storeOfWorker)
+  if (Option.isNone(copy)) return Option.none()
+  return Option.some(yield* readSessionStore(copy.value, join(storeOfWorker, "opencode.snapshot.sqlite")))
+}, Effect.scoped)
+
 const exportOpenCodeSessions = Effect.fn("Harnesses.exportOpenCodeSessions")(function*(run: SessionExportRun, destination: string) {
   const { context } = run
-  const databasePath = join(context.dataHome, "opencode", "opencode.db")
-  if (!(yield* pathExists(databasePath))) return Option.none<Usage>()
-  const store = yield* readSessionStore(databasePath, join(dirname(context.home), "opencode.snapshot.sqlite"))
+  const found = yield* sessionStoreOf(join(context.dataHome, "opencode", DATABASE_FILE), dirname(context.home))
+  if (Option.isNone(found)) return Option.none<Usage>()
+  const store = found.value
   for (const id of store.ids) {
     const exported = `raw/sessions/${id}.json`
     const limit = yield* run.currentDeadline
@@ -329,8 +401,9 @@ const exportOpenCodeSessions = Effect.fn("Harnesses.exportOpenCodeSessions")(fun
       limitMs: Math.min(SESSION_EXPORT_LIMIT_MS, limit - now),
       runAs: "harness"
     })
-    if (output._tag === "Closed" && exitedWithZero(output)) yield* writePrivately(join(destination, `${id}.json`), redactText(output.stdout, [context.key]).text)
-    else run.omit(exported, "Session export failed; native database retained in the run store")
+    if (output._tag === "Closed" && exitedWithZero(output)) {
+      yield* run.write([{ _tag: "WriteText", path: join(destination, `${id}.json`), text: redactText(output.stdout, [context.key]).text, mode: OWNER_ONLY_FILE }])
+    } else run.omit(exported, "Session export failed; native database retained in the run store")
   }
   return Option.some(usageOfOpenCodeSteps(store.finishedSteps, "OpenCode native completed step-finish.cost across all sessions; estimate, unfinished steps may be absent"))
 })
@@ -356,18 +429,18 @@ const codexNativeUsage = Effect.fn("Harnesses.codexNativeUsage")(function*(direc
 })
 
 export const exportSessions = Effect.fn("Harnesses.exportSessions")(function*(run: SessionExportRun) {
-  const fs = yield* FileSystem.FileSystem
   const { context } = run
   const destination = join(context.raw, "sessions")
-  yield* failInSystemWords(fs.makeDirectory(destination, { recursive: true }))
+  const made: FileStep = { _tag: "MakeDirectory", path: destination }
   const plan = adapterOf(context.name).sessionExport
   switch (plan._tag) {
     case "CopiedFromNativeHome": {
-      yield* copyDirectory(join(context.nativeHome, plan.directory), destination)
+      yield* run.write([made, { _tag: "CopyTree", from: join(context.nativeHome, plan.directory), to: destination }])
       const usage: Option.Option<Usage> = plan.usage === "from-codex-rollouts" ? yield* codexNativeUsage(destination, context.auth) : Option.none()
       return usage
     }
     case "ExportedFromOpenCodeDatabase": {
+      yield* run.write([made])
       const usage: Option.Option<Usage> = yield* exportOpenCodeSessions(run, destination)
       return usage
     }

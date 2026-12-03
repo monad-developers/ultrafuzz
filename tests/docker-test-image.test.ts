@@ -114,6 +114,7 @@ for (const route of ROUTE_HARNESSES) {
       yield* fs.writeFileString(join(source, "Vault.sol"), "contract Vault {}\n")
       createArchive({ gzip: true, cwd: source, file: join(root, "source.tar.gz"), sync: true }, ["Vault.sol"])
       yield* fs.writeFileString(join(bin, route.command), script, { mode: 0o755 })
+      yield* fs.writeFileString(join(bin, "sync"), "#!/bin/sh\n", { mode: 0o755 })
       yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))
       const others = { OPENROUTER_API_KEY: "key-of-another-route", OPENAI_API_KEY: "key-of-the-host", MODAL_TOKEN_SECRET: "as-of-the-executor" }
       const ofOtherRoutes = Object.fromEntries(ROUTE_HARNESSES.flatMap(({ variable }) => variable === route.variable ? [] : [[variable, "key-of-another-route"]]))

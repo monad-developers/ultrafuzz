@@ -7,6 +7,7 @@ import { type CancelAnswer, ExecutorFailure, ExecutorRefused, ExecutorRegistry, 
 import { GitHubCli } from "../src/github"
 import { CommandFailed } from "../src/host-command"
 import { Publisher } from "../src/publish"
+import { ProfileCatalog } from "../src/profiles"
 import { settled, type StatusFailure } from "../src/reconciler"
 import { RunBusy, RunRegistry } from "../src/store"
 import { checked, type RunRecord, WorkerJob } from "../src/types"
@@ -1264,7 +1265,7 @@ live("an interruption while the executor is in the part that it marks as interru
     }).pipe(onExecutor({ home, executor }))
   }))
 
-live("a launch that the executor settles as not started after an interruption was requested leaves the record launching, without the error", () =>
+live("a launch that the executor settles as not started after an interruption was requested ends the run with the error, before the interruption takes effect", () =>
   Effect.gen(function*() {
     const { home } = yield* dockerOnly
     const asked = yield* Deferred.make<void>()
@@ -1286,9 +1287,39 @@ live("a launch that the executor settles as not started after an interruption wa
       expect(Exit.hasInterrupts(exit)).toBe(true)
       expect(platform.settled).toBe(true)
       const [stored] = yield* engine.list
-      expect(stored).toMatchObject({ label: "settled", state: "launching", end: null, executor: { runtime_id: null } })
-      expect(stored?.error).toBeUndefined()
+      expect(stored).toMatchObject({ label: "settled", state: "finished", end: "error", executor: { runtime_id: null } })
+      expect(stored?.error).toBe("docker start failed (exit 125)")
     }).pipe(onExecutor({ home, executor }))
+  }))
+
+live("a prompt file of the catalog that is changed after the staging does not change the prompt of the run: the prompt is rendered from the staged copy that the digest covers", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home } = yield* dockerOnly
+    const executors = ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executorWith({ launch: () => Effect.succeed({ runtimeId: "container-1" }) })))
+    const built = yield* Layer.build(engineWith({ home, executors }))
+    const catalog = Context.get(built, ProfileCatalog)
+    const edited: Array<string> = []
+    const editedAfterTheStaging = ProfileCatalog.of({
+      ...catalog,
+      stage: (profile, destination) =>
+        Effect.tap(catalog.stage(profile, destination), () => {
+          const file = join(profile.directory, "prompt.mdx")
+          edited.push(file)
+          return Effect.orDie(fs.writeFileString(file, "Changed after the staging.\n"))
+        })
+    })
+    const engines = Layer.provide(Engine.layerOverReconciler, Layer.succeedContext(Context.add(built, ProfileCatalog, editedAfterTheStaging)))
+    const launch = Effect.flatMap(Engine, (engine) => engine.launch({ repository: "example", label: "staged" }))
+    const run = yield* Effect.provide(launch, engines).pipe(Effect.provideService(HostEnvironment, { [KEY_VARIABLE]: API_KEY }))
+    const staging = join(home, "runs", run.id, "staging")
+    const staged = yield* fs.readFileString(join(staging, "profile/prompt.mdx"))
+    const prompt = yield* fs.readFileString(join(staging, "prompt.txt"))
+    expect(edited).toEqual([join(home, "prompts", run.profile.name, "prompt.mdx")])
+    expect(yield* fs.readFileString(edited[0] ?? "")).toBe("Changed after the staging.\n")
+    expect(staged).not.toContain("Changed after the staging.")
+    expect(prompt).toEndWith(`\n\n---\n\n${staged.trim()}\n`)
+    expect(prompt).not.toContain("Changed after the staging.")
   }))
 
 live("an engine reads the configuration when it is built, and the API key from the environment at each launch", () =>

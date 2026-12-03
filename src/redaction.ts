@@ -3,7 +3,7 @@ import { gunzipSync, gzipSync } from "node:zlib"
 import { validateMnemonic } from "@scure/bip39"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
 import { Effect, FileSystem, Option, Predicate } from "effect"
-import { failInSystemWords, type FileSystemFailure, ifPresent, isText, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
+import { byName, failInSystemWords, type FileSystemFailure, ifPresent, isText, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 
 const bip39Words = new Set(wordlist)
 
@@ -195,7 +195,7 @@ export const eachOutputInNameOrder = <E, R>(
     function*(prefix: string) {
       const fs = yield* FileSystem.FileSystem
       const listed = yield* failInSystemWords(fs.readDirectoryEntries(join(root, prefix)))
-      for (const entry of [...listed].sort((a, b) => a.name.localeCompare(b.name))) {
+      for (const entry of [...listed].sort((a, b) => a.name.localeCompare(b.name) || byName(a, b))) {
         const path = prefix ? `${prefix}/${entry.name}` : entry.name
         const step = entry.type === "Directory" ? yield* below(path) : yield* visit({ path, kind: kindOf(entry.type) })
         if (step === "stop") return "stop"

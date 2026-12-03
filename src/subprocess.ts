@@ -106,6 +106,7 @@ export interface Handle {
   readonly exited: Effect.Effect<Ending>
   readonly closed: Effect.Effect<Ending>
   readonly signal: (signal: NodeJS.Signals) => Effect.Effect<void>
+  readonly leaveOutput: Effect.Effect<void>
 }
 
 export const KillGrace = Context.Reference<Duration.Input>("ultrafuzz/Subprocess/KillGrace", {
@@ -325,7 +326,8 @@ const spawn = Effect.fn("Subprocess.spawn")(function*(command: Command, options:
     stderr: running.stderr,
     exited: Deferred.await(running.exited),
     closed: Deferred.await(running.closed),
-    signal: (signal) => Effect.sync(() => signalProcess(running, signal))
+    signal: (signal) => Effect.sync(() => signalProcess(running, signal)),
+    leaveOutput: Effect.sync(() => abandonPipes(running.child))
   }
   return handle
 })

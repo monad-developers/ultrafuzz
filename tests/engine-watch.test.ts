@@ -512,6 +512,19 @@ timed("a record that is damaged or removed while a watch runs ends the work on t
     expect(yield* fs.readDirectory(join(home, "runs"))).not.toContain(gone.id)
   }))
 
+timed("a watch tells the records that cannot be read in the order of their IDs, not in the order in which the file system lists the runs", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, engine } = yield* local
+    const damaged = ["f3", "a1", "e9", "c5", "c2", "d7", "b4", "d8", "e0"].map((end, index) => `2020010${index + 1}-000000-000000${end}`)
+    for (const id of [...damaged].sort((a, b) => a.slice(-2) < b.slice(-2) ? -1 : 1)) {
+      yield* fs.makeDirectory(join(home, "runs", id))
+      yield* fs.writeFileString(recordFileOf(home, id), '{"schema":')
+    }
+    const { lines } = yield* watched(engine, { once: true })
+    expect(lines.filter((line) => line.startsWith("Run ")).map(withoutDetail)).toEqual(damaged.map(cannotBeRead))
+  }))
+
 const withDamagedAndRemovedRecords = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
   const fixture = yield* local

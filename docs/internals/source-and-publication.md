@@ -29,7 +29,8 @@ Every `git` call starts with a fixed list of `-c` options. The caller cannot lea
 ### Failure sentences
 
 - A failed `git` call of a source snapshot reads `Git <verb> failed: ` and then the last 2000 characters of what git wrote.
-- A failed `gh` call, and a failed `git` call of a publication, name the first two words of the command line, then the exit code, then the last 3000 characters. For `gh` this reads `gh repo failed (1): ...`. For `git` the second word is always the first option, so the sentence reads `git -c failed (128): ...`. This is a known defect that is kept, because run records hold the sentence.
+- A failed `gh` call names the first two words of its command line, then the exit code, then the last 3000 characters: `gh repo failed (1): ...`.
+- A failed `git` call of a publication names git and the verb of the call, then the exit code, then the last 3000 characters: `git fetch failed (128): ...`. The options that every git call of a publication starts with are not in the sentence, and neither are the settings that one call adds: the commit gets its author name and address as settings, and a commit that fails reads `git commit failed (<code>): ...`. The sentence is stored in the run record as the error of the publication.
 - The text is what the tool wrote to standard error, or what it wrote to standard output when standard error is empty. The value of each environment variable whose name holds `TOKEN`, `KEY`, `PASSWORD` or `SECRET` and that has 8 or more characters is replaced first, as are texts with the form of a known key.
 
 ### Answers of gh
@@ -68,6 +69,7 @@ The walk knows whether it copies a fresh clone or a directory of the host.
 - Without a revision, the default branch is cloned with its submodules.
 - With a revision, the clone checks out nothing. The revision is fetched and checked out into the empty tree, and only then are its own submodules fetched. A clone of the default branch first would leave the submodules of that branch in the snapshot and would need each of them to be reachable.
 - Git LFS is used only when a tracked path of the commit has the `lfs` filter. Then `git lfs` must be installed, the files are pulled, and a path that is still a pointer afterwards fails the launch.
+- The repository and its submodules are checked for LFS files one after another: the repository first, then the submodules in the order of their paths, where the names of one directory are compared as JavaScript compares strings (by UTF-16 code unit, without a locale). The order in which the file system lists a directory plays no part, so of two submodules with a file that stays a pointer, the launch fails with the path of the one that is first in that order.
 
 ### Where the result goes
 
@@ -95,6 +97,7 @@ From the clone on, a failure keeps the last 3000 characters of its sentence, wit
 
 - `gh repo clone` makes the checkout, without files. Then only the directory of the run is checked out, so the cost of a publication does not grow with the runs that the repository already holds. The checkout is a sparse checkout in cone form, which also holds the files that lie directly in each parent directory, so a link on the path to the run directory is still seen and refused. A git that cannot do this checks out the whole tree. A git that has the sparse checkout command but fails to set the directory of the run can leave a sparse checkout of another directory behind, so the publication then turns the sparse checkout off and works with the whole tree.
 - The contents of the results repository are not trusted. A path is written only when no component of it is a link and each parent is a directory.
+- The package is walked before anything is written. An entry that is no regular file and no directory fails the publication with `Cannot publish non-regular artifact: <path>`. The entries of each directory are visited in the order of their names, compared as JavaScript compares strings (by UTF-16 code unit, without a locale), so of two such entries the sentence names the one whose name is first. The package can be one that an earlier `collect` wrote, so the order in which the file system lists a directory must play no part in the sentence, which is stored as the error of the publication.
 - The file `.ultrafuzz-files.json` in the run directory lists the files that ultrafuzz wrote. A file that is not on the list belongs to another tool.
 - Every collision with a file of another tool is found before any file is changed.
 - A listed file that the package no longer has is removed. A file of the package that is new in the run directory is created with mode 0644.

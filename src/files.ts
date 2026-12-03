@@ -1,6 +1,6 @@
 import { isUtf8 } from "node:buffer"
 import { createHash } from "node:crypto"
-import { constants } from "node:fs"
+import { closeSync, constants, fstatSync, openSync } from "node:fs"
 import { cp, type FileHandle, open } from "node:fs/promises"
 import { isAbsolute, relative, sep } from "node:path"
 import { type Duration, Effect, FileSystem, Option, PlatformError, Schema, Stream } from "effect"
@@ -41,6 +41,13 @@ export const isInside = (root: string, path: string): boolean => {
   return fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot)
 }
 
+export const byName = (a: { readonly name: string }, b: { readonly name: string }): number => a.name < b.name ? -1 : a.name > b.name ? 1 : 0
+
+export const notRegularFile = (path: string): FileSystemFailure => {
+  const reason = `Refused to open what is no regular file: ${path}`
+  return new FileSystemFailure({ reason, cause: new Error(reason) })
+}
+
 export const isMissing = (error: PlatformError.PlatformError): boolean => error.reason._tag === "NotFound"
 
 export const ifPresent = Effect.fn("Files.ifPresent")(<A, R>(found: Effect.Effect<A, PlatformError.PlatformError, R>) =>
@@ -62,6 +69,29 @@ export const copyOneFileOrLink = Effect.fn("Files.copyOneFileOrLink")((from: str
     catch: (cause) => new FileSystemFailure({ reason: sentenceOf(cause), code: systemCode(cause), cause })
   })
 )
+
+const DIRECTORY_ITSELF = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
+const FILE_ITSELF_WITHOUT_A_WAIT = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
+
+const inWordsOfTheSystem = (cause: unknown): FileSystemFailure => new FileSystemFailure({ reason: sentenceOf(cause), code: systemCode(cause), cause })
+
+const descriptorHeldOpen = (path: string, flags: number) =>
+  Effect.acquireRelease(
+    Effect.try({ try: () => openSync(path, flags), catch: inWordsOfTheSystem }),
+    (held) => Effect.ignore(Effect.try(() => closeSync(held)))
+  )
+
+export const directoryHeldOpen = Effect.fn("Files.directoryHeldOpen")(function*(path: string) {
+  const descriptor = yield* descriptorHeldOpen(path, DIRECTORY_ITSELF)
+  return `/proc/self/fd/${descriptor}`
+})
+
+export const regularFileHeldOpen = Effect.fn("Files.regularFileHeldOpen")(function*(path: string) {
+  const descriptor = yield* descriptorHeldOpen(path, FILE_ITSELF_WITHOUT_A_WAIT)
+  const opened = yield* Effect.try({ try: () => fstatSync(descriptor), catch: inWordsOfTheSystem })
+  if (!opened.isFile()) return yield* notRegularFile(path)
+  return { path: `/proc/self/fd/${descriptor}`, size: opened.size }
+})
 
 export const isFile = Effect.fn("Files.isFile")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem

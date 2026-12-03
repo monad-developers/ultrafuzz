@@ -155,6 +155,7 @@ const fakeDocker = Effect.gen(function*() {
   const store = new Map<string, Uint8Array>()
   const uploads: Array<Upload> = []
   const builds: Array<{ readonly files: ReadonlyArray<string>; readonly dockerfile: string }> = []
+  const bundleModes: Array<number> = []
   const scripts = new Map<string, Script>()
   const daemon = { statusAfterStart: "running", buildLoadsImage: true }
 
@@ -236,6 +237,7 @@ const fakeDocker = Effect.gen(function*() {
           return exited()
         case "build":
           builds.push({ files: yield* listing(last), dockerfile: yield* fs.readFileString(join(last, "Dockerfile")) })
+          bundleModes.push((yield* fs.stat(join(last, "dist/worker.js"))).mode & 0o777)
           if (daemon.buildLoadsImage) images.add(args[args.indexOf("--tag") + 1] ?? "")
           return exited()
         case "volume create":
@@ -299,6 +301,7 @@ const fakeDocker = Effect.gen(function*() {
     store,
     uploads,
     builds,
+    bundleModes,
     scripts,
     daemon,
     holds,

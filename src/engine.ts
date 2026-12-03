@@ -488,7 +488,7 @@ export class Engine extends Context.Service<Engine, {
         const stagingDirectory = join(runDirectory, "staging")
         const handOver = { reachedExecutor: false }
 
-        const stageAndSubmit = Effect.gen(function*() {
+        const stage = Effect.gen(function*() {
           yield* fs.makeDirectory(stagingDirectory, { recursive: true })
           const platform = yield* executors.get(executor.name)
           yield* platform.prepare(draft)
@@ -500,7 +500,8 @@ export class Engine extends Context.Service<Engine, {
           draft.source.commit = source.commit
           yield* recordExcludedSourcePaths(draft, source.excluded)
           yield* fs.copyFile(source.archive, join(stagingDirectory, "source.tar.gz"))
-          draft.profile.sha256 = yield* catalog.stage(profile, join(stagingDirectory, "profile"))
+          const stagedProfile = { ...profile, directory: join(stagingDirectory, "profile") }
+          draft.profile.sha256 = yield* catalog.stage(profile, stagedProfile.directory)
           draft.inputs = yield* sources.stageInputs({ inputs: yield* inputsToStage(options, runDirectory), destination: join(stagingDirectory, "reference") })
           const job: WorkerJob = {
             record: draft,
@@ -511,7 +512,7 @@ export class Engine extends Context.Service<Engine, {
             reference_dir: `${RUN_STORE_MOUNT}/reference`,
             prompt_path: `${RUN_STORE_MOUNT}/prompt.txt`
           }
-          const prompt = yield* catalog.renderPrompt(profile, {
+          const prompt = yield* catalog.renderPrompt(stagedProfile, {
             repository: repository.url,
             commit: source.commit,
             scope: repository.scope,
@@ -530,26 +531,26 @@ export class Engine extends Context.Service<Engine, {
             if (current.end === "cancelled") return endedWithNothingOnExecutor(draft, { end: "cancelled", at: handedOverAt })
             return current.state === "finished" ? current : { ...draft, state: "launching", started_at: handedOverAt }
           })
-          if (launching.state === "finished") return launching
-          handOver.reachedExecutor = true
-          return yield* Effect.uninterruptible(Effect.gen(function*() {
-            const launched = yield* platform.launch({ record: launching, stagingDirectory, credential })
-            const acceptedAt = yield* nowIso
-            const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
-              ...current,
-              state: "running",
-              status: "pending",
-              end: current.end === "cancelled" ? "cancelled" : null,
-              exit_code: null,
-              started_at: acceptedAt,
-              finished_at: null,
-              collection: { ...NOTHING_COLLECTED },
-              executor: withHandlesOf(current.executor, launched)
-            }))
-            if (running.end === "cancelled") yield* platform.cancel(running)
-            return running
+          return { platform, launching }
+        })
+
+        const submit = Effect.fn("Engine.submit")(function*(staged: Effect.Success<typeof stage>) {
+          const launched = yield* staged.platform.launch({ record: staged.launching, stagingDirectory, credential })
+          const acceptedAt = yield* nowIso
+          const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
+            ...current,
+            state: "running",
+            status: "pending",
+            end: current.end === "cancelled" ? "cancelled" : null,
+            exit_code: null,
+            started_at: acceptedAt,
+            finished_at: null,
+            collection: { ...NOTHING_COLLECTED },
+            executor: withHandlesOf(current.executor, launched)
           }))
-        }).pipe(failInSystemWords)
+          if (running.end === "cancelled") yield* staged.platform.cancel(running)
+          return running
+        })
 
         const recordFailedLaunch = Effect.fn("Engine.recordFailedLaunch")(function*(failure: unknown) {
           const detail = redactText(redactedSentence(failure), secretValuesOf(route, credential.value)).text
@@ -566,7 +567,13 @@ export class Engine extends Context.Service<Engine, {
           return yield* failed(`Run ${id}: ${detail}${platformMayHaveAcceptedRun ? " Use status to reconcile a possibly accepted launch." : ""}`)
         })
 
-        return yield* stageAndSubmit.pipe(Effect.catch(recordFailedLaunch), Effect.catchDefect(recordFailedLaunch))
+        const failureRecorded = <A, E, R>(step: Effect.Effect<A, E, R>) =>
+          step.pipe(failInSystemWords, Effect.catch(recordFailedLaunch), Effect.catchDefect(recordFailedLaunch))
+
+        const staged = yield* failureRecorded(stage)
+        if (staged.launching.state === "finished") return staged.launching
+        handOver.reachedExecutor = true
+        return yield* Effect.uninterruptible(failureRecorded(submit(staged)))
       })
 
       const wait = Effect.fn("Engine.wait")(function*(id: string) {
@@ -652,7 +659,7 @@ export class Engine extends Context.Service<Engine, {
         const selected = (run: RunRecord): boolean => selection._tag === "Label" ? run.label === selection.label : !settled(run)
 
         const selectedRunsOldestFirst = Effect.gen(function*() {
-          const names = Option.getOrElse(yield* ifPresent(fs.readDirectory(runsDirectory)), () => [])
+          const names = [...Option.getOrElse(yield* ifPresent(fs.readDirectory(runsDirectory)), () => [])].sort()
           const runs: Array<RunRecord> = []
           for (const name of names) {
             const run = isRunId(name) ? yield* usableRecord(name) : null
