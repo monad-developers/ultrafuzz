@@ -882,7 +882,8 @@ live("every token value of the login that a Codex run on a subscription prints a
     const record = yield* workerOn(staged, withLogin)
     expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "error", exit_code: 3 })
     const fourReplaced = "tokens [REDACTED] [REDACTED] [REDACTED] [REDACTED] end\n"
-    expect(yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).toBe(`{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-00000000e902"}\n${fourReplaced}[REDACTED]`)
+    const loginWithoutTokens = chatGptLogin({ refreshedAt: "2026-12-03T11:00:00.000Z", tokens: Object.fromEntries(Object.keys(LOGIN_TOKENS).map((name) => [name, "[REDACTED]"])) })
+    expect(yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).toBe(`{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-00000000e902"}\n${fourReplaced}${loginWithoutTokens}`)
     expect(yield* fs.readFileString(join(staged.raw, "stderr.log"))).toBe(`${fourReplaced}the harness failed with [REDACTED]\n`)
     expect(yield* fs.readFileString(join(staged.raw, "printed.txt"))).toBe("[REDACTED]\n".repeat(4))
     expect(yield* fs.readFileString(join(staged.raw, "sessions/printed.jsonl"))).toBe('{"token":"[REDACTED]"}\n'.repeat(4))
@@ -923,6 +924,28 @@ live("a harness that writes new tokens into auth.json, as a refresh does, leaves
     expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
     expect(yield* namedAuthJsonBelow(staged.root)).toEqual([])
     expect(record.usage).toEqual(CHATGPT_USAGE)
+  }), 20_000)
+
+const THREAD_LINE = '{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-00000000e902"}\n'
+
+live("the transcript of a ChatGPT run is written while the harness runs: its end is held back by the length of the longest token value, not by the length of the login file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const said = "x".repeat(150)
+    const staged = yield* codexOnChatGpt(({ root }) => [`echo '${said}'`, `: > '${root}/ready'`, `until [ -e '${root}/go' ]; do sleep 0.05; done`])
+    const longest = Math.max(...Object.values(LOGIN_TOKENS).map((token) => token.length))
+    const shown = `${THREAD_LINE}${said}\n`.slice(0, 1 - longest)
+    expect(Buffer.byteLength(LOGIN)).toBeGreaterThan(`${THREAD_LINE}${said}\n`.length)
+    const worker = yield* Effect.forkChild(workerOn(staged, withLogin))
+    yield* untilThere(join(staged.root, "ready"))
+    const transcript = join(staged.raw, "transcript.jsonl")
+    for (let waited = 0; waited < 200 && (yield* fs.readFileString(transcript)).length < shown.length; waited++) yield* Effect.sleep(10)
+    const whileTheHarnessRuns = yield* fs.readFileString(transcript)
+    yield* fs.writeFileString(join(staged.root, "go"), "")
+    const record = yield* Fiber.join(worker)
+    expect(whileTheHarnessRuns).toBe(shown)
+    expect(record).toMatchObject({ status: "succeeded", omitted: [] })
+    expect(yield* fs.readFileString(transcript)).toBe(`${THREAD_LINE}${said}\n`)
   }), 20_000)
 
 const NOT_REGULAR = "it is not a regular file, so it was removed without being read"

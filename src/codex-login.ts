@@ -51,6 +51,11 @@ export const tokenValuesOf = (login: string): ReadonlyArray<string> =>
 export const secretValuesOf = (route: Route, credential: string): Array<string> =>
   isLoginFile(route) ? [credential, ...tokenValuesOf(credential)] : [credential]
 
+export const valuesReplacedLive = (route: Route, credential: string): ReadonlyArray<string> => {
+  const tokens = isLoginFile(route) ? tokenValuesOf(credential) : []
+  return tokens.length > 0 ? tokens : [credential]
+}
+
 type Environment = Readonly<Record<string, string | undefined>>
 
 const pathOnHost = (named: string, environment: Environment): string =>

@@ -23,7 +23,7 @@ import {
   Stream
 } from "effect"
 import { stringify as yaml } from "yaml"
-import { secretValuesOf } from "./codex-login"
+import { secretValuesOf, valuesReplacedLive } from "./codex-login"
 import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 import { type HarnessEvent, isAccountingEvent, jsonObjectOfLine, sessionFromEvent, usageFromEvents } from "./harness-adapters"
 import {
@@ -393,6 +393,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const route = routeOf({ harness: record.harness.name, auth: record.harness.auth })
   const key = Result.isSuccess(route) ? environment[route.success.variable] ?? "" : ""
   const secrets = Result.isSuccess(route) ? secretValuesOf(route.success, key) : [key]
+  const replacedLive = Result.isSuccess(route) ? valuesReplacedLive(route.success, key) : [key]
   const raw = join(job.output_dir, "raw")
   const report = join(raw, "report.md")
   yield* failInSystemWords(fs.makeDirectory(raw, { recursive: true }))
@@ -524,8 +525,8 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     }
     yield* Effect.all(
       [
-        redactedInto(harness.stdout, { file: logsOpenedBeforeSpawn.transcript, secrets, onRedaction, onChunk: eventsAndLastLine }),
-        redactedInto(harness.stderr, { file: logsOpenedBeforeSpawn.errors, secrets, onRedaction, onChunk: said.errors.chunk })
+        redactedInto(harness.stdout, { file: logsOpenedBeforeSpawn.transcript, secrets: replacedLive, onRedaction, onChunk: eventsAndLastLine }),
+        redactedInto(harness.stderr, { file: logsOpenedBeforeSpawn.errors, secrets: replacedLive, onRedaction, onChunk: said.errors.chunk })
       ],
       { concurrency: "unbounded" }
     ).pipe(Effect.mapError((failure) => failure._tag === "PipeError" ? failed(failure.reason) : failure))
