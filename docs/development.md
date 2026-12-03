@@ -92,18 +92,18 @@ The `Check` workflow also runs the Docker integration test, and the `Worker imag
 
 **Exports.** The three export rules need the whole tree, so they run only when no path is named. A file imports a name with an `import` line, through a namespace (`Module.name`), or through a dynamic `import()`; for a dynamic import, each member name that the importing file mentions counts. An `export ... from` line imports nothing: the name that it passes on is judged like an export of its own file, and the importers of that name count for the file that declares it. The rules count an import, not a use: a file of `src/` that imports a name and does nothing with it, or an exported object that holds a helper as a member, hides a helper for tests from them.
 
-An export that only tests import must be on the list `exportsThatOnlyTestsImport` in `scripts/lint-exports.ts`. No kind of export is free: a new service, a new tagged error or a new type that only tests import fails the lint until its name is on the list, so each one is a decision, and its reason belongs here. The list has 21 names for 22 exports: `ModalSettings` in `src/modal.ts` is a reference and a type.
+An export that only tests import must be on the list `exportsThatOnlyTestsImport` in `scripts/lint-exports.ts`. No kind of export is free: a new service, a new tagged error or a new type that only tests import fails the lint until its name is on the list, so each one is a decision, and its reason belongs here. The list has 22 names for 23 exports: `ModalSettings` in `src/modal.ts` is a reference and a type.
 
-18 of the 22 are of three kinds that a test or the composition must name:
+19 of the 23 are of three kinds that a test or the composition must name:
 
 - a service or a reference (`Context.Service`, `Context.Reference`): it is the place where a test, or the program, puts another implementation or another limit;
-- a tagged error class (`Schema.TaggedError`, `Data.TaggedError`) that a test builds: the source handles it by its tag, without an import, and a part that a test puts in must fail in the same way as the real part. The fake of the Docker command line fails with `DockerCliFailure`, and the Modal integration test fails with `ModalFailure` in the service that it builds around the real client. A tagged error that no test builds is no export: its test asserts the tag and the sentence of the failure;
+- a tagged error class (`Schema.TaggedError`, `Data.TaggedError`) that a test builds: the source handles it by its tag, without an import, and a part that a test puts in must fail in the same way as the real part. The fake of the Docker command line fails with `DockerCliFailure`, the Modal integration test fails with `ModalFailure` in the service that it builds around the real client, and the fake of `systemctl` fails with `SpawnError` as a host without the program does. A tagged error that no test builds is no export: its test asserts the tag and the sentence of the failure;
 - a type or an interface: it is erased, and a fake needs it to have the shape of the real part.
 
 | Kind | Exports that only tests import |
 |---|---|
 | Service or reference (10) | `BundledProfiles` in `src/config.ts`; `CleanupTimeLimit` in `src/docker.ts`; `FirstRetryDelayMs`, `HostEnvironment`, `WaitLimits`, `WatchLimits` in `src/engine.ts`; `ModalSettings` in `src/modal.ts`; `KillGrace`, `OutputWrite` in `src/subprocess.ts`; `WorkerLimits` in `src/worker.ts` |
-| Tagged error (2) | `DockerCliFailure` in `src/docker-cli.ts`; `ModalFailure` in `src/modal.ts` |
+| Tagged error (3) | `DockerCliFailure` in `src/docker-cli.ts`; `ModalFailure` in `src/modal.ts`; `SpawnError` in `src/subprocess.ts` |
 | Type (6) | `WaitLimitValues`, `WatchLimitValues` in `src/engine.ts`; `PullRequestCreation` in `src/github.ts`; `ModalSettings` in `src/modal.ts`; `OutputFormat` in `src/output.ts`; `RunOptions` in `src/subprocess.ts` |
 
 The four other exports are of none of these kinds. Two are entries of the program, and two are rules of the worker whose test through the entry would be weaker:
