@@ -12,7 +12,7 @@ Cleanup removes the store of a run at the executor when the run ended longer ago
 ## Which runs a pass takes
 
 - A pass works on the runs of the local registry, whatever their executor, each on the executor in its own record. With an executor name it works only on the runs of that executor. It never lists the stores of a platform: a listing on Modal reads the names of the Volumes of everyone in the environment, and it would be one request in every pass. A store without a record is found by `recover`.
-- The pass reads the directory of the runs and then each record on its own, oldest first. A record that cannot be read gets one line on stderr and is left out, so one damaged record does not stop the cleanup of the others. `RunRegistry.list` is not used, because it fails for the whole registry on the first damaged record.
+- The pass reads the directory of the runs and then each record on its own, oldest first. A record that cannot be read gets one line on stderr and is left out, so one damaged record does not stop the cleanup of the others. `RunRegistry.list` is not used: it leaves a damaged record out with a line of its own, which says that the list does not show the run, and the pass writes its own line for such a run.
 - The rule for one record is a pure function of the record, the time and the period:
   1. A run that is not `finished` has no store to remove. This holds for `prepared`, `launching` and `running` at every age, also for a running run that the executor does not know (`unknown_since`). Such a run is not in the result.
   2. A run that never reached the executor (collection `collected` without a path) has no store, and a run whose `cleanup.state` is `deleted` has none any more. Neither is in the result.

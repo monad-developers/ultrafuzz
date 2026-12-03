@@ -34,7 +34,7 @@ The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` h
 
 - A run has two locks. Both are directories that `proper-lockfile` makes in the run directory: `registry.lock` and `operation.lock`. Every Ultrafuzz process that works on the workspace uses these names and this protocol, also a process of another version, so they cannot change.
 - The registry lock is held for one write or one update. A waiter tries 51 times with 20 ms between the tries, and then fails with `RunBusy`.
-- The operation lock is held for one long operation on a run: `status`, `collect`, `publish` and `recover`. It lets only one command at a time observe, collect and publish a run. A waiter tries 121 times with 250 ms between the tries, which is 30 seconds, and then fails with `RunBusy`.
+- The operation lock is held for one long operation on a run: `status`, `collect`, `publish`, `recover` and the removal of the store by a cleanup pass. It lets only one command at a time observe, collect, publish or clean up a run. A waiter tries 121 times with 250 ms between the tries, which is 30 seconds, and then fails with `RunBusy`.
 - The two locks are separate so that a record can be updated while a long operation runs. `launch` and `cancel` take only the registry lock.
 - The locks are not re-entrant. A second `operation` on the same run in one process waits for the first one.
 - `operation` fails with `RunNotFound` for a run that the registry does not have, and leaves no directory behind. `operationOnNewRun` makes the run directory first. Only `recover` uses it, because it works on a run that has no local record yet.

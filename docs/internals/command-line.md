@@ -34,7 +34,7 @@ The help has no colors, also on a terminal. So the text of `--help` and the `hel
 
 ## Exit codes and signals
 
-A handler ends with the failure `ProcessExit` to ask for an exit code after its output: `wait`, `collect` and `publish` for a failed collection or publication, `watch` for a watch failure or for a signal that stopped it before every run was settled.
+A handler ends with the failure `ProcessExit` to ask for an exit code after its output: `wait`, `collect` and `publish` for a failed collection or publication, `watch` for a watch failure or for a signal that stopped it before every run was settled, and `cleanup` for a run whose removal failed or for a timer that could not be installed or removed.
 
 `watch` claims the stop request of the entry runner. A signal then is a value: `watch` completes the run in work and prints the summary. Every other command is interrupted by a signal and ends with code 130 or 143. A collection in work and the last steps of a launch are not interrupted.
 
