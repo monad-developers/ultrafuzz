@@ -30,7 +30,25 @@ const WORD_BREAK_OF_SHELL = /[\s;|&(]/
 
 const HEREDOC = /<<-?\s*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1/g
 
-const delimitersOfHeredocs = (line: string): ReadonlyArray<string> => [...line.matchAll(HEREDOC)].flatMap((match) => match[2] === undefined ? [] : [match[2]])
+const ARITHMETIC_OPENS = "(("
+
+const endOfArithmetic = (line: string, opensAt: number): number => {
+  let depth = 0
+  for (let column = opensAt; column < line.length; column++) {
+    if (line[column] === "(") depth++
+    else if (line[column] === ")" && --depth === 0) return column + 1
+  }
+  return line.length
+}
+
+const withoutArithmetic = (line: string): string => {
+  const opensAt = line.indexOf(ARITHMETIC_OPENS)
+  if (opensAt < 0) return line
+  return line.slice(0, opensAt) + withoutArithmetic(line.slice(endOfArithmetic(line, opensAt)))
+}
+
+const delimitersOfHeredocs = (line: string): ReadonlyArray<string> =>
+  [...withoutArithmetic(line).matchAll(HEREDOC)].flatMap((match) => match[2] === undefined ? [] : [match[2]])
 
 interface ShellReading {
   readonly heredocs: "read-here" | "left-to-the-caller"

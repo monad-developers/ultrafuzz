@@ -647,7 +647,10 @@ const COMMENTS_OUTSIDE_TYPESCRIPT: Files = {
     "        name: Build # 7 after the script",
     "      - description: >-",
     "          # a line of a text block is data",
-    "        uses: example/action@v1"
+    "        uses: example/action@v1",
+    "      - run: |",
+    "          wide=$((1<<b))",
+    "          # 8 after a left shift"
   ],
   "Dockerfile": [
     "# syntax=docker/dockerfile:1",
@@ -675,7 +678,9 @@ const COMMENTS_OUTSIDE_TYPESCRIPT: Files = {
     "EOF",
     "RUN cat <<EOF > /etc/issue",
     "# a line of a here-document that a command of RUN reads is data",
-    "EOF"
+    "EOF",
+    "RUN wide=$((1<<b))",
+    "# 6 after a left shift in RUN"
   ],
   "tests/fixtures/tool": [
     "#!/usr/bin/env bash",
@@ -684,7 +689,10 @@ const COMMENTS_OUTSIDE_TYPESCRIPT: Files = {
     "cat <<EOF",
     "# a line of a here-document is data",
     "EOF",
-    "echo $# ${#name} a#b;# 3 after a separator"
+    "echo $# ${#name} a#b;# 3 after a separator",
+    "wide=$((1<<b)); ((wider = wide<<b))",
+    "# 4 after a left shift, which opens no here-document",
+    "b"
   ],
   ".gitignore": ["# 1 a comment", "dist/", "\\#literal", "name#with-hash", " # a pattern that starts with a space"],
   ".dockerignore": ["# 1 a comment", ".git"],
@@ -692,7 +700,7 @@ const COMMENTS_OUTSIDE_TYPESCRIPT: Files = {
   "docs/assets/logo.svg": ["<svg><!-- 1 one line --><path d=\"M0 0\" />", "<!-- 2 more", "than one line --></svg>"]
 }
 
-live("a comment is reported in JSON, YAML, a Dockerfile, a shell script, the ignore files, CODEOWNERS and SVG, and text that only looks like one is not", () =>
+live("a comment is reported in JSON, YAML, a Dockerfile, a shell script, the ignore files, CODEOWNERS and SVG, and text that only looks like one is not; a left shift in shell arithmetic opens no here-document", () =>
   Effect.gen(function*() {
     const violations = yield* found(COMMENTS_OUTSIDE_TYPESCRIPT, ["."])
     const comment = (file: string, line: number, text: string) => at({ rule: "no-comment", file, line, text })
@@ -705,6 +713,7 @@ live("a comment is reported in JSON, YAML, a Dockerfile, a shell script, the ign
       comment(".github/workflows/ci.yml", 16, "# 5 after a command"),
       comment(".github/workflows/ci.yml", 18, "# 6 in a script inside quotes"),
       comment(".github/workflows/ci.yml", 21, "# 7 after the script"),
+      comment(".github/workflows/ci.yml", 27, "# 8 after a left shift"),
       comment(".gitignore", 1, "# 1 a comment"),
       comment("CODEOWNERS", 1, "# 1 a comment"),
       comment("CODEOWNERS", 2, "# 2 after an owner"),
@@ -714,11 +723,13 @@ live("a comment is reported in JSON, YAML, a Dockerfile, a shell script, the ign
       comment("Dockerfile", 12, "# 3 in the script of a here-document"),
       comment("Dockerfile", 19, "# 4 after a command of RUN"),
       comment("Dockerfile", 21, "# 5 in a here-document that RUN runs as a script"),
+      comment("Dockerfile", 28, "# 6 after a left shift in RUN"),
       comment("docs/assets/logo.svg", 1, "<!-- 1 one line -->"),
       comment("docs/assets/logo.svg", 2, "<!-- 2 more"),
       comment("tests/fixtures/tool", 2, "# 1 a comment of its own"),
       comment("tests/fixtures/tool", 3, "# 2 after a command"),
       comment("tests/fixtures/tool", 7, "# 3 after a separator"),
+      comment("tests/fixtures/tool", 9, "# 4 after a left shift, which opens no here-document"),
       comment("tsconfig.json", 2, "// 1 a line comment"),
       comment("tsconfig.json", 3, "/* 2 a block comment */")
     ])
