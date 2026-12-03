@@ -45,7 +45,7 @@ import {
   takeBackLoginFile,
   WorkerEnvironment
 } from "./harnesses"
-import { exactSecretsReplaced, redactDirectory, redactText, type WalkStep } from "./redaction"
+import { exactSecretsReplaced, exactSecretsReplacedInFile, redactDirectory, redactText, type WalkStep } from "./redaction"
 import { isLoginFile, routeOf } from "./routes"
 import { FAILURE_EXIT_CODE, ProcessExit, runMain, Stop } from "./runtime"
 import { extractSourceArchive } from "./source-archive"
@@ -86,6 +86,10 @@ const REDACTION_SHARE_OF_GRACE = 1 / 10
 const EXPORT_TIME_WITHOUT_A_PLAN_MS = MINUTE_MS
 const SHORTEST_USEFUL_CONTINUATION_MINUTES = 5
 const LOGIN_TAKEN_BACK_WITHIN: Duration.Input = "30 seconds"
+const LIVE_LOGS = ["transcript.jsonl", "stderr.log", "worker.log"]
+const LIVE_LOGS_REDACTED_AGAIN_WITHIN: Duration.Input = "1 minute"
+const NEW_TOKENS_ONLY_OUT_OF_LIVE_LOGS =
+  "Token values that the harness wrote into its login file are replaced in raw/transcript.jsonl, raw/stderr.log and raw/worker.log only; the collector does not know them"
 const LOGIN_NOT_WHERE_IT_WAS_WRITTEN = "it was not found where it was written, so it may remain in the run store under another name"
 
 const FULL_SCALE_RUN_MS = 60 * MINUTE_MS
@@ -394,6 +398,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const key = Result.isSuccess(route) ? environment[route.success.variable] ?? "" : ""
   const secrets = Result.isSuccess(route) ? secretValuesOf(route.success, key) : [key]
   const replacedLive = Result.isSuccess(route) ? valuesReplacedLive(route.success, key) : [key]
+  const writtenByHarness: Array<string> = []
   const raw = join(job.output_dir, "raw")
   const report = join(raw, "report.md")
   yield* failInSystemWords(fs.makeDirectory(raw, { recursive: true }))
@@ -625,6 +630,19 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* logBestEffort(`The login file of the run was not read back: ${reason}`)
   })
 
+  const replaceInLiveLogs = Effect.fn("Worker.replaceInLiveLogs")(function*(values: ReadonlyArray<string>) {
+    for (const name of LIVE_LOGS) {
+      const replaced = yield* Effect.result(defectAsFailure(Effect.timeoutOption(exactSecretsReplacedInFile(join(raw, name), values), LIVE_LOGS_REDACTED_AGAIN_WITHIN)))
+      if (Result.isSuccess(replaced) && Option.isSome(replaced.success)) {
+        record.redactions = (record.redactions ?? 0) + replaced.success.value
+        continue
+      }
+      const reason = Result.isFailure(replaced) ? asTheSystemPrintsIt(replaced.failure) : "the time limit was reached"
+      record.omitted.push({ path: `raw/${name}`, reason: `Token values that the harness wrote into its login file may remain: ${reason}` })
+      yield* logBestEffort(`Token values that the harness wrote into its login file were not replaced in raw/${name}: ${reason}`)
+    }
+  })
+
   const takeBackLogin = Effect.gen(function*() {
     if (Result.isFailure(route) || !isLoginFile(route.success)) return
     yield* Fiber.awaitAll(groupKills)
@@ -632,7 +650,11 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (Result.isFailure(taken)) return yield* loginNotTakenBack(`${asTheSystemPrintsIt(taken.failure)}; it may remain in the run store`)
     if (Option.isNone(taken.success)) return yield* loginNotTakenBack("it was not read and removed in time; it may remain in the run store")
     const login = taken.success.value
-    if (login._tag === "Read") secrets.push(...login.tokens)
+    if (login._tag === "Read") {
+      writtenByHarness.push(...login.tokens.filter((token) => !secrets.includes(token)))
+      secrets.push(...writtenByHarness)
+      if (writtenByHarness.length > 0) yield* replaceInLiveLogs(writtenByHarness)
+    }
     if (login._tag === "Absent" && reached.context !== undefined) yield* loginNotTakenBack(LOGIN_NOT_WHERE_IT_WAS_WRITTEN)
     if (login._tag === "Refused") yield* loginNotTakenBack(login.reason)
   })
@@ -746,6 +768,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (Option.isSome(redactions) && !pass.cutShort) return
     yield* logBestEffort("Output redaction stopped at the time limit.")
     record.omitted.push({ path: ".", reason: "Worker redaction pass stopped at the time limit; the collector redacts again before it packages" })
+    if (writtenByHarness.length > 0) record.omitted.push({ path: ".", reason: NEW_TOKENS_ONLY_OUT_OF_LIVE_LOGS })
   })
 
   const flushDockerVolume: Command = ["sync", "-f", root]

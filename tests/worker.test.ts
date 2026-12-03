@@ -928,6 +928,55 @@ live("a harness that writes new tokens into auth.json, as a refresh does, leaves
 
 const THREAD_LINE = '{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-00000000e902"}\n'
 
+const NEW_TOKENS_ONLY_OUT_OF_LIVE_LOGS = {
+  path: ".",
+  reason: "Token values that the harness wrote into its login file are replaced in raw/transcript.jsonl, raw/stderr.log and raw/worker.log only; the collector does not know them"
+}
+
+live("a stop that cuts the redaction pass short leaves no token value that the harness wrote into auth.json in the transcript, the error output, the log of the worker or the package, and the record says what the collector does not know", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const refreshed = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: REFRESHED_TOKENS })
+    const staged = yield* codexOnChatGpt(({ root, raw }) => [
+      `cat '${root}/refreshed.json' > "$CODEX_HOME/auth.json"`,
+      ...[LOGIN_TOKENS, REFRESHED_TOKENS].flatMap((tokens) => [`printf 'tokens %s %s %s %s end\\n' ${quoted(tokens)}`, `printf 'tokens %s %s %s %s end\\n' ${quoted(tokens)} >&2`]),
+      `echo '# Report' > '${raw}/report.md'`,
+      `: > '${root}/ready'`,
+      "sleep 30"
+    ])
+    yield* fs.writeFileString(join(staged.root, "refreshed.json"), refreshed)
+    const received = yield* Deferred.make<StopSignal>()
+    const worker = yield* Effect.forkChild(workerOn(staged, { ...withLogin, stop: stopOn(received), limits: { grace: 20, breath: 0, exit: () => {} } }))
+    yield* untilThere(join(staged.root, "ready"))
+    yield* Deferred.succeed(received, "SIGTERM")
+    const record = yield* Fiber.join(worker)
+    yield* fs.remove(join(staged.root, "refreshed.json"))
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "cancelled" })
+    expect(record.omitted).toEqual([EXPORT_STOPPED, REDACTION_STOPPED, NEW_TOKENS_ONLY_OUT_OF_LIVE_LOGS])
+    const fourReplaced = "tokens [REDACTED] [REDACTED] [REDACTED] [REDACTED] end\n"
+    expect(yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).toBe(`${THREAD_LINE}${fourReplaced}${fourReplaced}`)
+    expect(yield* fs.readFileString(join(staged.raw, "stderr.log"))).toBe(`${fourReplaced}${fourReplaced}`)
+    expect(yield* modeOf(join(staged.raw, "transcript.jsonl"))).toBe(0o644)
+    const kept = `${yield* everythingKeptOf(staged)}\n${JSON.stringify(record)}`
+    expect([...Object.values(LOGIN_TOKENS), ...Object.values(REFRESHED_TOKENS)].filter((token) => kept.includes(token))).toEqual([])
+    expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
+    const destination = join(staged.root, "package")
+    yield* packaged({ source: staged.job.output_dir, destination, record, secrets: Object.values(LOGIN_TOKENS) })
+    const inThePackage = yield* textsOfFilesBelow(destination)
+    expect(Object.values(REFRESHED_TOKENS).filter((token) => inThePackage.includes(token))).toEqual([])
+  }), 20_000)
+
+live("a redaction pass that runs to its end on a ChatGPT run whose harness wrote new tokens lists nothing in omitted, and the new token values count among the replacements of the record", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const refreshed = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: REFRESHED_TOKENS })
+    const staged = yield* codexOnChatGpt(({ root }) => [`cat '${root}/refreshed.json' > "$CODEX_HOME/auth.json"`, `printf 'tokens %s %s %s %s end\\n' ${quoted(REFRESHED_TOKENS)}`])
+    yield* fs.writeFileString(join(staged.root, "refreshed.json"), refreshed)
+    const record = yield* workerOn(staged, withLogin)
+    expect(record).toMatchObject({ status: "succeeded", omitted: [], redactions: 4 })
+    expect(yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).toBe(`${THREAD_LINE}tokens [REDACTED] [REDACTED] [REDACTED] [REDACTED] end\n`)
+  }), 20_000)
+
 live("the transcript of a ChatGPT run is written while the harness runs: its end is held back by the length of the longest token value, not by the length of the login file", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

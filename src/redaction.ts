@@ -3,7 +3,7 @@ import { gunzipSync, gzipSync } from "node:zlib"
 import { validateMnemonic } from "@scure/bip39"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
 import { Effect, FileSystem, Option, Predicate } from "effect"
-import { failInSystemWords, type FileSystemFailure, isText, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
+import { failInSystemWords, type FileSystemFailure, ifPresent, isText, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 
 const bip39Words = new Set(wordlist)
 
@@ -243,6 +243,16 @@ const replacedWhole = Effect.fn("Redaction.replacedWhole")(function*(path: strin
     Effect.uninterruptible
   )
 }, failInSystemWords)
+
+export const exactSecretsReplacedInFile = Effect.fn("Redaction.exactSecretsReplacedInFile")(function*(path: string, secrets: ReadonlyArray<string>) {
+  const fs = yield* FileSystem.FileSystem
+  const info = yield* failInSystemWords(ifPresent(fs.lstat(path)))
+  if (Option.isNone(info) || info.value.type !== "File") return 0
+  const decoded = decodedForRedaction(asBuffer(yield* failInSystemWords(fs.readFile(path))), path)
+  const replaced = exactSecretsReplaced(decoded.text, secrets)
+  if (replaced.count > 0) yield* replacedWhole(path, encodedAsBefore(replaced.text, decoded))
+  return replaced.count
+})
 
 export const redactDirectory = Effect.fn("Redaction.redactDirectory")(function*(pass: {
   readonly root: string
