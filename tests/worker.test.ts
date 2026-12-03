@@ -834,6 +834,7 @@ live("a Codex run on a subscription without ULTRAFUZZ_CODEX_AUTH_JSON ends as fa
       const record = yield* workerOn(staged, { credentials })
       expect(record).toMatchObject({ state: "finished", status: "failed", end: "error", error: "ULTRAFUZZ_CODEX_AUTH_JSON is required", started_at: null })
       expect(record.harness).toMatchObject({ provider: "openai", auth: "subscription" })
+      expect(record.omitted).toEqual([])
       expect(yield* fs.exists(join(staged.raw, "started.txt"))).toBe(false)
       expect(yield* namedAuthJsonBelow(staged.root)).toEqual([])
     }
@@ -1008,6 +1009,32 @@ live("a home of Codex that the harness replaced by a link is not followed: the f
     expect((yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).split("\n")[1]).toBe(`elsewhere ${ELSEWHERE_TOKEN}`)
     expect(yield* completionOf(staged)).toEqual(record)
   }), 20_000)
+
+const NOT_WHERE_IT_WAS_WRITTEN = {
+  path: LOGIN_BELOW_ROOT,
+  reason: "Login file in the run store, not in the outputs: it was not found where it was written, so it may remain in the run store under another name"
+}
+
+const MOVED_AWAY: ReadonlyArray<{ readonly title: string; readonly moved: string; readonly remains: string }> = [
+  { title: "a home of Codex that the harness moved away", moved: `mv "$CODEX_HOME" "$HOME/moved"`, remains: "state/home/moved/auth.json" },
+  { title: "a login file that the harness gave another name", moved: `mv "$CODEX_HOME/auth.json" "$CODEX_HOME/kept.json"`, remains: "state/home/.codex/kept.json" }
+]
+
+for (const { title, moved, remains } of MOVED_AWAY) {
+  live(`${title} is not searched for: the record lists in omitted that the login file may remain in the run store, and the log of the worker says so`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* codexOnChatGpt(() => [moved])
+      const record = yield* workerOn(staged, withLogin)
+      expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+      expect(record.omitted).toContainEqual(NOT_WHERE_IT_WAS_WRITTEN)
+      expect(yield* fs.readFileString(join(staged.root, remains))).toBe(LOGIN)
+      expect(yield* fs.readFileString(join(staged.raw, "worker.log"))).toContain(
+        "The login file of the run was not read back: it was not found where it was written, so it may remain in the run store under another name\n"
+      )
+      expect(yield* completionOf(staged)).toEqual(record)
+    }), 20_000)
+}
 
 live("a worker on a ChatGPT subscription that is killed while the harness runs does not take the login file back: the file stays in the run store, and there is no completion record", () =>
   Effect.gen(function*() {

@@ -86,6 +86,7 @@ const REDACTION_SHARE_OF_GRACE = 1 / 10
 const EXPORT_TIME_WITHOUT_A_PLAN_MS = MINUTE_MS
 const SHORTEST_USEFUL_CONTINUATION_MINUTES = 5
 const LOGIN_TAKEN_BACK_WITHIN: Duration.Input = "30 seconds"
+const LOGIN_NOT_WHERE_IT_WAS_WRITTEN = "it was not found where it was written, so it may remain in the run store under another name"
 
 const FULL_SCALE_RUN_MS = 60 * MINUTE_MS
 const CONTINUATION_WINDOW_MS = 20 * MINUTE_MS
@@ -629,6 +630,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (Option.isNone(taken.success)) return yield* loginNotTakenBack("it was not read and removed in time; it may remain in the run store")
     const login = taken.success.value
     if (login._tag === "Read") secrets.push(...login.tokens)
+    if (login._tag === "Absent" && reached.context !== undefined) yield* loginNotTakenBack(LOGIN_NOT_WHERE_IT_WAS_WRITTEN)
     if (login._tag === "Refused") yield* loginNotTakenBack(login.reason)
   })
 
