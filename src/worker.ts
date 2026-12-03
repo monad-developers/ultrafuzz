@@ -23,7 +23,7 @@ import {
   Stream
 } from "effect"
 import { stringify as yaml } from "yaml"
-import { secretValuesOf, valuesReplacedLive } from "./codex-login"
+import { secretValuesOf, TOKENS_MAY_REMAIN, valuesReplacedLive } from "./codex-login"
 import {
   digest,
   directoriesThatAreNotSource,
@@ -665,7 +665,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
         continue
       }
       const reason = Result.isFailure(replaced) ? asTheSystemPrintsIt(replaced.failure) : "the time limit was reached"
-      record.omitted.push({ path: `raw/${name}`, reason: `Token values that the harness wrote into its login file may remain: ${reason}` })
+      record.omitted.push({ path: `raw/${name}`, reason: `${TOKENS_MAY_REMAIN}: ${reason}` })
       yield* logBestEffort(`Token values that the harness wrote into its login file were not replaced in raw/${name}: ${reason}`)
     }
   })

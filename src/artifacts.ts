@@ -2,6 +2,8 @@ import { dirname, join, resolve } from "node:path"
 import { gzipSync } from "node:zlib"
 import { Effect, Exit, FileSystem, Option, Schema } from "effect"
 import { Document, isScalar, parse, Scalar, stringify } from "yaml"
+import { TOKENS_MAY_REMAIN } from "./codex-login"
+import type { OmittedOutput } from "./executor"
 import { failInSystemWords, isInside, isText, TREE_REMOVAL_LIMIT } from "./files"
 import { OWNERSHIP_MANIFEST } from "./publish"
 import { asBuffer, eachOutputInNameOrder, gunzipped, isRedactionTemporary, type OutputEntry, redactText } from "./redaction"
@@ -39,6 +41,8 @@ const executionFields = (record: RunRecord) => {
 
 const PROMPT_FILE = "prompt.txt"
 
+const warnsOfValuesInTheFile = (item: OmittedOutput): boolean => item.reason.startsWith(`${TOKENS_MAY_REMAIN}: `)
+
 const yamlWithExactPrompt = (fields: object): string => {
   const document = new Document(fields)
   const prompt = document.get("prompt", true)
@@ -75,7 +79,7 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   )
   const omitted = record.omitted.map((item) => ({ ...item, path: redactText(item.path, secrets).text }))
   const forget = (safePath: string): void => {
-    const listed = omitted.findIndex((item) => item.path === safePath)
+    const listed = omitted.findIndex((item) => item.path === safePath && !warnsOfValuesInTheFile(item))
     if (listed >= 0) omitted.splice(listed, 1)
   }
   const omit = (path: string, reason: string): void => {
