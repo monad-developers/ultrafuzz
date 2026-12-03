@@ -22,6 +22,8 @@ import {
   writeRecord
 } from "./support/commands"
 import * as it from "./support/effect"
+import { heldByAnotherProcess } from "./support/lock-holder"
+import { mergedResultsDiffer } from "./support/publication"
 import { stopOn } from "./support/stop"
 import { TestTime } from "./support/time"
 import { registryAt } from "./support/workspace"
@@ -214,7 +216,7 @@ live("a run ID that the workspace does not have is refused with one sentence, an
     const fs = yield* FileSystem.FileSystem
     const home = yield* workspace
     const sentence = `Run ${unknown} was not found in ${join(home, "runs")}. Use ultrafuzz list to see the runs of this workspace.`
-    for (const command of ["status", "collect", "cancel", "wait"]) {
+    for (const command of ["status", "collect", "publish", "cancel", "wait"]) {
       expect(yield* cli(home, command, unknown)).toEqual(refusal(sentence))
       expect(yield* cli(home, command, unknown, "--json")).toEqual(refusalAsJson(sentence))
     }
@@ -346,6 +348,141 @@ live("a later publication that failed is shown as a failure next to the pull req
       })
     }
   }).pipe(Effect.provide(publisherThat(() => publicationFails("push failed")))))
+
+const NEVER_PUBLISHED: RunRecord["publication"] = { ...publicationTo("pending"), state: "disabled" }
+
+const FIELDS_OF_A_RUN_LINE = ["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"]
+
+live("publish publishes a collected run that was launched without --publish, and prints the run as collect does, under its own schema", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { publication: NEVER_PUBLISHED })
+    const attempts = { count: 0 }
+    const publisher = publisherThat(() => Effect.sync(() => ({ pr_url: `${pullRequest}?attempt=${++attempts.count}` })))
+    const published = `${pullRequest}?attempt=1`
+    expect(yield* Effect.provide(cli(home, "publish", id), publisher)).toEqual({
+      code: 0,
+      err: "",
+      out: `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\nResults PR: ${published}\n`
+    })
+    expect((yield* (yield* registryAt(home)).read(id)).publication).toEqual({ ...NEVER_PUBLISHED, state: "published", pr_url: published })
+    const again = yield* Effect.provide(cli(home, "publish", id, "--json"), publisher)
+    expect([again.code, again.err, attempts.count]).toEqual([0, "", 2])
+    const json = JSON.parse(again.out)
+    expect(Object.keys(json)).toEqual(FIELDS_OF_A_RUN_LINE)
+    expect(json).toEqual({
+      schema: "ultrafuzz.publish.v2",
+      id,
+      state: "finished",
+      status: "succeeded",
+      end: "completed",
+      executor: "docker",
+      collection: "collected",
+      publication: "published",
+      package_path: packageOf(home),
+      report_path: reportOf(home),
+      pr_url: `${pullRequest}?attempt=2`,
+      run: JSON.parse(JSON.stringify(yield* (yield* registryAt(home)).read(id)))
+    })
+    const collected = JSON.parse((yield* Effect.provide(cli(home, "collect", id, "--json"), publisher)).out)
+    expect({ ...collected, schema: "ultrafuzz.publish.v2" }).toEqual(json)
+    expect(attempts.count).toBe(2)
+  }))
+
+live("publish fails with code 1 after its result line when the publication fails, and the next status publishes the run", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { publication: NEVER_PUBLISHED })
+    const failing = publisherThat(() => publicationFails("Simulated publication failure"))
+    const summary = `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n`
+    expect(yield* Effect.provide(cli(home, "publish", id), failing)).toEqual({ code: 1, err: "", out: `${summary}Publication failed: Simulated publication failure\n` })
+    const json = yield* Effect.provide(cli(home, "publish", id, "--json"), failing)
+    expect([json.code, json.err]).toEqual([1, ""])
+    expect(JSON.parse(json.out)).toMatchObject({ schema: "ultrafuzz.publish.v2", collection: "collected", publication: "failed", pr_url: null })
+    expect(JSON.parse(json.out).run.publication).toEqual({ ...NEVER_PUBLISHED, state: "failed", error: "Simulated publication failure" })
+    expect(yield* Effect.provide(cli(home, "status", id), publisherThat(() => Effect.succeed({ pr_url: pullRequest })))).toEqual({
+      code: 0,
+      err: "",
+      out: `${summary}Results PR: ${pullRequest}\n`
+    })
+  }))
+
+live("publish fails with code 1 after its result line when the run cannot be collected, and the publication is left pending", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, finished(home, { collection: FAILED_BEFORE, publication: NEVER_PUBLISHED }))
+    expect(yield* cli(home, "publish", id)).toEqual({ code: 1, err: "", out: `${id}  baseline  succeeded (completed)\nCollection failed: ${STORE_FAILURE}\n` })
+    expect((yield* (yield* registryAt(home)).read(id)).publication).toEqual({ ...NEVER_PUBLISHED, state: "pending" })
+  }))
+
+live("publish refuses a run that is active, a run that did not start and a run without a results repository: one line, code 1, and the publication of the record stays", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const notStarted = { status: "failed", end: "error", started_at: null, collection: { state: "collected", path: null, report: null } } as const
+    for (const [sentence, record] of [
+      [`Run ${id} is still active. Publish it when it has ended.`, finished(home, { ...NOT_ENDED, state: "running", publication: NEVER_PUBLISHED })],
+      [`Run ${id} did not start, so there is nothing to publish.`, finished(home, { ...notStarted, publication: NEVER_PUBLISHED })],
+      [`Run ${id} has no results repository. Set results_repository under the repository of this run in ultrafuzz.toml, and run publish again.`, finished(home)]
+    ] as const) {
+      yield* writeRecord(home, record)
+      expect(yield* cli(home, "publish", id)).toEqual(refusal(sentence))
+      expect(yield* cli(home, "publish", id, "--json")).toEqual(refusalAsJson(sentence))
+      expect([sentence, (yield* (yield* registryAt(home)).read(id)).publication]).toEqual([sentence, record.publication])
+    }
+  }).pipe(Effect.provide(executorThat({ observe: () => Effect.succeed(ALIVE) }))))
+
+live("publish takes one run ID and no option of its own", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { publication: NEVER_PUBLISHED })
+    for (const [sentence, ...args] of [
+      ["Invalid run ID: not-an-id", "publish", "not-an-id"],
+      ["Missing required argument: id", "publish"],
+      ["Unrecognized flag: --force in command ultrafuzz publish", "publish", id, "--force"],
+      ["Unrecognized flag: --publish in command ultrafuzz publish", "publish", id, "--publish"],
+      [`Unexpected positional argument: "${second}"`, "publish", id, second]
+    ] as const) {
+      expect([args.join(" "), yield* cli(home, ...args)]).toEqual([args.join(" "), refusal(sentence)])
+      expect([args.join(" "), yield* cli(home, ...args, "--json")]).toEqual([args.join(" "), refusalAsJson(sentence)])
+    }
+    expect((yield* (yield* registryAt(home)).read(id)).publication).toEqual(NEVER_PUBLISHED)
+  }))
+
+live("publish of a run without a recorded results repository uses the one that ultrafuzz.toml has for the repository of the run", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const record = yield* settledRun(home)
+    yield* changedConfig(home, (config) => `${config}results_repository = "owner/results"\n`)
+    const published = yield* cli(home, "publish", id, "--json")
+    expect([published.code, published.err]).toEqual([0, ""])
+    expect(JSON.parse(published.out).run.publication).toEqual({ ...record.publication, state: "published", repository: "owner/results", pr_url: pullRequest })
+  }).pipe(Effect.provide(publisherThat(() => Effect.succeed({ pr_url: pullRequest })))))
+
+live("publish of a run whose pull request was merged with other files does not fail: the run stays published, and the reason is on standard error and in the result", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { publication: publicationTo("published", { pr_url: pullRequest }) })
+    const merged = mergedResultsDiffer({ id })
+    expect(yield* cli(home, "publish", id)).toEqual({
+      code: 0,
+      err: `Run ${id}: the pull request of this run was merged (${pullRequest}), and the new package differs from the merged files. The merged files stay as they are. The new package is on this machine only: ${packageOf(home)}\n`,
+      out: `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\nResults PR: ${pullRequest}\nNot published again: ${merged.message}\n`
+    })
+    expect(JSON.parse((yield* cli(home, "publish", id, "--json")).out)).toMatchObject({ publication: "published", pr_url: pullRequest, run: { publication: { error: merged.message } } })
+  }).pipe(Effect.provide(publisherThat(() => Effect.fail(mergedResultsDiffer({ id }))))))
+
+timed("publish fails with one line when another command holds the run for 30 seconds, and the publisher is not asked", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const home = yield* workspace
+    yield* settledRun(home, { publication: NEVER_PUBLISHED })
+    const holder = yield* heldByAnotherProcess(join(home, "runs", id, "operation"))
+    const waits = { made: 0 }
+    const busy = yield* time.intercept(cli(home, "publish", id), { every: 250, between: () => Effect.sync(() => waits.made++) })
+    expect([busy, waits.made]).toEqual([refusal("Lock file is already being held"), 120])
+    expect(yield* holder.release).toEqual({ _tag: "Exited", code: 0 })
+    expect((yield* (yield* registryAt(home)).read(id)).publication).toEqual(NEVER_PUBLISHED)
+  }))
 
 const ENTRY = resolve(import.meta.dir, "../src/cli.ts")
 

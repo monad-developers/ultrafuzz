@@ -164,7 +164,7 @@ live("an empty argument is an argument: a command without arguments refuses it, 
     for (const command of ["init", "list", "profiles"]) {
       expect([command, yield* cli(command, "", "--home", home)]).toEqual([command, refusal(`Unexpected positional argument: ""`)])
     }
-    for (const command of ["status", "wait", "collect", "cancel"]) {
+    for (const command of ["status", "wait", "collect", "publish", "cancel"]) {
       expect([command, yield* cli(command, "", "--home", home)]).toEqual([command, refusal("Invalid run ID: ")])
     }
   }))
@@ -261,7 +261,7 @@ live("docs/cli.md has a table row for every command and, for every flag of the c
     const fs = yield* FileSystem.FileSystem
     const reference = yield* fs.readFileString(join(ROOT, "docs/cli.md"))
     const commands = yield* commandsOfTheTree
-    expect(commands).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "cancel", "recover", "profiles"])
+    expect(commands).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "publish", "cancel", "recover", "profiles"])
     for (const command of commands) expect(reference).toContain(`| \`${command}`)
     const ofCommands = yield* Effect.forEach(commands, flagsOfCommand, { concurrency: 1 })
     const flags = new Set([...(yield* globalFlagsOfTheTree), ...ofCommands.flat()].map((flag) => flag.name))

@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import { join, resolve } from "node:path"
 import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema } from "effect"
 import { redactText } from "./redaction"
-import { Workspace } from "./config"
+import { gitHubIdentity, Workspace } from "./config"
 import {
   configuredExecutor,
   type ExecutorFailure,
@@ -179,6 +179,12 @@ const valueAt = (record: unknown, path: string): unknown =>
 const fieldsThatDiffer = (local: RunRecord, stored: RunRecord): Array<string> =>
   WRITTEN_BY_THE_LAUNCH_ONLY.filter((path) => valueAt(local, path) !== valueAt(stored, path))
 
+const isSameRepository = (address: string, other: string): boolean => {
+  const identity = gitHubIdentity(address)
+  const otherIdentity = gitHubIdentity(other)
+  return identity !== undefined && otherIdentity !== undefined ? identity === otherIdentity : address === other
+}
+
 const oldestFirst = (a: RunRecord, b: RunRecord): number => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
 
 const isLabel = (label: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label)
@@ -220,6 +226,7 @@ export class Engine extends Context.Service<Engine, {
   readonly list: Effect.Effect<Array<RunRecord>, RunRegistryFailure | FileSystemFailure>
   readonly status: (id: string) => Effect.Effect<RunRecord, StatusFailure>
   readonly collect: (request: { readonly id: string; readonly downloadAgain: boolean }) => Effect.Effect<RunRecord, StatusFailure>
+  readonly publish: (id: string) => Effect.Effect<RunRecord, StatusFailure>
   readonly wait: (id: string) => Effect.Effect<RunRecord, RegistryFailure | EngineFailure>
   readonly watch: (options: WatchOptions) => Effect.Effect<Array<WatchRow>, RegistryFailure | EngineFailure>
   readonly cancel: (id: string) => Effect.Effect<RunRecord, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
@@ -244,6 +251,16 @@ export class Engine extends Context.Service<Engine, {
         const configured = configuredExecutor(config, name)
         return configured ? Result.succeed(configured) : Result.fail(notConfigured(name))
       }
+
+      const configuredResults = (source: string): string | undefined => {
+        const configured = new Set(
+          Object.values(config.repositories).filter((repository) => isSameRepository(repository.url, source)).map((repository) => repository.results_repository)
+        )
+        const [only] = configured
+        return configured.size === 1 ? only : undefined
+      }
+
+      const publish = (id: string) => reconciler.publish({ id, configuredResults })
 
       const cancel = Effect.fn("Engine.cancel")(function*(id: string) {
         const record = yield* registry.read(id)
@@ -672,7 +689,7 @@ export class Engine extends Context.Service<Engine, {
         return [...rows.values()].map(rowOf)
       })
 
-      return Engine.of({ list: registry.list, status: reconciler.status, collect: reconciler.collect, wait, watch, cancel, recover, launch })
+      return Engine.of({ list: registry.list, status: reconciler.status, collect: reconciler.collect, publish, wait, watch, cancel, recover, launch })
     })
   )
 
