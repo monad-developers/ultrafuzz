@@ -42,9 +42,10 @@ const local = engineOnCloud({ results: "none" })
 
 const publishing = engineOnCloud()
 
-const told = (events: Array<string>) => (event: WatchEvent) =>
+const told = (events: Array<string>, states: Array<string> = []) => (event: WatchEvent) =>
   Effect.sync(() => {
     events.push(`${event.run.label} ${event._tag}${"attempt" in event ? ` ${event.attempt}` : ""}`)
+    states.push(`${event._tag} of a run that is ${event.run.state}`)
   })
 
 interface Watching {
@@ -54,6 +55,7 @@ interface Watching {
   readonly stop?: Deferred.Deferred<StopSignal>
   readonly limits?: Partial<WatchLimitValues & { readonly firstRetryDelayMs: number }>
   readonly between?: (cycle: number, events: ReadonlyArray<string>) => Effect.Effect<unknown>
+  readonly states?: Array<string>
 }
 
 const RETRY_AT_EACH_CYCLE = { firstRetryDelayMs: 0 }
@@ -64,7 +66,7 @@ const watched = Effect.fn("watched")(function*(engine: Engine["Service"], option
   const cycles = { ended: 0 }
   const intervalMs = options.intervalMs ?? MINUTE
   const watching = withWatchLimits(
-    engine.watch({ selection: options.selection, intervalMs, once: options.once, stopAfterCurrentRun: options.stop, onEvent: told(events) }),
+    engine.watch({ selection: options.selection, intervalMs, once: options.once, stopAfterCurrentRun: options.stop, onEvent: told(events, options.states) }),
     options.limits ?? RETRY_AT_EACH_CYCLE
   )
   const between = (cycle: number) =>
@@ -93,7 +95,9 @@ timed("a watch collects each run in the cycle after it ended, settles a run with
     const slow = yield* launch({ repository: "example", label: "slow" })
     yield* registry.write({ ...slow, state: "launching" })
     const seen: Array<number> = []
+    const states: Array<string> = []
     const { rows, events, lines, cycles } = yield* watched(engine, {
+      states,
       intervalMs: 90_000,
       between: (cycle, soFar) =>
         Effect.sync(() => {
@@ -104,6 +108,7 @@ timed("a watch collects each run in the cycle after it ended, settles a run with
         })
     })
     expect(events).toEqual(["slow Started", "first Ended", "first Collected", "empty Ended", "empty Collected", "slow Ended", "slow Collected"])
+    expect(states).toEqual(["Started of a run that is running", ...Array.from({ length: 3 }, () => ["Ended of a run that is finished", "Collected of a run that is finished"]).flat()])
     expect(seen).toEqual([1, 3, 5])
     expect(cycles).toBe(3)
     expect(rows).toMatchObject([
@@ -179,6 +184,16 @@ timed("a watch tries a failed collection and a failed publication again in later
     expect(cycles).toBe(4)
     expect([cloud.downloads, publications.attempts]).toEqual([3, 3])
     expect(rows).toMatchObject([{ id: run.id, gaveUp: false, run: { status: "succeeded", collection: { state: "collected" }, publication: { state: "published" } } }])
+    expect(runsOf(rows).map(settled)).toEqual([true])
+  }))
+
+timed("a watch tells the end, the collection and the publication of a run that one status call settles, in that order", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "at-once", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    const { rows, events } = yield* watched(engine)
+    expect(events).toEqual(["at-once Ended", "at-once Collected", "at-once Published"])
     expect(runsOf(rows).map(settled)).toEqual([true])
   }))
 

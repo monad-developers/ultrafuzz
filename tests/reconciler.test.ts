@@ -336,9 +336,11 @@ timed("a launching run that the executor does not know is ended as lost only whe
     cloud.observation = { _tag: "Unknown" }
     const during: Array<{ readonly value: RunRecord; readonly lines: ReadonlyArray<string> }> = []
     const handedOver = { at: "" }
+    const launching: Array<RunRecord> = []
     cloud.onLaunch = (record) =>
       Effect.orDie(Effect.gen(function*() {
         handedOver.at = record.started_at ?? ""
+        launching.push(record)
         yield* timeIs(handedOver.at, LOST_AFTER_UNKNOWN_MS)
         during.push(yield* printedBy(engine.status(record.id)))
         yield* timeIs(handedOver.at, LOST_AFTER_UNKNOWN_MS + 1)
@@ -347,6 +349,8 @@ timed("a launching run that the executor does not know is ended as lost only whe
     const run = yield* launch({ repository: "example", label: "slow" })
     const [young, old] = during
     expect(young?.value).toMatchObject({ state: "launching", status: "pending", end: null, started_at: handedOver.at })
+    const atTheLimit = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(handedOver.at), { milliseconds: LOST_AFTER_UNKNOWN_MS }))
+    expect([young?.value]).toEqual(launching.map((record) => ({ ...record, last_observed_at: atTheLimit })))
     expect([young?.value.unknown_since, young?.lines]).toEqual([undefined, []])
     expect(old?.value).toMatchObject({ state: "finished", status: "failed", end: "lost", exit_code: null, unrecorded: true })
     expect(old?.value.unknown_since).toBeUndefined()
@@ -506,12 +510,12 @@ timed("a completion record that comes after the run was ended without one correc
     const late = yield* launch({ repository: "example", label: "late-record" })
     cloud.observation = { _tag: "Exited", code: 124, runtimeId: `sb-${late.id}` }
     yield* engine.status(late.id)
-    cloud.observation = undefined
     cloud.finish(late.id, { report: "# Report\nWritten before the stop." })
+    cloud.observation = { _tag: "Completed", record: cloud.records.get(late.id) ?? late }
     const found = yield* printedBy(engine.status(late.id))
     expect(found.lines).toEqual([`Run ${late.id}: the completion record is there now. The run is collected again.`])
     expect(found.value).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, collection: { state: "collected" } })
-    expect(found.value.unrecorded).toBeUndefined()
+    expect([found.value.unrecorded, found.value.error, found.value.executor.runtime_id]).toEqual([undefined, undefined, `sb-${late.id}`])
     expect(yield* fs.readFileString(found.value.collection.report ?? "")).toContain("Written before the stop.")
     expect(cloud.downloads).toBe(2)
     yield* engine.status(late.id)
