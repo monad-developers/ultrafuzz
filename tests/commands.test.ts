@@ -195,7 +195,7 @@ live("launch takes the auth mode from --auth: a word that is no mode is refused 
   Effect.gen(function*() {
     const home = yield* workspace
     const launched = { count: 0 }
-    const counted = executorThat({ launch: () => Effect.sync(() => `container-${++launched.count}`) })
+    const counted = executorThat({ launch: () => Effect.sync(() => ({ runtimeId: `container-${++launched.count}` })) })
     const launch = (...flags: ReadonlyArray<string>) =>
       cli(home, "launch", "example", "--label", "one", ...flags).pipe(Effect.provide(counted), Effect.provideService(HostEnvironment, { [KEY_VARIABLE]: "key-of-the-test" }))
     expect(yield* launch("--auth", "oauth")).toEqual(refusal("--auth must be one of api-key, subscription."))

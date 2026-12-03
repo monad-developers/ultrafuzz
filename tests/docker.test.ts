@@ -133,7 +133,7 @@ live("a launch on Docker answers with the container ID alone, and the record in 
   Effect.gen(function*() {
     const { docker, executor } = yield* dockerHost()
     const run = dockerRun()
-    expect(yield* executor.launch({ record: run, stagingDirectory: yield* stagedRun(run), apiKey: KEY })).toEqual({ runtimeId: CONTAINER_ID })
+    expect(yield* executor.launch({ record: run, stagingDirectory: yield* stagedRun(run), credential: CREDENTIAL })).toEqual({ runtimeId: CONTAINER_ID })
     expect(docker.uploads.at(-1)?.run?.executor).toEqual(run.executor)
   }))
 
