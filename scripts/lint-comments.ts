@@ -28,27 +28,87 @@ const toEndOfLine = (line: Line, column: number): Span => ({ start: line.start +
 
 const WORD_BREAK_OF_SHELL = /[\s;|&(]/
 
-const HEREDOC = /<<-?\s*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1/g
+const HEREDOC = /(?<!<)<<(?!<)-?\s*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1/g
 
-const ARITHMETIC_OPENS = "(("
+interface Arithmetic {
+  readonly opens: string
+  readonly deeper: string
+  readonly closes: string
+}
 
-const endOfArithmetic = (line: string, opensAt: number): number => {
+const ARITHMETIC_FORMS: ReadonlyArray<Arithmetic> = [
+  { opens: "((", deeper: "(", closes: ")" },
+  { opens: "$[", deeper: "[", closes: "]" }
+]
+
+interface OpenArithmetic {
+  readonly form: Arithmetic
+  readonly opensAt: number
+}
+
+const firstArithmetic = (line: string): OpenArithmetic | undefined =>
+  ARITHMETIC_FORMS
+    .map((form) => ({ form, opensAt: line.indexOf(form.opens) }))
+    .filter((open) => open.opensAt >= 0)
+    .sort((one, other) => one.opensAt - other.opensAt)[0]
+
+const endOfArithmetic = (line: string, { form, opensAt }: OpenArithmetic): number => {
   let depth = 0
   for (let column = opensAt; column < line.length; column++) {
-    if (line[column] === "(") depth++
-    else if (line[column] === ")" && --depth === 0) return column + 1
+    if (line[column] === form.deeper) depth++
+    else if (line[column] === form.closes && --depth === 0) return column + 1
   }
   return line.length
 }
 
 const withoutArithmetic = (line: string): string => {
-  const opensAt = line.indexOf(ARITHMETIC_OPENS)
-  if (opensAt < 0) return line
-  return line.slice(0, opensAt) + withoutArithmetic(line.slice(endOfArithmetic(line, opensAt)))
+  const open = firstArithmetic(line)
+  if (open === undefined) return line
+  return line.slice(0, open.opensAt) + withoutArithmetic(line.slice(endOfArithmetic(line, open)))
 }
 
-const delimitersOfHeredocs = (line: string): ReadonlyArray<string> =>
-  [...withoutArithmetic(line).matchAll(HEREDOC)].flatMap((match) => match[2] === undefined ? [] : [match[2]])
+const delimitersOfHeredocs = (operators: string): ReadonlyArray<string> =>
+  [...withoutArithmetic(operators).matchAll(HEREDOC)].flatMap((match) => match[2] === undefined ? [] : [match[2]])
+
+type Quote = "'" | "\"" | undefined
+
+interface StartOfShellLine {
+  readonly from: number
+  readonly quote: Quote
+}
+
+interface ShellLine {
+  readonly comment: number | undefined
+  readonly quote: Quote
+  readonly operators: string
+}
+
+const asNoOperator = (character: string): string => character === "<" ? " " : character
+
+const readShellLine = (text: string, start: StartOfShellLine): ShellLine => {
+  const operators = [text.slice(0, start.from)]
+  let quote = start.quote
+  for (let column = start.from; column < text.length; column++) {
+    const character = text[column] ?? ""
+    if (quote === "'") {
+      if (character === "'") quote = undefined
+      operators.push(asNoOperator(character))
+    } else if (character === "\\") {
+      operators.push(character, asNoOperator(text[++column] ?? ""))
+    } else if (quote === "\"") {
+      if (character === "\"") quote = undefined
+      operators.push(asNoOperator(character))
+    } else if (character === "'" || character === "\"") {
+      quote = character
+      operators.push(character)
+    } else if (character === "#" && column > start.from && WORD_BREAK_OF_SHELL.test(text[column - 1] ?? "")) {
+      return { comment: column, quote, operators: operators.join("") }
+    } else {
+      operators.push(character)
+    }
+  }
+  return { comment: undefined, quote, operators: operators.join("") }
+}
 
 interface ShellReading {
   readonly heredocs: "read-here" | "left-to-the-caller"
@@ -57,7 +117,7 @@ interface ShellReading {
 const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = { heredocs: "read-here" }): ReadonlyArray<Span> => {
   const found: Array<Span> = []
   const openHeredocs: Array<string> = []
-  let quote: "'" | "\"" | undefined
+  let quote: Quote
   lines.forEach((line, index) => {
     const heredoc = openHeredocs[0]
     if (heredoc !== undefined) {
@@ -71,24 +131,21 @@ const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = { her
       if (quote === undefined) return
     }
     if (isShebang) return
-    for (let column = first; column < line.text.length; column++) {
-      const character = line.text[column]
-      if (quote === "'") {
-        if (character === "'") quote = undefined
-      } else if (character === "\\") {
-        column++
-      } else if (quote === "\"") {
-        if (character === "\"") quote = undefined
-      } else if (character === "'" || character === "\"") {
-        quote = character
-      } else if (character === "#" && column > first && WORD_BREAK_OF_SHELL.test(line.text[column - 1] ?? "")) {
-        found.push(toEndOfLine(line, column))
-        return
-      }
-    }
-    if (quote === undefined && reading.heredocs === "read-here") openHeredocs.push(...delimitersOfHeredocs(line.text))
+    const read = readShellLine(line.text, { from: first, quote })
+    quote = read.quote
+    if (read.comment !== undefined) found.push(toEndOfLine(line, read.comment))
+    else if (quote === undefined && reading.heredocs === "read-here") openHeredocs.push(...delimitersOfHeredocs(read.operators))
   })
   return found
+}
+
+const heredocsOfInstruction = (instruction: ReadonlyArray<Line>): ReadonlyArray<string> => {
+  let quote: Quote
+  return instruction.flatMap((part) => {
+    const read = readShellLine(part.text, { from: indentOf(part.text), quote })
+    quote = read.quote
+    return delimitersOfHeredocs(read.operators)
+  })
 }
 
 const PARSER_DIRECTIVE = /^#\s*(?:syntax|escape|check)\s*=/i
@@ -126,7 +183,7 @@ const dockerfileComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => 
     }
     if (RUN_INSTRUCTION.test(line.text)) found.push(...shellComments(instruction, { heredocs: "left-to-the-caller" }))
     const bodyIsAScript = RUN_OF_A_HEREDOC.test(line.text)
-    for (const delimiter of instruction.flatMap((part) => delimitersOfHeredocs(part.text))) {
+    for (const delimiter of heredocsOfInstruction(instruction)) {
       const body: Array<Line> = []
       while (index < lines.length && lines[index]?.text.replace(/^\t+/, "") !== delimiter) {
         const inside = lines[index]

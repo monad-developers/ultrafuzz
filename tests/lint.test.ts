@@ -739,6 +739,115 @@ live("a comment is reported in JSON, YAML, a Dockerfile, a shell script, the ign
     ])
   }))
 
+const WORKFLOW = ".github/workflows/ci.yml"
+
+const SHELL_SCRIPT = "tests/fixtures/tool"
+
+const SHELL_PLACES = [
+  { file: WORKFLOW, linesBefore: 4 },
+  { file: "Dockerfile", linesBefore: 1 },
+  { file: SHELL_SCRIPT, linesBefore: 1 }
+]
+
+const inEveryShellPlace = (script: ReadonlyArray<string>): Files => ({
+  [WORKFLOW]: ["jobs:", "  build:", "    steps:", "      - run: |", ...script.map((line) => `          ${line}`)],
+  "Dockerfile": ["FROM scratch", ...script.map((line) => line.startsWith("#") ? line : `RUN ${line}`)],
+  [SHELL_SCRIPT]: ["#!/usr/bin/env bash", ...script]
+})
+
+const commentsInEveryShellPlace = (script: ReadonlyArray<string>) =>
+  SHELL_PLACES.flatMap(({ file, linesBefore }) =>
+    script.flatMap((text, index) => text.startsWith("#") ? [at({ rule: "no-comment", file, line: linesBefore + index + 1, text })] : [])
+  )
+
+const NO_HEREDOC_OPENS = [
+  {
+    form: "a here-string",
+    script: ["cat <<<b", "# 1 after a here-string", "tr a b <<<'b' <<<b", "# 2 after two here-strings"]
+  },
+  {
+    form: "a left shift between `$[` and its `]`",
+    script: ["wide=$[1<<b]", "# 1 after a left shift", "echo $[list[1]<<b] $[1<<b]", "# 2 after a left shift behind an index in brackets"]
+  },
+  {
+    form: "a `<<` that is text, inside quotes or behind a backslash,",
+    script: [
+      "let \"wide = 1<<b\"",
+      "# 1 after a left shift in double quotes",
+      "let 'wide = 1<<b'",
+      "# 2 after a left shift in single quotes",
+      "echo \"it's\" \"1 <<b\"",
+      "# 3 after a quoted text behind an apostrophe inside quotes",
+      "echo \\<<b",
+      "# 4 after a backslash"
+    ]
+  }
+]
+
+for (const { form, script } of NO_HEREDOC_OPENS) {
+  live(`${form} opens no here-document: a comment after it is reported in a shell script, in a run block and in a RUN instruction`, () =>
+    Effect.gen(function*() {
+      expect(yield* found(inEveryShellPlace(script), ["."])).toEqual(commentsInEveryShellPlace(script))
+    }))
+}
+
+live("a here-document on the line of a here-string, of arithmetic or of a quoted text is still data, and a comment after its end is reported", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "Dockerfile": [
+        "FROM scratch",
+        "RUN tr a b <<<word && cat <<EOF",
+        "# data behind a here-string",
+        "EOF",
+        "# 1 after the end",
+        "RUN wide=$[1<<b]; wider=$((wide<<b)); cat <<-EOF",
+        "\t# data behind arithmetic",
+        "\tEOF",
+        "# 2 after the end with tabs before it",
+        "RUN let \"wide = 1<<b\"; cat <<'EOF'",
+        "# data behind a quoted text",
+        "EOF",
+        "# 3 after the end in quotes"
+      ],
+      [SHELL_SCRIPT]: [
+        "#!/usr/bin/env bash",
+        "tr a b <<<word; cat <<EOF",
+        "# data behind a here-string",
+        "EOF",
+        "# 1 after the end",
+        "wide=$[1<<b]; wider=$((wide<<b)); cat <<-EOF",
+        "\t# data behind arithmetic",
+        "\tEOF",
+        "# 2 after the end with tabs before it",
+        "let \"wide = 1<<b\"; cat <<'EOF'",
+        "# data behind a quoted text",
+        "EOF",
+        "# 3 after the end in quotes",
+        "sh -c '",
+        "  echo done",
+        "'; cat <<\"EOF\"",
+        "# data behind a quoted text of more than one line",
+        "EOF",
+        "# 4 after the end behind a quoted text of more than one line",
+        "let wide=1<<b",
+        "# data, because the shell reads a here-document where let has no quotes",
+        "b",
+        "# 5 after the end word of let without quotes"
+      ]
+    }, ["."])
+    const comment = (file: string, line: number, text: string) => at({ rule: "no-comment", file, line, text })
+    expect(violations).toEqual([
+      comment("Dockerfile", 5, "# 1 after the end"),
+      comment("Dockerfile", 9, "# 2 after the end with tabs before it"),
+      comment("Dockerfile", 13, "# 3 after the end in quotes"),
+      comment(SHELL_SCRIPT, 5, "# 1 after the end"),
+      comment(SHELL_SCRIPT, 9, "# 2 after the end with tabs before it"),
+      comment(SHELL_SCRIPT, 13, "# 3 after the end in quotes"),
+      comment(SHELL_SCRIPT, 19, "# 4 after the end behind a quoted text of more than one line"),
+      comment(SHELL_SCRIPT, 23, "# 5 after the end word of let without quotes")
+    ])
+  }))
+
 live("the HTML comment forms are reported in a JavaScript file, and the same characters in the middle of a line are not", () =>
   Effect.gen(function*() {
     const violations = yield* found({
