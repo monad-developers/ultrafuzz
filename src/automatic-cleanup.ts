@@ -19,11 +19,11 @@ const AutomaticCleanup = Schema.Struct({
   error: Schema.optionalKey(Schema.String)
 })
 
-export type AutomaticCleanup = typeof AutomaticCleanup.Type
+type AutomaticCleanup = typeof AutomaticCleanup.Type
 
 const storedDecision = Schema.decodeUnknownOption(Schema.fromJsonString(AutomaticCleanup))
 
-export class AutomaticCleanupBusy extends Schema.TaggedError<AutomaticCleanupBusy>()("AutomaticCleanupBusy", {}) {
+class AutomaticCleanupBusy extends Schema.TaggedError<AutomaticCleanupBusy>()("AutomaticCleanupBusy", {}) {
   override get message() {
     return "Another command works on the decision about automatic cleanup. Try again when it has ended."
   }
