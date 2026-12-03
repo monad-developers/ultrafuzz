@@ -534,7 +534,7 @@ integration("root does not write an export through a link that the harness left:
     const name = `ultrafuzz-${run.id}`
     const done = yield* engine.wait(run.id)
     expect(done).toMatchObject({ state: "finished", status: "succeeded", end: "completed", collection: { state: "collected" } })
-    expect(done.omitted).toContainEqual({ path: "raw/agents", reason: "Export incomplete; the workspace stays in the run store" })
+    expect(done.omitted).toContainEqual({ path: "raw/agents", reason: "symbolic link excluded; the original stays in the Docker volume" })
     const collected = join(home, "runs", run.id, "collected/raw")
     expect(yield* fs.readFileString(join(collected, "worker.log"))).toContain("Refused to write through a link: /run-data/outputs/raw/agents")
     expect((yield* fs.readDirectory(collected)).filter((entry) => entry.startsWith("planted-sync-ran-as-"))).toEqual([])
