@@ -91,9 +91,9 @@ The code reads and writes files through the `FileSystem` service of Effect, with
 
 `applicationLayer` is the one place that connects the modules for the command line. `src/cli.ts` provides it to the command tree. `runMain` adds the `Stop` service, `ProcessConsole` and the logger on stderr.
 
-- The layer provides `FileSystem` (the layer of `@effect/platform-bun`), `Subprocess`, `DockerCli`, `Git`, `GitHubCli`, `Publisher` and `ExecutorRegistry`. Each one is built once for the process.
+- The layer provides `FileSystem` (the layer of `@effect/platform-bun`), `Subprocess`, `DockerCli`, `Git`, `GitHubCli`, `Publisher`, `HostTimer` and `ExecutorRegistry`. Each one is built once for the process.
 - Each service class has its production layer as `layer`. The registry is the exception: its production layer is made in `src/application.ts`, because only that module may name both executors.
 - The registry loads `src/docker.ts` or `src/modal.ts` with a dynamic import at the first use of the name of the executor. The Modal executor gets `ModalSdk.layer` at that moment, and that layer is the only code that loads the `modal` package. So a command that works on no Modal run does not load the package, and the built command line starts on a host that does not have it.
 - A module or a package that cannot be loaded is an `ExecutorFailure` with the sentence of the loader.
-- The command tree builds `RunRegistry`, `Workspace`, `ProfileCatalog` and `Engine` for each command, because the workspace directory comes from `--home` ([Command line](command-line.md)).
+- The command tree builds `RunRegistry`, `Workspace` and `ProfileCatalog` for each command, because the workspace directory comes from `--home` ([Command line](command-line.md)). On top of them it builds `Retention` for `cleanup`, and `Engine` for every command but `init`, `profiles` and `cleanup`. The layer of the engine builds `RunReconciler` and `Retention` ([Retention](retention.md)).
 - The worker has its own layer in `src/worker.ts`: `FileSystem` and `Subprocess`. The worker does not import `src/application.ts`, so the worker bundle holds no module of the host.
