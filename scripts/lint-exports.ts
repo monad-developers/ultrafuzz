@@ -20,15 +20,14 @@ interface ReadFile {
 const SOURCE_ROOT = "src/"
 
 const exportsThatOnlyTestsImport: Readonly<Record<string, ReadonlyArray<string>>> = {
-  "src/config.ts": ["BundledProfiles", "ConfigError"],
+  "src/config.ts": ["BundledProfiles"],
   "src/docker-cli.ts": ["DockerCliFailure"],
   "src/docker.ts": ["CleanupTimeLimit"],
   "src/engine.ts": ["FirstRetryDelayMs", "HostEnvironment", "WaitLimitValues", "WaitLimits", "WatchLimitValues", "WatchLimits"],
   "src/github.ts": ["PullRequestCreation"],
-  "src/lock.ts": ["LockBusy"],
   "src/modal.ts": ["ModalFailure", "ModalSettings"],
   "src/output.ts": ["OutputFormat"],
-  "src/subprocess.ts": ["KillGrace", "OutputWrite", "RunOptions", "SpawnError", "WriteError"],
+  "src/subprocess.ts": ["KillGrace", "OutputWrite", "RunOptions"],
   "src/worker.ts": ["WorkerLimits", "deadlines", "runWorker", "splitAtSafeCut", "workerEntry"]
 }
 

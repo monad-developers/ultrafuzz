@@ -3,7 +3,7 @@ import { expect, spyOn } from "bun:test"
 import { dirname, join } from "node:path"
 import { Cause, Clock, Effect, Exit, Fiber, FileSystem, Option, Schedule, type Scope } from "effect"
 import lockfile from "proper-lockfile"
-import { lock, LockBusy, LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "../src/lock"
+import { lock, LockFailed, type LockPolicy, operationPolicy, registryPolicy } from "../src/lock"
 import * as it from "./support/effect"
 import { TestTime } from "./support/time"
 
@@ -48,7 +48,6 @@ live("a held lock fails a second taker with LockBusy after its tries, in the wor
     const started = performance.now()
     const error = yield* Effect.flip(during(lock(file, quick), Effect.void))
     const waited = performance.now() - started
-    expect(error).toBeInstanceOf(LockBusy)
     expect(error).toMatchObject({ _tag: "LockBusy", file, message: "Lock file is already being held" })
     expect(waited).toBeGreaterThanOrEqual(190)
     expect(waited).toBeLessThan(1500)
@@ -145,7 +144,7 @@ live("the stale time of a policy reaches the library: a lock that its holder lef
     yield* fs.makeDirectory(leftByItsHolder)
     yield* fs.utimes(leftByItsHolder, twentySecondsAgo, twentySecondsAgo)
     const refusal = yield* Effect.flip(during(lock(file, { ...operationPolicy, retries: 0 }), Effect.void))
-    expect(refusal).toBeInstanceOf(LockBusy)
+    expect(refusal).toMatchObject({ _tag: "LockBusy", message: "Lock file is already being held" })
     expect(yield* during(lock(file, { ...registryPolicy, retries: 0 }), isHeld(file))).toBe(true)
     expect(yield* fs.exists(leftByItsHolder)).toBe(false)
   }))

@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { writeSync } from "node:fs"
 import { resolve } from "node:path"
 import { type Duration, Effect, Fiber, FileSystem, Layer, Option, Schedule, Stream } from "effect"
-import { exitCode, KillGrace, OutputWrite, type RunOptions, SpawnError, Subprocess, WriteError } from "../src/subprocess"
+import { exitCode, KillGrace, OutputWrite, type RunOptions, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
 
 const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
@@ -54,7 +54,7 @@ const startOutcome = (ids: Pick<RunOptions, "uid" | "gid">) =>
   Subprocess.use((subprocess) => subprocess.run(["id"], ids)).pipe(
     Effect.match({
       onSuccess: () => "started",
-      onFailure: (error) => error instanceof SpawnError ? `SpawnError ${error.code}` : error._tag
+      onFailure: (error) => error._tag === "SpawnError" ? `SpawnError ${error.code}` : error._tag
     })
   )
 
@@ -117,7 +117,6 @@ live("a program that does not exist is a SpawnError with the code and the text o
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
     const error = yield* Effect.flip(subprocess.run(["ultrafuzz-no-such-program", "x"]))
-    expect(error).toBeInstanceOf(SpawnError)
     expect(error).toMatchObject({ _tag: "SpawnError", program: "ultrafuzz-no-such-program", code: "ENOENT" })
     expect(error.message).toStartWith("Could not run ultrafuzz-no-such-program: ")
     const spawned = yield* Effect.flip(Effect.scoped(subprocess.spawn(["ultrafuzz-no-such-program"])))
@@ -377,7 +376,7 @@ live("a write error of the output file is a WriteError of this machine without a
   Effect.gen(function*() {
     const subprocess = yield* Subprocess
     const error = yield* Effect.flip(subprocess.run(["sh", "-c", "head -c 65536 /dev/zero"], { output: { _tag: "BoundedFile", file: "/dev/full", limit: 17 * 1024 * 1024 } }))
-    expect(error).toBeInstanceOf(WriteError)
+    expect(error._tag).toBe("WriteError")
     expect(error.message).toStartWith("Could not write the output of the command to /dev/full: ")
     expect(error.message).toContain("ENOSPC")
     expect(error).not.toHaveProperty("code")

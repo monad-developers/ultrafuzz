@@ -4,7 +4,7 @@ import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { Effect, FileSystem, Layer, type PlatformError } from "effect"
-import { BundledProfiles, ConfigError, Workspace } from "../src/config"
+import { BundledProfiles, Workspace } from "../src/config"
 import { resolveHome, WorkspaceHome } from "../src/home"
 import { ProfileCatalog } from "../src/profiles"
 import * as it from "./support/effect"
@@ -328,7 +328,7 @@ const directoryInTheWay = (bundled: string, installed: string) =>
 
 const refusalOfInit = Effect.fn("refusalOfInit")(function*(bundle: string, home: string) {
   const refusal = yield* Effect.flip(initFrom(bundle, home))
-  if (!(refusal instanceof ConfigError)) return yield* refusal
+  if (refusal._tag !== "ConfigError") return yield* refusal
   return refusal.message
 })
 
@@ -485,7 +485,7 @@ const refusalWith = Effect.fn("refusalWith")(function*(toml: string, catalog: "i
   if (catalog === "is-a-directory") yield* fs.makeDirectory(join(home, "prompts"))
   const workspace = yield* workspaceAt(home)
   const refusal = yield* Effect.flip(workspace.loadConfig)
-  expect(refusal).toBeInstanceOf(ConfigError)
+  expect(refusal._tag).toBe("ConfigError")
   return refusal.message.replace(home, "<home>")
 })
 

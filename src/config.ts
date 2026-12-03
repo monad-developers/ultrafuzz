@@ -7,7 +7,7 @@ import { catalogOfWorkspace, isToolLitter } from "./profiles"
 import { sentenceOf } from "./thrown"
 import { ENVIRONMENT_VARIABLE_NAME, EXECUTORS, type ExecutorName, GITHUB_OWNER_AND_NAME, HARNESSES, SIMPLE_NAME, VERSION } from "./types"
 
-export class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", { message: Schema.String }) {}
+class ConfigError extends Schema.TaggedError<ConfigError>()("ConfigError", { message: Schema.String }) {}
 
 export const BundledProfiles = Context.Reference<string>("ultrafuzz/BundledProfiles", {
   defaultValue: () => resolve(import.meta.dir, "../profiles")

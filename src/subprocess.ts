@@ -6,7 +6,7 @@ import { sentenceOf, systemCode } from "./thrown"
 
 export type Command = readonly [program: string, ...args: ReadonlyArray<string>]
 
-export class SpawnError extends Schema.TaggedError<SpawnError>()("SpawnError", {
+class SpawnError extends Schema.TaggedError<SpawnError>()("SpawnError", {
   program: Schema.String,
   reason: Schema.String,
   code: Schema.optional(Schema.String),
@@ -38,7 +38,7 @@ export class PipeError extends Schema.TaggedError<PipeError>()("PipeError", {
   }
 }
 
-export class WriteError extends Schema.TaggedError<WriteError>()("WriteError", {
+class WriteError extends Schema.TaggedError<WriteError>()("WriteError", {
   file: Schema.String,
   reason: Schema.String,
   cause: Schema.Defect()
