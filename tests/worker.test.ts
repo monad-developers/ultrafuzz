@@ -929,6 +929,29 @@ live("a harness that writes new tokens into auth.json, as a refresh does, leaves
     expect(record.usage).toEqual(CHATGPT_USAGE)
   }), 20_000)
 
+live("a link that the harness left at the raw directory after it wrote new tokens into auth.json is not followed: a log with that name behind the link keeps its text, and the record says that the values may remain", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const refreshed = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: REFRESHED_TOKENS })
+    const behindTheLink = `not a log of this run: ${REFRESHED_TOKENS.refresh_token}\n`
+    const staged = yield* codexOnChatGpt(({ root, raw }) => [
+      `cat '${root}/refreshed.json' > "$CODEX_HOME/auth.json"`,
+      `mkdir -p '${root}/outside'`,
+      `printf '%s' '${behindTheLink.trimEnd()}' > '${root}/outside/transcript.jsonl'`,
+      `echo >> '${root}/outside/transcript.jsonl'`,
+      `mv '${raw}' '${raw}-moved'`,
+      `ln -s '${root}/outside' '${raw}'`,
+      "exit 4"
+    ])
+    yield* fs.writeFileString(join(staged.root, "refreshed.json"), refreshed)
+    yield* Effect.exit(workerOn(staged, withLogin))
+    expect(yield* fs.readFileString(join(staged.root, "outside/transcript.jsonl"))).toBe(behindTheLink)
+    const stored = JSON.parse(yield* fs.readFileString(join(staged.root, "run.json")))
+    expect(stored.omitted.filter((item: { readonly path: string }) => item.path === "raw/transcript.jsonl").map((item: { readonly reason: string }) => item.reason.split(":")[0])).toEqual([
+      "Token values that the harness wrote into its login file may remain"
+    ])
+  }), 20_000)
+
 const THREAD_LINE = '{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-00000000e902"}\n'
 
 const NEW_TOKENS_ONLY_OUT_OF_LIVE_LOGS = {
