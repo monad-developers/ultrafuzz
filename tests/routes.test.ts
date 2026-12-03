@@ -1,7 +1,7 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
 import { join } from "node:path"
-import { Effect, FileSystem, Result } from "effect"
+import { Effect, FileSystem, type PlatformError, Result } from "effect"
 import { statusLines } from "../src/commands/render"
 import { HostEnvironment } from "../src/engine"
 import { modelRefusal, routeOf } from "../src/routes"
@@ -612,6 +612,16 @@ unlessRoot("a codex launch with a subscription is refused before a run is record
     expect(yield* engine.list).toEqual([])
   }))
 
+unlessRoot("a codex launch with a subscription refuses a file above 64 KiB by its size, before it opens the file: a file that this user may not read is refused for its size", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { requested, path, launch } = yield* hostWithLogin({ text: "t".repeat(64 * 1024 + 1) })
+    yield* fs.chmod(path, 0)
+    const refused = yield* Effect.flip(launch())
+    expect(refused.message).toBe(`The file ${path} is larger than 64 KiB, so it is not handed to a run as a Codex login.`)
+    expect(requested).toEqual([])
+  }))
+
 timed("a codex launch with a subscription and a login that was refreshed exactly 6 days ago records the provider openai and the auth mode subscription, and hands over the text of the file as ULTRAFUZZ_CODEX_AUTH_JSON", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
@@ -698,22 +708,32 @@ for (const named of ["an absolute path", "a path below ~/"] as const) {
     }))
 }
 
-timed("a collection goes on without the login file of the host: a file that is gone, or that is no login, adds no secret value and stops nothing", () =>
-  Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    const { home, path, cloud, engine, launch } = yield* hostWithLogin({ text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) })
-    const first = yield* Effect.ensuring(launch(), timePasses(1000))
-    const second = yield* launch({ label: "second" })
-    const outputs = { "raw/transcript.jsonl": `{"text":"${LOGIN_TOKENS.account_id} login"}\n` }
-    yield* fs.remove(path)
-    cloud.outputs.set(first.id, outputs)
-    cloud.finish(first.id, { report: "# Report\n" })
-    expect((yield* engine.status(first.id)).collection.state).toBe("collected")
-    yield* fs.writeFileString(path, '{"tokens":"login"}')
-    cloud.outputs.set(second.id, outputs)
-    cloud.finish(second.id, { report: "# Report\n" })
-    expect((yield* engine.status(second.id)).collection.state).toBe("collected")
-    for (const run of [first, second]) {
-      expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/raw/transcript.jsonl"))).toBe(`{"text":"${LOGIN_TOKENS.account_id} login"}\n`)
-    }
-  }))
+const mkfifo = (path: string) => Effect.sync(() => expect(Bun.spawnSync(["mkfifo", path]).exitCode).toBe(0))
+
+const HOST_FILES_THAT_ADD_NOTHING: ReadonlyArray<{ readonly title: string; readonly put: (path: string) => Effect.Effect<unknown, PlatformError.PlatformError, FileSystem.FileSystem> }> = [
+  { title: "a file that is gone", put: () => Effect.void },
+  { title: "a file that is no login", put: (path) => Effect.flatMap(FileSystem.FileSystem, (fs) => fs.writeFileString(path, '{"tokens":"login"}')) },
+  {
+    title: "a login above 64 KiB",
+    put: (path) =>
+      Effect.flatMap(FileSystem.FileSystem, (fs) => fs.writeFileString(path, chatGptLogin({ refreshedAt: AN_HOUR_BEFORE, tokens: { ...LOGIN_TOKENS, padding: "p".repeat(64 * 1024) } })))
+  },
+  { title: "a named pipe that nothing writes to", put: mkfifo },
+  { title: "a directory", put: (path) => Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeDirectory(path)) }
+]
+
+for (const { title, put } of HOST_FILES_THAT_ADD_NOTHING) {
+  timed(`a collection goes on without the login file of the host: ${title} adds no secret value and stops nothing`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const { home, path, cloud, engine, launch } = yield* hostWithLogin({ text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) })
+      const run = yield* launch()
+      const transcript = `{"text":"${LOGIN_TOKENS.account_id} login"}\n`
+      yield* fs.remove(path)
+      yield* put(path)
+      cloud.outputs.set(run.id, { "raw/transcript.jsonl": transcript })
+      cloud.finish(run.id, { report: "# Report\n" })
+      expect((yield* engine.status(run.id)).collection.state).toBe("collected")
+      expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/raw/transcript.jsonl"))).toBe(transcript)
+    }))
+}
