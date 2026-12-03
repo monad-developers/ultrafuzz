@@ -236,7 +236,7 @@ live("any is reported in every position of a type", () =>
     ])
   }))
 
-live("a name of more than 40 characters is reported where it is declared and where it is used, and a name of 40 is not", () =>
+live("a name of more than 40 characters is reported where it is declared and where it is used, also as a member name in quotes, and a name of 40 and a text are not", () =>
   Effect.gen(function*() {
     const fits = "a".repeat(40)
     const long = "b".repeat(41)
@@ -247,7 +247,8 @@ live("a name of more than 40 characters is reported where it is declared and whe
       `export interface Shape { readonly ${long}: number }`,
       `export class Holder { #${"c".repeat(40)} = 3 }`,
       `export const text = "${"d".repeat(60)}"`,
-      `export const literal = { "${"e".repeat(60)}": 4 }`
+      `export const literal = { "${"e".repeat(41)}": 4, "${"f".repeat(40)}": 5, "${"g".repeat(30)}-${"g".repeat(30)}": 6 }`,
+      `export const read = literal["${"e".repeat(41)}"]`
     ]
     const roots = ["plugins", "scripts", "src", "tests"]
     const violations = yield* found(Object.fromEntries(roots.map((root) => [`${root}/names.ts`, lines])), roots)
@@ -255,7 +256,8 @@ live("a name of more than 40 characters is reported where it is declared and whe
       at({ rule: "no-long-name", file: `${root}/names.ts`, line: 2, text: long }),
       at({ rule: "no-long-name", file: `${root}/names.ts`, line: 3, text: long }),
       at({ rule: "no-long-name", file: `${root}/names.ts`, line: 4, text: long }),
-      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 5, text: `#${"c".repeat(40)}` })
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 5, text: `#${"c".repeat(40)}` }),
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 7, text: `"${"e".repeat(41)}"` })
     ]))
   }))
 

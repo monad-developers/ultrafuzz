@@ -42,6 +42,8 @@ const skippedTestFunctionsOfBun: ReadonlyArray<string> = ["xit", "xtest", "xdesc
 
 const filesThatMakeATestFunction: ReadonlyArray<string> = ["tests/support/effect.ts"]
 
+const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
+
 const testFunctionsOfBun: ReadonlyArray<string> = ["test", "it", "describe"]
 
 const globalObjects: ReadonlyArray<string> = ["globalThis", "global", "window", "self"]
@@ -92,11 +94,8 @@ const readFiles = [...namedFiles, ...(tracked ?? []).map((file) => resolve(root,
 const isConstAssertion = (type: ts.TypeNode): boolean =>
   ts.isTypeReferenceNode(type) && ts.isIdentifier(type.typeName) && type.typeName.text === "const"
 
-const namesAMember = (node: ts.Identifier): boolean => {
+const isTheNameOfADeclaredMember = (node: ts.Node): boolean => {
   const parent = node.parent
-  if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
-    return !(ts.isIdentifier(parent.expression) && globalObjects.includes(parent.expression.text))
-  }
   return (
     (ts.isPropertyAssignment(parent) ||
       ts.isPropertySignature(parent) ||
@@ -105,6 +104,14 @@ const namesAMember = (node: ts.Identifier): boolean => {
       ts.isMethodSignature(parent)) &&
     parent.name === node
   )
+}
+
+const namesAMember = (node: ts.Identifier): boolean => {
+  const parent = node.parent
+  if (ts.isPropertyAccessExpression(parent) && parent.name === node) {
+    return !(ts.isIdentifier(parent.expression) && globalObjects.includes(parent.expression.text))
+  }
+  return isTheNameOfADeclaredMember(node)
 }
 
 const hasJsxChildren = (node: ts.Node): boolean => ts.isJsxElement(node) || ts.isJsxFragment(node)
@@ -231,6 +238,8 @@ const skipsATest = (member: NamedMember): boolean =>
   membersThatSkipATest.includes(member.name) ||
   (member.name === "if" && ts.isIdentifier(member.object) && testFunctionsOfBun.includes(member.object.text))
 
+const isALongNameInQuotes = (node: ts.Node): boolean =>
+  ts.isStringLiteralLike(node) && isTheNameOfADeclaredMember(node) && IDENTIFIER.test(node.text) && node.text.length > LONGEST_NAME
 
 const startsAnHtmlComment = (token: ts.Node, text: string): boolean => {
   const start = token.getStart()
@@ -282,6 +291,7 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
       }
       if (node.kind === ts.SyntaxKind.AnyKeyword) report("no-any", span(node))
       if ((ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) && node.text.length > LONGEST_NAME) report("no-long-name", span(node))
+      if (isALongNameInQuotes(node)) report("no-long-name", span(node))
       if (consoleFree && ts.isIdentifier(node) && node.text === "console" && !namesAMember(node)) {
         report("no-console", span(node.parent))
       }
