@@ -213,7 +213,7 @@ export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(se
   return context
 }, failInSystemWords)
 
-export type LoginTakenBack =
+type LoginTakenBack =
   | { readonly _tag: "Read"; readonly tokens: ReadonlyArray<string> }
   | { readonly _tag: "Absent" }
   | { readonly _tag: "Refused"; readonly reason: string }

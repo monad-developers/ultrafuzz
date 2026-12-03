@@ -85,7 +85,7 @@ export const sha256OfFile = Effect.fn("Files.sha256OfFile")(function*(path: stri
   return hash.digest("hex")
 }, failInSystemWords)
 
-export type SmallFile =
+type SmallFile =
   | { readonly _tag: "Read"; readonly bytes: Buffer }
   | { readonly _tag: "Absent" }
   | { readonly _tag: "Refused"; readonly reason: string }

@@ -11,7 +11,7 @@ const REFRESHED_WITHIN_DAYS = 6
 const MILLIS_PER_DAY = 24 * 3600 * 1000
 const SHORTEST_TOKEN_REPLACED = 8
 
-export class LoginRefused extends Schema.TaggedError<LoginRefused>()("LoginRefused", { message: Schema.String }) {}
+class LoginRefused extends Schema.TaggedError<LoginRefused>()("LoginRefused", { message: Schema.String }) {}
 
 const ChatGptLogin = Schema.fromJsonString(Schema.Struct({
   auth_mode: Schema.Literal("chatgpt"),
