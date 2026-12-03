@@ -1674,3 +1674,145 @@ live("a secret of the host is redacted in the sentence of a failed status check,
       `Run ${value.run.id}: the docker executor could not be asked again for the completion record (the platform refused [REDACTED]). The run stays as it is.\n`
     )
   }))
+
+const REMOVED_AT = "2026-11-12T08:00:00.000Z"
+
+type CleanupBlock = NonNullable<RunRecord["cleanup"]>
+
+const storeRemoved = (): CleanupBlock => ({
+  state: "deleted",
+  attempted_at: REMOVED_AT,
+  deleted_at: REMOVED_AT,
+  retention_days: 7,
+  resources: [{ kind: "docker-volume", name: `ultrafuzz-${ID}`, id: `ultrafuzz-${ID}@2026-11-03T12:00:00Z`, outcome: "deleted" }]
+})
+
+const removalFailed = (): CleanupBlock => ({ state: "failed", attempted_at: REMOVED_AT, deleted_at: null, retention_days: 7, resources: [], error: "volume is in use" })
+
+const NOTHING_LEFT = `The store of this run was removed by cleanup at ${REMOVED_AT}. Nothing can be collected.`
+
+timed("a completion record that comes after a cleanup attempt keeps the cleanup block of the host as the last key, and a cleanup block in the record of the worker is dropped", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const completedAs = Effect.fn("completedAs")(function*(label: string, blocks: { readonly host?: CleanupBlock; readonly worker?: CleanupBlock }) {
+      const run = yield* launch({ repository: "example", label })
+      const host = blocks.host
+      if (host !== undefined) yield* registry.update(run.id, (draft) => ({ ...draft, cleanup: host }))
+      cloud.finish(run.id, { report: "# Report" })
+      const worker: RunRecord = { ...(cloud.records.get(run.id) ?? run), ...(blocks.worker === undefined ? {} : { cleanup: blocks.worker }) }
+      cloud.observation = { _tag: "Completed", record: worker }
+      return yield* engine.status(run.id)
+    })
+    const afterAttempt = yield* completedAs("after-attempt", { host: removalFailed() })
+    expect(afterAttempt.cleanup).toEqual(removalFailed())
+    expect(Object.keys(afterAttempt).at(-1)).toBe("cleanup")
+    const forged = yield* completedAs("forged", { worker: storeRemoved() })
+    expect("cleanup" in forged).toBe(false)
+    const replaced = yield* completedAs("replaced", { host: removalFailed(), worker: storeRemoved() })
+    expect(replaced.cleanup).toEqual(removalFailed())
+    expect([afterAttempt.state, forged.state, replaced.state]).toEqual(["finished", "finished", "finished"])
+  }))
+
+test("a finished run whose store cleanup removed is settled when it has no local package, and with a package its publication decides as for every run", () => {
+  const notCollected = { ...running, state: "finished", collection: { state: "pending", path: null, report: null } } as const
+  const collected = { ...running, ...FINISHED }
+  const verdicts = [
+    settled({ ...notCollected, cleanup: storeRemoved() }),
+    settled({ ...notCollected, collection: { state: "failed", path: null, report: null, error: NOTHING_LEFT }, cleanup: storeRemoved() }),
+    settled({ ...notCollected, cleanup: removalFailed() }),
+    settled(notCollected),
+    settled({ ...notCollected, state: "running", cleanup: storeRemoved() }),
+    settled({ ...collected, cleanup: storeRemoved() }),
+    settled({ ...collected, publication: { ...running.publication, state: "pending" }, cleanup: storeRemoved() }),
+    settled({ ...collected, publication: { ...running.publication, state: "failed" }, cleanup: storeRemoved() }),
+    settled({ ...collected, publication: { ...running.publication, state: "published" }, cleanup: storeRemoved() })
+  ]
+  expect(verdicts).toEqual([true, true, false, false, false, true, false, false, true])
+})
+
+timed("a run whose store cleanup removed before the collection gets one failed collection that says so: the executor is not asked, the end of the run stays, and the run is settled", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { cloud, engine, home, launch, publications, registry } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "late", publish: true })
+    const ended = yield* registry.update(run.id, (current) => ({ ...current, ...END_OF_A_WORKER, cleanup: storeRemoved() }))
+    const asked = { observations: cloud.observations, downloads: cloud.downloads }
+    const seen = yield* engine.status(run.id)
+    expect(seen).toEqual({ ...ended, collection: { state: "failed", path: null, report: null, error: NOTHING_LEFT } })
+    expect(settled(seen)).toBe(true)
+    const written = yield* fs.readFileString(join(home, "runs", run.id, "run.json"))
+    const file = (yield* fs.stat(join(home, "runs", run.id, "run.json"))).ino
+    yield* timePasses(MINUTE)
+    expect(yield* engine.status(run.id)).toEqual(seen)
+    expect((yield* fs.stat(join(home, "runs", run.id, "run.json"))).ino).toEqual(file)
+    expect(yield* engine.collect({ id: run.id, downloadAgain: false })).toEqual(seen)
+    expect(yield* engine.collect({ id: run.id, downloadAgain: true })).toEqual(seen)
+    expect(yield* engine.wait(run.id)).toEqual(seen)
+    expect(yield* fs.readFileString(join(home, "runs", run.id, "run.json"))).toBe(written)
+    expect(yield* engine.watch({ intervalMs: MINUTE, once: true })).toEqual([])
+    expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([asked.observations, asked.downloads, 0])
+  }))
+
+timed("a run that ended without a completion record is not asked about again when cleanup has removed its store", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const run = yield* launch({ repository: "example", label: "lost" })
+    cloud.observation = { _tag: "Exited", code: 137, runtimeId: `sb-${run.id}` }
+    cloud.downloadFailure = "connection lost"
+    const lost = yield* engine.status(run.id)
+    expect(lost).toMatchObject({ state: "finished", end: "error", exit_code: 137, unrecorded: true, collection: { state: "failed", error: "connection lost" } })
+    const asked = { observations: cloud.observations, downloads: cloud.downloads }
+    yield* registry.update(run.id, (current) => ({ ...current, cleanup: removalFailed() }))
+    yield* engine.status(run.id)
+    expect([cloud.observations, cloud.downloads]).toEqual([asked.observations + 1, asked.downloads + 1])
+    yield* registry.update(run.id, (current) => ({ ...current, cleanup: storeRemoved() }))
+    const seen = yield* engine.status(run.id)
+    expect(seen).toMatchObject({ state: "finished", status: "failed", end: "error", exit_code: 137, unrecorded: true, collection: { state: "failed", path: null, report: null, error: NOTHING_LEFT } })
+    expect(yield* engine.status(run.id)).toEqual(seen)
+    expect([cloud.observations, cloud.downloads]).toEqual([asked.observations + 1, asked.downloads + 1])
+  }))
+
+timed("a forced collection of a collected run whose store cleanup removed fails with a sentence that names the cleanup, without a request to the executor, and the package and the record stay", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { cloud, engine, launch, registry } = yield* local
+    const run = yield* launch({ repository: "example", label: "kept" })
+    cloud.finish(run.id, { report: "# Report" })
+    yield* engine.status(run.id)
+    const done = yield* registry.update(run.id, (current) => ({ ...current, cleanup: storeRemoved() }))
+    const refused = yield* Effect.flip(engine.collect({ id: run.id, downloadAgain: true }))
+    expect(refused.message).toBe(`Run ${run.id}: the store was removed by cleanup at ${REMOVED_AT}. The earlier package is kept, and the record is not changed.`)
+    expect(yield* registry.read(run.id)).toEqual(done)
+    expect(yield* fs.readFileString(done.collection.report ?? "")).toBe("# Report")
+    expect(yield* engine.collect({ id: run.id, downloadAgain: false })).toEqual(done)
+    expect(yield* engine.status(run.id)).toEqual(done)
+    expect([cloud.downloads, settled(done)]).toEqual([1, true])
+  }))
+
+timed("a collected run whose publication is still open is published from its local package after cleanup removed its store", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, publications, registry } = yield* publishing
+    const run = yield* launch({ repository: "example", label: "baseline", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    publications.failure = unpublished
+    expect((yield* engine.status(run.id)).publication.state).toBe("failed")
+    const removed = yield* registry.update(run.id, (current) => ({ ...current, cleanup: storeRemoved() }))
+    expect(settled(removed)).toBe(false)
+    publications.failure = undefined
+    const published = yield* engine.status(run.id)
+    expect(published).toMatchObject({ collection: { state: "collected" }, publication: { state: "published", pr_url: pullRequestOf(run.id) }, cleanup: storeRemoved() })
+    expect([publications.attempts, cloud.downloads, settled(published)]).toEqual([2, 1, true])
+  }))
+
+timed("a collected run whose package is gone from this machine and whose store cleanup removed gets the failed collection that says so, and nothing is downloaded", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { cloud, engine, launch, registry } = yield* local
+    const run = yield* launch({ repository: "example", label: "emptied" })
+    cloud.finish(run.id, { report: "# Report" })
+    const done = yield* engine.status(run.id)
+    yield* fs.remove(done.collection.path ?? "", { recursive: true })
+    yield* registry.update(run.id, (current) => ({ ...current, cleanup: storeRemoved() }))
+    expect((yield* engine.status(run.id)).collection).toEqual({ state: "failed", path: null, report: null, error: NOTHING_LEFT })
+    expect(cloud.downloads).toBe(1)
+  }))

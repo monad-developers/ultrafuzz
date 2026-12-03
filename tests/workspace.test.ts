@@ -24,27 +24,32 @@ const dockerDefaults = `"defaults":{"executor":"docker","harness":"opencode","mo
 const dockerTable = `"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600}`
 const modalTable = `"modal":{"cpu":2,"memory_mib":4096,"timeout_seconds":86400,"app":"ultrafuzz"}`
 const key = `"openrouter":{"key_env":"EXAMPLE_KEY"}`
+const sevenDays = `"retention":{"days":7}`
 
 const loaded: ReadonlyArray<readonly [toml: string, config: string]> = [
-  [base + docker, `{${dockerDefaults},${dockerTable},${key},"repositories":{}}`],
-  [base + modal, `{"defaults":{"executor":"modal","harness":"opencode","model":"example/model","audit_profile":"v2/pareto"},${modalTable},${key},"repositories":{}}`],
-  [inDefaults(`executor = "modal"`) + modal, `{"defaults":{"executor":"modal","harness":"opencode","model":"example/model","audit_profile":"v2/pareto"},${modalTable},${key},"repositories":{}}`],
-  [base + docker + modal, `{${dockerDefaults},${dockerTable},${modalTable},${key},"repositories":{}}`],
+  [base + docker, `{${dockerDefaults},${dockerTable},${key},"repositories":{},${sevenDays}}`],
+  [base + modal, `{"defaults":{"executor":"modal","harness":"opencode","model":"example/model","audit_profile":"v2/pareto"},${modalTable},${key},"repositories":{},${sevenDays}}`],
+  [inDefaults(`executor = "modal"`) + modal, `{"defaults":{"executor":"modal","harness":"opencode","model":"example/model","audit_profile":"v2/pareto"},${modalTable},${key},"repositories":{},${sevenDays}}`],
+  [base + docker + modal, `{${dockerDefaults},${dockerTable},${modalTable},${key},"repositories":{},${sevenDays}}`],
   [
     everyKey,
-    `{"defaults":{"executor":"modal","harness":"codex","model":"m","effort":"high","audit_profile":"v2/stateful-fuzzing"},"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600,"image":"example/worker:1"},"modal":{"cpu":0.5,"memory_mib":2048,"timeout_seconds":86400,"image":"registry/worker:2","app":"ultrafuzz","environment":"main"},${key},"repositories":{"zeta":{"url":"https://github.com/example/zeta","results_repository":"example/results","scope":"contracts/","revision":"v1.2.3"},"alpha":{"url":"https://github.com/example/alpha"}}}`
+    `{"defaults":{"executor":"modal","harness":"codex","model":"m","effort":"high","audit_profile":"v2/stateful-fuzzing"},"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600,"image":"example/worker:1"},"modal":{"cpu":0.5,"memory_mib":2048,"timeout_seconds":86400,"image":"registry/worker:2","app":"ultrafuzz","environment":"main"},${key},"repositories":{"zeta":{"url":"https://github.com/example/zeta","results_repository":"example/results","scope":"contracts/","revision":"v1.2.3"},"alpha":{"url":"https://github.com/example/alpha"}},${sevenDays}}`
   ],
-  [base + docker + repository + `results_repository = "https://github.com/o/n.git/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
-  [base + docker + repository + `results_repository = "https://github.com/o/n/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
-  [base + docker + repository + `results_repository = "https://github.com/o/n/.git"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
-  [base + docker + repository + `results_repository = "o/n/.git"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
-  [base + docker + repository + `results_repository = "https://github.com/o/n.git//"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
-  [base + docker + repository + `results_repository = "o/n//"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
-  [base.replace('audit_profile = "v2/pareto"\n', "") + docker, `{${dockerDefaults},${dockerTable},${key},"repositories":{}}`],
-  [base + docker.replace("cpu = 2", "cpu = 0.5"), `{${dockerDefaults},"docker":{"cpu":0.5,"memory_mib":4096,"timeout_seconds":3600},${key},"repositories":{}}`],
-  [base + docker + `[repositories.constructor]\nurl = "https://github.com/example/source"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"constructor":{"url":"https://github.com/example/source"}}}`],
-  [base.replace('model = "example/model"', 'model = ""') + docker, `{"defaults":{"executor":"docker","harness":"opencode","model":"","audit_profile":"v2/pareto"},${dockerTable},${key},"repositories":{}}`],
-  [base + docker + `image = "example/worker:1"\n`, `{${dockerDefaults},"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600,"image":"example/worker:1"},${key},"repositories":{}}`]
+  [base + docker + repository + `results_repository = "https://github.com/o/n.git/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}},${sevenDays}}`],
+  [base + docker + repository + `results_repository = "https://github.com/o/n/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}},${sevenDays}}`],
+  [base + docker + repository + `results_repository = "https://github.com/o/n/.git"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}},${sevenDays}}`],
+  [base + docker + repository + `results_repository = "o/n/.git"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}},${sevenDays}}`],
+  [base + docker + repository + `results_repository = "https://github.com/o/n.git//"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}},${sevenDays}}`],
+  [base + docker + repository + `results_repository = "o/n//"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}},${sevenDays}}`],
+  [base.replace('audit_profile = "v2/pareto"\n', "") + docker, `{${dockerDefaults},${dockerTable},${key},"repositories":{},${sevenDays}}`],
+  [base + docker.replace("cpu = 2", "cpu = 0.5"), `{${dockerDefaults},"docker":{"cpu":0.5,"memory_mib":4096,"timeout_seconds":3600},${key},"repositories":{},${sevenDays}}`],
+  [base + docker + `[repositories.constructor]\nurl = "https://github.com/example/source"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"constructor":{"url":"https://github.com/example/source"}},${sevenDays}}`],
+  [base.replace('model = "example/model"', 'model = ""') + docker, `{"defaults":{"executor":"docker","harness":"opencode","model":"","audit_profile":"v2/pareto"},${dockerTable},${key},"repositories":{},${sevenDays}}`],
+  [base + docker + `image = "example/worker:1"\n`, `{${dockerDefaults},"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600,"image":"example/worker:1"},${key},"repositories":{},${sevenDays}}`],
+  [base + docker + `[retention]\ndays = 30\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{},"retention":{"days":30}}`],
+  [base + docker + `[retention]\ndays = 0.5\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{},"retention":{"days":0.5}}`],
+  [`[retention]\ndays = 1\n` + base + docker + repository, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source"}},"retention":{"days":1}}`],
+  [base + docker + `[retention]\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{},${sevenDays}}`]
 ]
 
 const audited = (results: { readonly alias: string; readonly written: string }, audit: { readonly alias: string; readonly url: string }): string =>
@@ -134,6 +139,14 @@ const refused: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [base + docker + `[repositories.sample]\nurl = ""\n`, "Config repositories.sample.url must be a non-empty string."],
   [base + docker + repository + `scope = ""\n`, "Config repositories.sample.scope must be a non-empty string."],
   [base + docker + repository + `revision = 5\n`, "Config repositories.sample.revision must be a non-empty string."],
+  [base + docker + `[retention]\ndays = 0\n`, "Config retention.days must be a positive number."],
+  [base + docker + `[retention]\ndays = -1\n`, "Config retention.days must be a positive number."],
+  [base + docker + `[retention]\ndays = "7"\n`, "Config retention.days must be a positive number."],
+  [base + docker + `[retention]\ndays = inf\n`, "Config retention.days must be a positive number."],
+  [base + docker + `[retention]\ndays = nan\n`, "Config retention.days must be a positive number."],
+  [base + docker + `[retention]\ndays = 7\nx = 1\n`, "Unknown config retention field: x"],
+  [base + docker + `[retention]\nenabled = true\nhours = 1\n`, "Unknown config retention field: enabled, hours"],
+  [`retention = 7\n` + base + docker, "Config retention must be a TOML table."],
   [base + docker + `[repositories]\nsample = 5\n`, "Config repositories.sample must be a TOML table."],
   [`repositories = 5\n` + base + docker, "Config repositories must be a TOML table."],
   [docker + `[openrouter]\nkey_env = "EXAMPLE_KEY"\n`, "Config defaults must be a TOML table."],
@@ -268,7 +281,7 @@ const MARK = "\uFEFF"
 
 live("a byte order mark at the start of the configuration file reaches the TOML parser: one mark loads, two are refused, and a syntax error shows the mark", () =>
   Effect.gen(function*() {
-    expect(JSON.stringify(yield* loadedFrom(MARK + base + docker))).toBe(`{${dockerDefaults},${dockerTable},${key},"repositories":{}}`)
+    expect(JSON.stringify(yield* loadedFrom(MARK + base + docker))).toBe(`{${dockerDefaults},${dockerTable},${key},"repositories":{},${sevenDays}}`)
     expect((yield* Effect.flip(loadedFrom(MARK + MARK + base + docker))).message).toBe(
       `Invalid TOML document: illegal character in key\n\n1:  ${MARK}${MARK}[defaults]\n     ^\n2:  harness = "opencode"\n`
     )
@@ -325,8 +338,8 @@ live("the configuration template is its frozen text", () =>
     const workspace = yield* workspaceAt(home)
     yield* workspace.init
     const template = yield* fs.readFile(join(home, "ultrafuzz.toml"))
-    expect(template.length).toBe(1505)
-    expect(createHash("sha256").update(template).digest("hex")).toBe("086bac9f40f7a8cebef2ef863b31fdd26bc7aff4c0b83c48d6604bffe7428af5")
+    expect(template.length).toBe(1699)
+    expect(createHash("sha256").update(template).digest("hex")).toBe("95d93a9ef8c2823ade9337bc9a06c32edc91fd00a81ae7638751be2ff14f33cf")
   }))
 
 live("init installs each bundled profile file and directory with the name, the type and the mode that it has in the package", () =>
@@ -357,7 +370,7 @@ live("two inits of one workspace at the same time both succeed", () =>
     const workspace = yield* workspaceAt(home)
     yield* Effect.all([workspace.init, workspace.init, workspace.init], { concurrency: 3 })
     expect(yield* tree(join(home, "prompts"))).toEqual(yield* tree(bundledProfiles))
-    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(1505)
+    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(1699)
   }))
 
 const initFrom = Effect.fn("initFrom")(function*(bundle: string, home: string) {
@@ -563,7 +576,13 @@ const inCheckOrder: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [base + docker + `[modal]\nenvironment = ""\ncpu = 2\nmemory_mib = 4096\ntimeout_seconds = 86400\n`, "Config modal.app must be a non-empty string."],
   [badModel + docker.replace("cpu = 2", "cpu = 0"), "Config docker.cpu must be a positive number."],
   [inDefaults(`executor = "docker"`) + modal.replace('"ultrafuzz"', '""'), noTable("docker")],
-  [badModel + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."]
+  [badModel + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."],
+  [`extra = 1\n` + base + docker + `[retention]\ndays = 0\n`, "Unknown config root field: extra"],
+  [base + docker.replace("cpu = 2", "cpu = 0") + `[retention]\ndays = 0\n`, "Config docker.cpu must be a positive number."],
+  [badKey + docker + `[retention]\ndays = 0\n`, "Config openrouter.key_env must name an environment variable."],
+  [badModel + docker + `[retention]\ndays = 0\n`, "Config defaults.model must be a string."],
+  [base + docker + modal + `environment = ""\n[retention]\ndays = 0\n`, "Config modal.environment must be a non-empty string."],
+  [base + docker + `[retention]\ndays = 0\nx = 1\n`, "Unknown config retention field: x"]
 ]
 
 live("of several faults in one file, the one that comes first in the frozen check order is reported", () =>
@@ -578,7 +597,10 @@ const lateFaults: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [inDefaults("effort = 5") + docker, "Config defaults.effort must be a non-empty string."],
   [base.replace('"v2/pareto"', '""') + docker, "Config defaults.audit_profile must be a non-empty string."],
   [base + docker + modal.replace('"ultrafuzz"', '""'), "Config modal.app must be a non-empty string."],
-  [base + docker + modal + `environment = ""\n`, "Config modal.environment must be a non-empty string."]
+  [base + docker + modal + `environment = ""\n`, "Config modal.environment must be a non-empty string."],
+  [base + docker + `[retention]\ndays = 0\n`, "Config retention.days must be a positive number."],
+  [base + docker + `[retention]\nx = 1\n`, "Unknown config retention field: x"],
+  [`retention = 7\n` + base + docker, "Config retention must be a TOML table."]
 ]
 
 const earlyFaults: ReadonlyArray<readonly [toml: string, sentence: string]> = [
@@ -601,7 +623,7 @@ const refusalWith = Effect.fn("refusalWith")(function*(toml: string, catalog: "i
   return refusal.message.replace(home, "<home>")
 })
 
-live("a fault of the model, the effort, the audit profile, the Modal app or the Modal environment is reported only when the profile catalog is a directory", () =>
+live("a fault of the model, the effort, the audit profile, the Modal app, the Modal environment or the retention table is reported only when the profile catalog is a directory", () =>
   Effect.gen(function*() {
     for (const [toml, sentence] of lateFaults) {
       expect([toml, yield* refusalWith(toml, "is-missing")]).toEqual([toml, "No profile catalog at <home>/prompts. Run ultrafuzz init to install bundled profiles."])
@@ -647,7 +669,7 @@ live("a later init keeps the configuration file as the user edited it, and the e
     expect((yield* workspace.loadConfig).repositories["sample"]).toEqual({ url: "https://github.com/example/source", results_repository: "example/results", revision: "v1.2.3" })
   }))
 
-live("the configuration of a new workspace selects Docker with its table and the collaborative profile, has a Modal table, and names no repository", () =>
+live("the configuration of a new workspace selects Docker with its table and the collaborative profile, has a Modal table, names no repository, and keeps a store for 7 days", () =>
   Effect.gen(function*() {
     const home = join(yield* temporaryDirectory, "home")
     const workspace = yield* workspaceAt(home)
@@ -657,6 +679,7 @@ live("the configuration of a new workspace selects Docker with its table and the
     expect(loaded.docker).toEqual({ cpu: 4, memory_mib: 8192, timeout_seconds: 21600 })
     expect(loaded.modal?.app).toBe("ultrafuzz")
     expect(loaded.repositories).toEqual({})
+    expect(loaded.retention).toEqual({ days: 7 })
   }))
 
 live("the profiles of a new workspace are the three bundled profiles, each in the prompts directory of the workspace", () =>

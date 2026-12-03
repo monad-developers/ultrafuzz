@@ -2,6 +2,7 @@ import { Effect, Layer, Path, Stdio, Terminal } from "effect"
 import { CliConfig, CliOutput, Command, GlobalFlag } from "effect/cli"
 import { ChildProcessSpawner } from "effect/process"
 import { cancel } from "./commands/cancel"
+import { cleanup } from "./commands/cleanup"
 import { collect } from "./commands/collect"
 import { init } from "./commands/init"
 import { launch } from "./commands/launch"
@@ -20,7 +21,7 @@ const commandTree = Command.make("ultrafuzz").pipe(
   Command.withDescription(
     `ultrafuzz ${VERSION}: prompt-driven audits on Docker or Modal. Experimental release: live runs have completed only with OpenCode on Modal. The report of a run is collected to this machine: status, wait, watch, collect and list print its path.`
   ),
-  Command.withSubcommands([init, launch, list, status, wait, watch, collect, publish, cancel, recover, profiles]),
+  Command.withSubcommands([init, launch, list, status, wait, watch, collect, publish, cancel, recover, cleanup, profiles]),
   Command.withGlobalFlags([Version, Help, Home, Json])
 )
 

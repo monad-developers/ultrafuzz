@@ -292,6 +292,24 @@ live("run.yml is the same after a later observation, collection and publication 
     expect(parse(before).collection).toBeUndefined()
   }))
 
+live("run.yml does not have the outcome of a cleanup: the block of a failed attempt stays in the record of the host", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    const run = finishedRecord()
+    yield* packaged({ source, destination, record: run })
+    const before = yield* fs.readFileString(join(destination, "run.yml"))
+    const attempted: typeof run = {
+      ...run,
+      cleanup: { state: "failed", attempted_at: "2026-11-12T08:00:00.000Z", deleted_at: null, retention_days: 7, resources: [], error: "Modal credentials were not found." }
+    }
+    yield* packaged({ source, destination, record: attempted })
+    const after = yield* fs.readFileString(join(destination, "run.yml"))
+    expect(after).toBe(before)
+    expect(parse(after).cleanup).toBeUndefined()
+    expect(after).not.toContain("Modal credentials were not found.")
+  }))
+
 live("a secret is redacted in the path of an artifact, in the path of a file that is left out and in run.yml", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

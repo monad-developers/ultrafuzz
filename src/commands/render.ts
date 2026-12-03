@@ -1,5 +1,6 @@
 import type { WatchEvent, WatchRow } from "../engine"
 import { settled } from "../reconciler"
+import type { CleanedRun, CleanupResult } from "../retention"
 import type { RunRecord } from "../types"
 
 const COLUMN_GAP = "  "
@@ -35,6 +36,11 @@ const collectedLine = (run: RunRecord): ReadonlyArray<string> => {
 const notPublishedAgainReason = (publication: RunRecord["publication"]): string | undefined =>
   publication.state === "published" && publication.error ? publication.error : undefined
 
+const cleanupLine = (cleanup: RunRecord["cleanup"]): ReadonlyArray<string> => {
+  if (cleanup === undefined) return []
+  return [cleanup.state === "deleted" ? `Store removed by cleanup: ${cleanup.deleted_at ?? cleanup.attempted_at}` : `Cleanup failed: ${cleanup.error ?? "unknown error"}`]
+}
+
 export const runDetailLines = (run: RunRecord): string => {
   const mergedBefore = notPublishedAgainReason(run.publication)
   return [
@@ -45,7 +51,8 @@ export const runDetailLines = (run: RunRecord): string => {
     ...(run.collection.state === "failed" ? [`Collection failed: ${run.collection.error ?? "unknown error"}`] : []),
     ...(run.publication.pr_url ? [`Results PR: ${run.publication.pr_url}`] : []),
     ...(run.publication.state === "failed" ? [`Publication failed: ${run.publication.error ?? "unknown error"}`] : []),
-    ...(mergedBefore === undefined ? [] : [`Not published again: ${mergedBefore}`])
+    ...(mergedBefore === undefined ? [] : [`Not published again: ${mergedBefore}`]),
+    ...cleanupLine(run.cleanup)
   ].join("\n")
 }
 
@@ -174,3 +181,41 @@ export const watchSummary = (rows: ReadonlyArray<WatchRow>, at: string) => {
     }
   }
 }
+
+const storeText = (run: CleanedRun): string => run.store === null ? "the store" : `${run.store.kind} ${run.store.name}`
+
+const cleanedText = (run: CleanedRun): string => {
+  switch (run.outcome) {
+    case "would-delete":
+      return `would delete ${storeText(run)}${run.report_lost ? `${COLUMN_GAP}NOT COLLECTED: the report will be lost` : ""}`
+    case "deleted":
+      return `deleted ${storeText(run)}${run.report_lost ? `${COLUMN_GAP}NOT COLLECTED: the report is lost` : ""}`
+    case "absent":
+      return "absent: the executor has no store of this run"
+    case "kept":
+      return `kept: ${run.reason ?? "unknown reason"}`
+    case "failed":
+      return `failed: ${run.error ?? "unknown error"}`
+    default:
+      return run.outcome satisfies never
+  }
+}
+
+const cleanedLine = (run: CleanedRun): string => [run.id, run.label, cleanedText(run)].join(COLUMN_GAP)
+
+const countOf = (result: CleanupResult, outcome: CleanedRun["outcome"]): number => result.selected.filter((run) => run.outcome === outcome).length
+
+export const cleanupLines = (result: CleanupResult): string =>
+  [
+    ...result.selected.map(cleanedLine),
+    [
+      result.dry_run ? "Dry run: nothing was removed." : "Cleanup.",
+      `Retention period in days: ${result.retention_days}.`,
+      `Selected: ${result.selected.length}.`,
+      result.dry_run ? `Would delete: ${countOf(result, "would-delete")}.` : `Deleted: ${countOf(result, "deleted")}.`,
+      `Absent: ${countOf(result, "absent")}.`,
+      `Kept: ${countOf(result, "kept")}.`,
+      `Failed: ${countOf(result, "failed")}.`,
+      `Not old enough: ${result.not_old_enough}.`
+    ].join(" ")
+  ].join("\n")

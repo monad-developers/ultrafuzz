@@ -87,6 +87,51 @@ test("a Modal record with the ID of its Volume and one from before that ID was r
   expect(isRunRecord({ ...finished(), executor: { ...modal, volume_id: 7 } })).toBe(false)
 })
 
+const removed = { state: "deleted", attempted_at: "2026-11-12T08:00:00.000Z", deleted_at: "2026-11-12T08:00:00.000Z", retention_days: 7, resources: [{ kind: "modal-volume", name: ID, id: "vo-0123456789", outcome: "deleted" }] }
+
+const notRemoved = {
+  state: "failed",
+  attempted_at: "2026-11-12T08:00:00.000Z",
+  deleted_at: null,
+  retention_days: 0.5,
+  resources: [
+    { kind: "docker-container", name: `ultrafuzz-${ID}`, id: null, outcome: "absent" },
+    { kind: "docker-volume", name: `ultrafuzz-${ID}`, id: `ultrafuzz-${ID}@2026-11-03T12:00:00Z`, outcome: "retained", error: "volume is in use" }
+  ],
+  error: "volume is in use"
+}
+
+test("a record with the outcome of a cleanup, removed or failed, is a run record, and a block with a missing or wrong field is none", () => {
+  expect(isRunRecord({ ...finished(), cleanup: removed })).toBe(true)
+  expect(isRunRecord({ ...finished(), cleanup: notRemoved })).toBe(true)
+  expect(isRunRecord({ ...finished(), cleanup: { ...removed, later_key: 1, resources: [{ ...removed.resources[0], later_key: 1 }] } })).toBe(true)
+  const { attempted_at: _at, ...withoutTime } = removed
+  const wrong: ReadonlyArray<unknown> = [
+    "deleted",
+    null,
+    withoutTime,
+    { ...removed, state: "absent" },
+    { ...removed, deleted_at: 5 },
+    { ...removed, retention_days: "7" },
+    { ...removed, retention_days: Number.NaN },
+    { ...removed, resources: null },
+    { ...removed, resources: [{ ...removed.resources[0], kind: "modal-sandbox" }] },
+    { ...removed, resources: [{ ...removed.resources[0], outcome: "kept" }] },
+    { ...removed, resources: [{ kind: "modal-volume", name: ID, outcome: "deleted" }] },
+    { ...notRemoved, error: 5 }
+  ]
+  expect(wrong.map((cleanup) => isRunRecord({ ...finished(), cleanup }))).toEqual(wrong.map(() => false))
+})
+
+test("the cleanup block is checked in place: the schema changes none of its values and keeps the order of its keys", () => {
+  for (const cleanup of [removed, notRemoved]) {
+    const value = { ...finished(), cleanup }
+    const decoded = Schema.decodeUnknownSync(RunRecord)(value)
+    expect<unknown>(decoded).toEqual(value)
+    expect(JSON.stringify(Schema.encodeSync(RunRecord)(decoded).cleanup)).toBe(JSON.stringify(cleanup))
+  }
+})
+
 test("a value with a wrong or missing field is no run record", () => {
   const { executor: _executor, ...withoutExecutor } = record()
   const { usage: _usage, ...withoutUsage } = record()

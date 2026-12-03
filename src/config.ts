@@ -16,6 +16,7 @@ export const BundledProfiles = Context.Reference<string>("ultrafuzz/BundledProfi
 const CONFIG_FILE = "ultrafuzz.toml"
 const PERMISSION_BITS = 0o7777
 const AUDIT_PROFILE_WHEN_OMITTED = "v2/pareto"
+const RETENTION_DAYS_WHEN_OMITTED = 7
 
 const template = `# Ultrafuzz ${VERSION} — global configuration
 # Experimental release: live runs have completed only with OpenCode on Modal.
@@ -57,6 +58,11 @@ key_env = "OPENROUTER_API_KEY"
 # revision = "a commit, tag or branch" # Optional. The default branch is used without it.
 # Optional: a private GitHub repository for runs launched with --publish.
 # results_repository = "your-org/audit-results"
+
+# The cleanup command removes the store of a run at the executor this many days after the run ended.
+# The local report stays. Without this table the period is 7 days.
+# [retention]
+# days = 7
 `
 
 const must = (phrase: string): string => `must be ${phrase}.`
@@ -163,7 +169,10 @@ const ConfigFile = Schema.Struct({
     }).annotate(table),
     "a TOML table"
   ),
-  repositories: Schema.Record(RepositoryAlias, Repository).annotate(table).pipe(Schema.withDecodingDefaultKey(Effect.succeed({})))
+  repositories: Schema.Record(RepositoryAlias, Repository).annotate(table).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
+  retention: Schema.Struct({
+    days: positive("a positive number").pipe(Schema.withDecodingDefaultKey(Effect.succeed(RETENTION_DAYS_WHEN_OMITTED)))
+  }).annotate(table).pipe(Schema.withDecodingDefaultKey(Effect.succeed({ days: RETENTION_DAYS_WHEN_OMITTED })))
 }).annotate(table)
 
 type ConfigFile = typeof ConfigFile.Type
@@ -174,6 +183,7 @@ export interface Config {
   readonly modal?: ConfigFile["modal"] | undefined
   readonly openrouter: ConfigFile["openrouter"]
   readonly repositories: ConfigFile["repositories"]
+  readonly retention: ConfigFile["retention"]
 }
 
 const decodeConfigFile = Schema.decodeUnknownEffect(ConfigFile, { onExcessProperty: "error", errors: "all" })
@@ -240,11 +250,14 @@ const CHECKED_AFTER_REPOSITORIES = ["openrouter.key_env"]
 
 const CHECKED_AFTER_PROFILE_CATALOG = ["defaults.model", "defaults.effort", "defaults.audit_profile", "modal.app", "modal.environment"]
 
+const CHECKED_LAST = ["retention", "retention.?", "retention.days"]
+
 const FROZEN_CHECK_ORDER = [
   CHECKED_BEFORE_REPOSITORIES,
   CHECKED_PER_REPOSITORY,
   CHECKED_AFTER_REPOSITORIES,
-  CHECKED_AFTER_PROFILE_CATALOG
+  CHECKED_AFTER_PROFILE_CATALOG,
+  CHECKED_LAST
 ]
 
 type CheckPosition = readonly [phase: number, repository: number, step: number, emitted: number]
