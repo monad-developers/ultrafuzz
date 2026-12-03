@@ -7,9 +7,17 @@ import { temporaryDirectory } from "./workspace"
 
 export const unitOf = (home: string): string => `ultrafuzz-cleanup-${createHash("sha256").update(home).digest("hex").slice(0, 8)}`
 
-export type Answer = (command: ReadonlyArray<string>) => { readonly code: number; readonly stderr: string } | "systemctl is missing"
+export type Answer = (command: ReadonlyArray<string>) => { readonly code: number; readonly stderr: string } | "systemctl is missing" | "no answer"
 
 export const systemctlAnswers: Answer = () => ({ code: 0, stderr: "" })
+
+interface Exit {
+  readonly code: number
+  readonly stderr: string
+  readonly cutoff: "none" | "timed-out"
+}
+
+const exited = ({ code, stderr, cutoff }: Exit) => ({ stdout: "", stderr, ending: { _tag: "Exited", code } as const, cutoff })
 
 const startsNoProcess = () => Effect.die("The timer starts no process that it does not wait for.")
 
@@ -18,14 +26,19 @@ export const hostWhoseSystemctl = Effect.fn("hostWhoseSystemctl")(function*(answ
   const unitDirectory = join(yield* temporaryDirectory, "systemd/user")
   const calls: Array<string> = []
   const subprocess = Layer.succeed(Subprocess, Subprocess.of({
-    run: (command) =>
+    run: (command, options) =>
       Effect.suspend(() => {
         calls.push(command.join(" "))
         const answered = answer(command)
+        if (answered === "no answer") {
+          return options?.timeout === undefined
+            ? Effect.never
+            : Effect.as(Effect.sleep(options.timeout), exited({ code: 0, stderr: "", cutoff: "timed-out" }))
+        }
         if (answered === "systemctl is missing") {
           return Effect.fail(new SpawnError({ program: "systemctl", reason: "spawn systemctl ENOENT", code: "ENOENT", cause: new Error("spawn systemctl ENOENT") }))
         }
-        return Effect.succeed({ stdout: "", stderr: answered.stderr, ending: { _tag: "Exited", code: answered.code } as const, cutoff: "none" as const })
+        return Effect.succeed(exited({ ...answered, cutoff: "none" }))
       }),
     spawn: startsNoProcess,
     detached: startsNoProcess

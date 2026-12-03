@@ -1,6 +1,7 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
-import { Effect, Fiber, FileSystem } from "effect"
+import { join } from "node:path"
+import { Effect, Fiber, FileSystem, PlatformError } from "effect"
 import { HostTimer } from "../src/host-timer"
 import * as it from "./support/effect"
 import { hostWhoseSystemctl, systemctlAnswers as answers, unitOf } from "./support/host-timer"
@@ -177,3 +178,88 @@ timed("a removal does not wait longer than 10 seconds for a unit file that the f
     ])
     expect(host.calls).toEqual([`systemctl --user disable --now ${unitOf(HOME)}.timer`])
   }), 5000)
+
+live("a removal whose disable fails still deletes both unit files and reloads systemd, and then fails with the words of the disable", () =>
+  Effect.gen(function*() {
+    const host = yield* hostWhoseSystemctl((command) => command.includes("disable") ? { code: 1, stderr: "Failed to disable unit\n" } : { code: 0, stderr: "" })
+    const timer = `${unitOf(HOME)}.timer`
+    yield* host.timer.install(HOME)
+    host.calls.length = 0
+    const failure = yield* Effect.flip(host.timer.remove(HOME))
+    expect([failure._tag, failure.message]).toEqual(["HostTimerFailure", `systemctl --user disable --now ${timer} failed (1): Failed to disable unit`])
+    expect(host.calls).toEqual([`systemctl --user disable --now ${timer}`, "systemctl --user daemon-reload"])
+    expect(yield* host.unitFiles).toEqual([])
+  }))
+
+timed("each systemctl call of an install and of a removal is given up after 30 seconds, and a call that was given up is a failure also when it ended with code 0", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const timer = `${unitOf(HOME)}.timer`
+    const silent = yield* hostWhoseSystemctl(() => "no answer")
+    const reload = yield* Effect.forkChild(Effect.flip(silent.timer.install(HOME)))
+    yield* time.asleep(30_000)
+    yield* time.advance("30 seconds")
+    expect((yield* Fiber.join(reload)).message).toBe("systemctl --user daemon-reload failed (no answer in time).")
+    expect([silent.calls, yield* silent.unitFiles]).toEqual([["systemctl --user daemon-reload"], []])
+    const enabling = yield* hostWhoseSystemctl((command) => command.includes("enable") ? "no answer" : { code: 0, stderr: "" })
+    expect((yield* time.pace(Effect.flip(enabling.timer.install(HOME)), 30_000)).message).toBe(`systemctl --user enable --now ${timer} failed (no answer in time).`)
+    const session = { answers: true }
+    const host = yield* hostWhoseSystemctl(() => session.answers ? { code: 0, stderr: "" } : "no answer")
+    yield* host.timer.install(HOME)
+    session.answers = false
+    host.calls.length = 0
+    expect((yield* time.pace(Effect.flip(host.timer.remove(HOME)), 30_000)).message).toBe("systemctl --user daemon-reload failed (no answer in time).")
+    expect([host.calls, yield* host.unitFiles]).toEqual([[`systemctl --user disable --now ${timer}`, "systemctl --user daemon-reload"], []])
+  }), 5000)
+
+const refusedWrite = PlatformError.systemError({
+  _tag: "Unknown",
+  module: "FileSystem",
+  method: "writeFile",
+  cause: Object.assign(new Error("ENOSPC: no space left on device, write"), { code: "ENOSPC" })
+})
+
+live("both unit files are written with mode 0644", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const host = yield* hostWhoseSystemctl(answers)
+    const modes: Array<readonly [string, number | undefined]> = []
+    const noting = FileSystem.FileSystem.of({
+      ...fs,
+      writeFileString: (path, data, options) => {
+        modes.push([path, options?.mode])
+        return fs.writeFileString(path, data, options)
+      }
+    })
+    yield* (yield* timerOn(host, noting)).install(HOME)
+    expect(modes).toEqual([[join(host.unitDirectory, `${unitOf(HOME)}.service`), 0o644], [join(host.unitDirectory, `${unitOf(HOME)}.timer`), 0o644]])
+  }))
+
+live("the removal acts also when only one of the two unit files is left", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    for (const gone of ["service", "timer"]) {
+      const host = yield* hostWhoseSystemctl(answers)
+      yield* host.timer.install(HOME)
+      yield* fs.remove(join(host.unitDirectory, `${unitOf(HOME)}.${gone}`))
+      host.calls.length = 0
+      yield* host.timer.remove(HOME)
+      expect(host.calls).toEqual([`systemctl --user disable --now ${unitOf(HOME)}.timer`, "systemctl --user daemon-reload"])
+      expect(yield* host.unitFiles).toEqual([])
+    }
+  }))
+
+live("an install whose second unit file cannot be written deletes the first one, runs no systemctl and fails in the words of the system", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const host = yield* hostWhoseSystemctl(answers)
+    const written: Array<string> = []
+    const full = FileSystem.FileSystem.of({
+      ...fs,
+      writeFileString: (path, data, options) =>
+        path.endsWith(".timer") ? Effect.fail(refusedWrite) : Effect.andThen(fs.writeFileString(path, data, options), Effect.sync(() => written.push(path)))
+    })
+    const failure = yield* Effect.flip((yield* timerOn(host, full)).install(HOME))
+    expect([failure._tag, failure.message]).toEqual(["HostTimerFailure", `The timer units in ${host.unitDirectory} could not be written: ${refusedWrite.message}`])
+    expect([written, yield* host.unitFiles, host.calls]).toEqual([[join(host.unitDirectory, `${unitOf(HOME)}.service`)], [], []])
+  }))
