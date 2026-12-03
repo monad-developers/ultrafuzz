@@ -1,6 +1,7 @@
 import { resolve } from "node:path"
 import { Effect, FileSystem, Option, Predicate, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { failInSystemWords } from "../files"
+import { AUTH_MODES } from "../routes"
 import { invalidRunId } from "../store"
 import { parsedJson } from "../thrown"
 import { EXECUTORS, ExecutorName, Harness, HARNESSES, isRunId, type LaunchInput, SIMPLE_NAME } from "../types"
@@ -45,6 +46,8 @@ export const harnessName = oneOf({ flag: "--harness", names: HARNESSES, decode: 
 const TIMER_ACTIONS = ["install", "remove"] as const
 
 export const timerAction = oneOf({ flag: "--timer", names: TIMER_ACTIONS, decode: Schema.decodeUnknownOption(Schema.Literals(TIMER_ACTIONS)) })
+
+export const authMode = oneOf({ flag: "--auth", names: AUTH_MODES, decode: Schema.decodeUnknownOption(Schema.Literals(AUTH_MODES)) })
 
 export const runId = Effect.fn("Arguments.runId")(function*(id: string) {
   if (!isRunId(id)) return yield* invalidRunId(id)

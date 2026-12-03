@@ -10,7 +10,7 @@ Each run has one detached container and one named volume. Both are named `ultraf
 
 Read these points before you use it:
 
-- **The key is readable through Docker.** The OpenRouter key is in the environment of the container. Anyone who can use Docker on that machine can read it, for example with `docker inspect`. It stays there after the run ended, until you remove the container. Use a key with a spending limit.
+- **The key is readable through Docker.** The key of the run is in the environment of the container, under the variable of its [model route](config.md#model-routes): the OpenRouter key as `OPENROUTER_API_KEY` for OpenCode, the OpenAI key as `CODEX_API_KEY` for Codex, and the Anthropic key as `ANTHROPIC_API_KEY` for Claude Code. No other key is there. Anyone who can use Docker on that machine can read it, for example with `docker inspect`. It stays there after the run ended, until you remove the container. Use a key that has a spending limit at the provider, whichever provider it is: Ultrafuzz enforces none.
 - **Nothing is deleted automatically until you turn that on.** The container, the volume, the worker image and the local files of every run stay until you remove them. `cleanup` removes the container and the volume of each run that ended longer ago than the retention period ([Cleanup](#cleanup)). It runs when you start it, and on its own only after you turned automatic cleanup on ([Automatic cleanup](#automatic-cleanup)). The worker image and the local files are never removed. The one exception is a launch that failed before its container started: its container and its volume are removed, and the run is recorded as failed with nothing to collect.
 - **The first image build takes a long time.** Without `image` under `[docker]`, the first launch builds the package Dockerfile as `ultrafuzz-worker:<hash>`. Later launches use that image again. With `image` set, that image is used as it is, and it is pulled when it is absent.
 - **A run does not survive the host.** The container continues when the command line exits. It does not continue after a host restart or a stop of the Docker daemon. `recover` rebuilds local records from retained volumes. It does not continue an audit.
@@ -66,7 +66,7 @@ timeout_seconds = 86100 # 3600 to 86400. A run on Modal gets 86100 at most.
 
 ```sh
 export MODAL_TOKEN_ID=... MODAL_TOKEN_SECRET=... # or: modal token new
-export OPENROUTER_API_KEY=...
+export OPENROUTER_API_KEY=... # the key of the harness of the run
 bun run build
 bun dist/cli.js launch example --label first-run --executor modal
 bun dist/cli.js wait RUN_ID
@@ -78,7 +78,7 @@ bun dist/cli.js wait RUN_ID
 
 **What stays on Modal.** One Volume for each run, the app, and the image. `cleanup` deletes the Volume of each run that ended longer ago than the retention period ([Cleanup](#cleanup)). It runs when you start it, and on its own only after you turned automatic cleanup on ([Automatic cleanup](#automatic-cleanup)). The app and the image are never deleted. The one exception is a launch that failed before its worker sandbox started: its Volume is deleted, and the run is recorded as failed with nothing to collect. The Volume is kept when the request for the worker sandbox ended with a connection error, because Modal can have accepted it. Delete such a Volume by hand when no sandbox with the run ID exists.
 
-**The Volume is sensitive.** The OpenRouter key enters the sandbox only as a Modal secret, and Ultrafuzz redacts it from the collected outputs. The Volume also holds the harness state (its home directory and its session database) and the workspace. These are not redacted. The harness and its tools have the key in their environment, so a file there can contain it. Delete the Volume after you collected the run.
+**The Volume is sensitive.** The key of the run enters the sandbox only as a Modal secret with one entry, the variable of its [model route](config.md#model-routes), and Ultrafuzz redacts it from the collected outputs. The Volume also holds the harness state (its home directory and its session database) and the workspace. These are not redacted. The harness and its tools have the key in their environment, so a file there can contain it. Delete the Volume after you collected the run.
 
 List and delete what is retained, with the Modal command line. Replace `RUN_ID`. Add `--env NAME` when you do not use the default environment.
 

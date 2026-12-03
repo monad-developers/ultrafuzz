@@ -8,7 +8,7 @@ You need:
 
 - A Linux x86-64 machine with Docker Engine. Your user must be able to run `docker`. The worker image builds for amd64 only.
 - [Bun](https://bun.sh) 1.3 or later, and Git. Install Git LFS if the target uses it.
-- An OpenRouter API key in an environment variable. All three harnesses use OpenRouter.
+- An API key in an environment variable. The harness selects the provider: `opencode` runs OpenRouter models, `codex` runs OpenAI models and `claude-code` runs Anthropic models. This page uses `opencode` with an OpenRouter key, which is what the template selects. [Codex and Claude Code](#codex-and-claude-code) shows the other two.
 - At least the CPUs and memory that the `[docker]` table asks for. The template asks for 8 CPUs and 65536 MiB, the resources of the completed `v2/pareto` runs. A launch fails when the Docker host has less: lower `cpu` and `memory_mib` in the `[docker]` table for a smaller machine.
 
 Build and initialize:
@@ -19,7 +19,7 @@ bun run build
 bun dist/cli.js init
 ```
 
-`init` writes `~/.ultrafuzz/ultrafuzz.toml` and copies the profiles to `~/.ultrafuzz/prompts/`. It does not overwrite files that exist. Edit the configuration file. Set `model` in that file and add one repository with the alias `example`. The template selects the profile `v2/pareto`: [Profiles and inputs](profiles.md) lists the others. [Configuration](config.md) shows a complete Docker-only file.
+`init` writes `~/.ultrafuzz/ultrafuzz.toml` and copies the profiles to `~/.ultrafuzz/prompts/`. It does not overwrite files that exist. Edit the configuration file. Set `model` in that file to an OpenRouter model ID (`vendor/model`) and add one repository with the alias `example`. The template selects the profile `v2/pareto`: [Profiles and inputs](profiles.md) lists the others. [Configuration](config.md) shows a complete Docker-only file.
 
 Launch a run, wait for it, and read the report:
 
@@ -38,3 +38,21 @@ bun dist/cli.js wait RUN_ID
 ```
 
 `status`, `collect` and `list` print the same path. If the run wrote no report, `status`, `wait` and `collect` say so and print the path of the collected evidence instead.
+
+## Codex and Claude Code
+
+Codex runs on the OpenAI API with an OpenAI API key, and Claude Code runs on the Anthropic API with an Anthropic API key. The template has a table for each key: `[openai]` names `OPENAI_API_KEY` and `[anthropic]` names `ANTHROPIC_API_KEY`. Give the model ID as the API of the provider lists it. An OpenRouter ID (`vendor/model`) is refused for these two harnesses.
+
+```sh
+export OPENAI_API_KEY=... # your key
+bun dist/cli.js launch example --label first-codex-run \
+  --harness codex --model <OpenAI model ID> --effort high
+```
+
+```sh
+export ANTHROPIC_API_KEY=... # your key
+bun dist/cli.js launch example --label first-claude-run \
+  --harness claude-code --model claude-sonnet-5-5 --effort high
+```
+
+A launch reads only the key of its harness, so the first command needs no OpenRouter key and no Anthropic key. `harness`, `model` and `effort` under `[defaults]` select the same for every launch. No real run of Codex or of Claude Code has completed on these routes: see [Status](status.md). [Configuration](config.md#model-routes) lists the routes and the sentences of a refused launch.

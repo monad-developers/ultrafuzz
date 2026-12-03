@@ -2,7 +2,7 @@
 
 This page lists what this release tests, what is not done, and what the [specification](https://github.com/monad-developers/ultrafuzz/issues/1342) describes but this release does not have.
 
-> **Experimental release (`0.2.0-experimental`).** Five real runs have completed on this runner, all with OpenCode on the Modal executor: three of the profile `v2/pareto` (a Foundry project, a Hardhat project and a Vyper project), and one each of `v2/property-specification-collaborative` and `v2/stateful-fuzzing` (the Foundry project). No real run of any profile has completed on Docker, or with Claude Code or Codex. This includes `v2/pareto`, which is set up for the three harnesses: no real run of it has completed on Codex or on Claude Code. No test calls a model. The offline tests use fakes, and the two live tests (one on a real Docker Engine, one on a real Modal account) use a stub harness. Expect failures, and expect the interface to change.
+> **Experimental release (`0.2.0-experimental`).** Five real runs have completed on this runner, all with OpenCode on the Modal executor: three of the profile `v2/pareto` (a Foundry project, a Hardhat project and a Vyper project), and one each of `v2/property-specification-collaborative` and `v2/stateful-fuzzing` (the Foundry project). No real run of any profile has completed on Docker, or with Claude Code or Codex. This includes `v2/pareto`, which is set up for the three harnesses: no real run of it has completed on Codex or on Claude Code. Codex runs on the OpenAI API and Claude Code on the Anthropic API, and neither route has made a real model call. No test calls a model. The offline tests use fakes, and the two live tests (one on a real Docker Engine, one on a real Modal account) use a stub harness. Expect failures, and expect the interface to change.
 
 In the code, with tests that call no model:
 
@@ -10,6 +10,7 @@ In the code, with tests that call no model:
 - The Docker executor. Its unit tests use a fake `docker` command. One integration test uses a real Docker Engine and a fake harness; it runs in CI, not in `bun run check`.
 - The Modal executor. Its unit tests use a fake client, and the real Modal client library with a stubbed connection. One live test uses a real Modal account and a stub harness. It passes there. It needs Modal credentials, so it runs by hand: not in CI and not in `bun run check`.
 - The worker: prompt delivery, deadlines, one continuation, export. Its tests use fake harness commands.
+- The three model routes: OpenCode with an OpenRouter key, Codex with an OpenAI API key and Claude Code with an Anthropic API key. The tests check the refusals of a launch, that the Docker create line names the one variable of the route, that the Modal secret has that one entry, the configuration and the environment that the worker makes for each harness, and that a stand-in harness command sees its one credential. The two live tests have a case for Codex and for Claude Code with such stand-in commands. These two cases have not been run on a Docker Engine or on a Modal account.
 - Local collection, redaction and the result package.
 - The `cleanup` command and the retention period. Its tests use fake executors, the fake `docker` command and the fake Modal client.
 - Automatic cleanup: the question of the first `launch`, `cleanup --timer`, the two systemd units and the cleanup pass of `watch`. Its tests use a scripted terminal, a temporary unit directory and a stand-in that records the `systemctl` calls and starts nothing. No test installs or starts a timer.
@@ -20,6 +21,7 @@ Not done:
 
 - Real runs have completed only with OpenCode on Modal: three of `v2/pareto`, one of `v2/property-specification-collaborative` and one of `v2/stateful-fuzzing`. No real run has completed on Docker, or with Claude Code or Codex.
 - No real run of `v2/pareto` has completed on Codex or on Claude Code. Not shown by a run: that Codex offers its agent tools in `codex exec` and accepts the agent settings of the profile, that a Claude Code lead session waits for 20 foreground subagents, and that a coordinating session follows the delegation reference of the skill. See [Pareto v2](profiles.md#pareto-v2-work-in-progress).
+- No real run of Codex on the OpenAI API or of Claude Code on the Anthropic API has completed, and no test calls either API. Not shown by a run: that the pinned Codex signs in with the key in `CODEX_API_KEY` under the configuration that the worker writes, that the pinned Claude Code signs in with `ANTHROPIC_API_KEY`, that the continuation (`codex exec resume`, `claude --resume`) works with the same key, and what each harness prints for a wrong key.
 - No real run has used the Recon fuzzer. The build of the worker image and the Worker image workflow start `recon` and `recon-generate` with `--help`, and the workflow fuzzes a small generated Chimera project with `recon`. The base of the image moved to Debian 13 for this. See [Tools in the worker image](worker-image.md).
 - No real run has reached its time limit. The collection of such a run is not tested.
 - No publication to a real GitHub repository.
@@ -27,13 +29,22 @@ Not done:
 - No timer of automatic cleanup has been installed on a real systemd. The text of the two units and the `systemctl --user` calls are tested, but no systemd has read the units, and no timer has fired.
 - Treat the Docker executor as untested on a commit until the `docker` job of the Check workflow passes for that commit.
 
+## Codex and Claude Code do not run through OpenRouter
+
+Each provider has one harness: OpenCode runs OpenRouter models, Codex runs OpenAI models with an OpenAI API key, and Claude Code runs Anthropic models with an Anthropic API key. Earlier commits of this release ran all three harnesses through OpenRouter. A configuration or a command line that pairs `codex` or `claude-code` with an OpenRouter model ID (`vendor/model`) is now refused at launch, with a sentence that names the harness of each provider. Write one of these instead:
+
+- `harness = "opencode"`, with the model and the `[openrouter]` table as they are.
+- `harness = "codex"`, the model ID as the OpenAI API names it, and an `[openai]` table with `key_env`.
+- `harness = "claude-code"`, the model ID as the Anthropic API names it, and an `[anthropic]` table with `key_env`.
+
+A file without an `[openrouter]` table loads. A launch needs only the table of the provider of its harness. A Codex run records its tokens and no cost: see [Result package](results.md). [Model routes](config.md#model-routes) has the details.
+
 ## Not included in the experimental release
 
 The specification describes these items. This release does not have them:
 
 - Installable plugin packages and the plugin commands. The executors and the publisher are part of this package.
-- Direct OpenAI and Anthropic API routes. All harnesses use OpenRouter.
-- ChatGPT and Claude subscription routes.
+- ChatGPT and Claude subscription routes. The configuration and the command line accept the auth mode `subscription`, and a launch refuses it for every harness.
 - Launch retry with a request ID.
 - The `config`, `show` and `logs` commands.
 - The extra outcome states. A run has `state`, `status` and `end` only.

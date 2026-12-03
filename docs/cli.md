@@ -35,11 +35,12 @@ Global options: `--home <directory>`, `--json`, `--help` (or `-h`), `--version`,
 | `launch` | `--executor <name>` | `docker` or `modal`. The default is `executor` in the configuration. |
 | `launch` | `--revision <ref>` | Commit, tag or branch to audit. The default is `revision` of the repository in the configuration, or the default branch. |
 | `launch` | `--publish` | Also open a pull request in the results repository. |
-| `launch` | `--harness <name>` | `claude-code`, `opencode` or `codex`. |
-| `launch` | `--model <provider/model>` | OpenRouter model ID. |
+| `launch` | `--harness <name>` | `claude-code`, `opencode` or `codex`. The harness selects the provider: `opencode` runs OpenRouter models, `codex` runs OpenAI models and `claude-code` runs Anthropic models. |
+| `launch` | `--auth <mode>` | `api-key` or `subscription`. The default is `auth` in the configuration, or `api-key` without it. A mode that the harness does not offer is refused. No harness offers `subscription`. |
+| `launch` | `--model <id>` | Model ID in the form of the provider of the harness: `vendor/model` for OpenRouter, and the name that the OpenAI API or the Anthropic API gives the model. An ID of the wrong form is refused. |
 | `launch` | `--effort <value>` | Reasoning effort of the harness. |
 | `launch` | `--properties <file\|run-id>` | A property-specification report, as a file or a collected run. |
-| `launch` | `--key-env <name>` | Environment variable that holds the key for this run. |
+| `launch` | `--key-env <name>` | Environment variable that holds the key for this run. It is the key of the provider of the harness, and it is used instead of `key_env` of the provider table in the configuration. |
 | `launch` | `--timeout <seconds>` | Timeout for this run, 3600 to 86400. A run on Modal gets 86100 at most. |
 | `launch` | `--input <name=path\|JSON>` | A named file, directory or repository input. Repeatable. |
 | `launch` | `--inputs <file.json>` | A JSON array of input records. |
@@ -53,6 +54,8 @@ Global options: `--home <directory>`, `--json`, `--help` (or `-h`), `--version`,
 | `cleanup` | `--timer <install\|remove>` | Turn automatic cleanup on or off, and remember it in the workspace. `install` adds a systemd timer of this user that runs `cleanup` every hour. `remove` takes it away. No cleanup pass runs. Not together with `--dry-run` or `--executor`. |
 
 A switch (`--json`, `--publish`, `--force`, `--once`, `--dry-run`) takes no value. The form `--once=false` is accepted and switches it off. An option that is given again takes its last value; only `--input` collects every value. `--timeout` and `--interval` take decimal digits only: `0x50`, `1e4` and `+5` are refused.
+
+`--harness`, `--auth`, `--model` and `--key-env` select the model route of a run. A launch whose route cannot work is refused before a run is recorded: [Model routes](config.md#model-routes) lists the routes and the sentences.
 
 `--completions <shell>` prints a completion script for `bash`, `zsh`, `fish`, `powershell`, `sh` or `pwsh`. The first lines of the script say how to install it. The script completes the command name `ultrafuzz` only, and its install line starts with that name. It does nothing for `bun dist/cli.js`. To get the name, run `bun link` in the checkout after the build: it links `dist/cli.js` as `ultrafuzz` into the `bin` directory of Bun (`~/.bun/bin`), which must be on `PATH`. The script is printed as it is, also with `--json`.
 
@@ -71,6 +74,8 @@ With `--json`, each command prints one JSON object with a `schema` field. `watch
 `cleanup --timer install` and `cleanup --timer remove` ask nothing, so they also work without a terminal. Each prints one line that says whether automatic cleanup is on or off. With `--json` the line has the schema `ultrafuzz.cleanup.v2` and one field, `automatic`, with `decision` (`accepted` or `declined`), `decided_at`, `timer` (the kind `systemd-user`, the name of the timer unit and `installed_at`, or `null` when no timer is installed) and, after a failure, `error`. The decision is written to `automatic-cleanup.json` in the workspace. `install` on a host where the timer cannot be installed, for example a host without a systemd user session, still writes `accepted`, with `timer` as `null` and the error, and exits with code 1: only `watch` then runs the cleanup pass. `remove` that cannot remove the timer still writes `declined`, with the error, and exits with code 1. Its line then names the timer unit and the command that disables it, `systemctl --user disable --now` with that name.
 
 The first `launch` at a terminal asks one time whether automatic cleanup is wanted, after the launch was checked and before the run is recorded. An answer other than `y` or `yes` is a no. A no also removes a timer that an earlier `cleanup --timer install` left for the workspace. The answer is written to the same file, and no later launch asks. A launch without a terminal on stdin and on stderr, with `--json`, or with the variable `CI` set asks nothing and writes nothing. While the workspace has no `accepted` decision, each launch that passed its checks prints one line on stderr, also when the launch then fails at the executor: `Automatic cleanup is off: the stores of runs stay at the executor until ultrafuzz cleanup is run. Turn it on with ultrafuzz cleanup --timer install.` The result of `launch` on stdout is the same in every case.
+
+The text of `status` has one line that the other commands do not print: `Model route: <provider>, <auth mode>`, for example `Model route: openai, api-key`. It is the second line, after the summary line. A run whose record does not hold both values, such as a run of an earlier commit of this release, has no such line. With `--json` the two values are `harness.provider` and `harness.auth` of the `run` object of every command that prints a run.
 
 `status`, `wait` and `watch` collect a run that has ended. A failed collection or publication is tried again on the next `status`, `wait` or `collect`, and in a later cycle of `watch`. Plain `collect` does nothing when the run is already collected and, if publication is on, published. `publish` turns publication on for the run and runs the publication also when the run is already published.
 

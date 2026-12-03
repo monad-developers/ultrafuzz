@@ -49,13 +49,28 @@ const loaded: ReadonlyArray<readonly [toml: string, config: string]> = [
   [base + docker + `[retention]\ndays = 30\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{},"retention":{"days":30}}`],
   [base + docker + `[retention]\ndays = 0.5\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{},"retention":{"days":0.5}}`],
   [`[retention]\ndays = 1\n` + base + docker + repository, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source"}},"retention":{"days":1}}`],
-  [base + docker + `[retention]\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{},${sevenDays}}`]
+  [base + docker + `[retention]\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{},${sevenDays}}`],
+  [`[defaults]\nharness = "opencode"\nmodel = "example/model"\n` + docker, `{${dockerDefaults},${dockerTable},"repositories":{},${sevenDays}}`],
+  [
+    `[defaults]\nharness = "codex"\nmodel = "gpt-example"\n[openai]\nkey_env = "OPENAI_EXAMPLE"\n` + docker,
+    `{"defaults":{"executor":"docker","harness":"codex","model":"gpt-example","audit_profile":"v2/pareto"},${dockerTable},"openai":{"key_env":"OPENAI_EXAMPLE"},"repositories":{},${sevenDays}}`
+  ],
+  [
+    `[anthropic]\nkey_env = "_anthropic1"\n[openai]\nkey_env = "OPENAI_EXAMPLE"\n` + inDefaults(`auth = "api-key"`) + docker,
+    `{"defaults":{"executor":"docker","harness":"opencode","model":"example/model","audit_profile":"v2/pareto","auth":"api-key"},${dockerTable},${key},"openai":{"key_env":"OPENAI_EXAMPLE"},"anthropic":{"key_env":"_anthropic1"},"repositories":{},${sevenDays}}`
+  ],
+  [
+    inDefaults(`auth = "subscription"`).replace('"opencode"', '"claude-code"') + docker,
+    `{"defaults":{"executor":"docker","harness":"claude-code","model":"example/model","audit_profile":"v2/pareto","auth":"subscription"},${dockerTable},${key},"repositories":{},${sevenDays}}`
+  ]
 ]
 
 const audited = (results: { readonly alias: string; readonly written: string }, audit: { readonly alias: string; readonly url: string }): string =>
   `Config repositories.${results.alias}.results_repository is ${results.written}, the audited repository of repositories.${audit.alias} (${audit.url}). Set it to a private repository that no repository in ultrafuzz.toml audits.`
 
 const auditing = (alias: string, url: string): string => `[repositories.${alias}]\nurl = "${url}"\n`
+
+const otherSources = `[openai]\nkey_env = "OPENAI_EXAMPLE"\n[anthropic]\nkey_env = "ANTHROPIC_EXAMPLE"\n`
 
 const noTable = (executor: string): string =>
   `Config has no [${executor}] table, but defaults.executor is "${executor}". Add a [${executor}] table, or set executor under [defaults] to a configured executor.`
@@ -152,8 +167,26 @@ const refused: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [docker + `[openrouter]\nkey_env = "EXAMPLE_KEY"\n`, "Config defaults must be a TOML table."],
   [`defaults = 1\n` + docker, "Config defaults must be a TOML table."],
   ["", "Config defaults must be a TOML table."],
-  [`[defaults]\nharness = "opencode"\nmodel = "example/model"\n` + docker, "Config openrouter must be a TOML table."],
   [`openrouter = 1\n[defaults]\nharness = "opencode"\nmodel = "example/model"\n` + docker, "Config openrouter must be a TOML table."],
+  [`openai = 1\n` + base + docker, "Config openai must be a TOML table."],
+  [`anthropic = "ANTHROPIC_API_KEY"\n` + base + docker, "Config anthropic must be a TOML table."],
+  [otherSources.replace('"OPENAI_EXAMPLE"', '"OPENAI EXAMPLE"') + base + docker, "Config openai.key_env must name an environment variable."],
+  [otherSources.replace('"OPENAI_EXAMPLE"', '"1KEY"') + base + docker, "Config openai.key_env must name an environment variable."],
+  [otherSources.replace('"OPENAI_EXAMPLE"', '"sk-proj-abcdefghijklmnopqrstuvwxyz0123456789"') + base + docker, "Config openai.key_env must name an environment variable."],
+  [otherSources.replace('"OPENAI_EXAMPLE"', '""') + base + docker, "Config openai.key_env must be a non-empty string."],
+  [otherSources.replace('"OPENAI_EXAMPLE"', "5") + base + docker, "Config openai.key_env must be a non-empty string."],
+  [otherSources.replace('key_env = "OPENAI_EXAMPLE"\n', "") + base + docker, "Config openai.key_env must be a non-empty string."],
+  [otherSources.replace('"ANTHROPIC_EXAMPLE"', '"ANTHROPIC-EXAMPLE"') + base + docker, "Config anthropic.key_env must name an environment variable."],
+  [otherSources.replace('"ANTHROPIC_EXAMPLE"', '"sk-ant-api03-abcdefghijklmnopqrstuvwxyz"') + base + docker, "Config anthropic.key_env must name an environment variable."],
+  [otherSources.replace('"ANTHROPIC_EXAMPLE"', '" "') + base + docker, "Config anthropic.key_env must be a non-empty string."],
+  [otherSources.replace('key_env = "ANTHROPIC_EXAMPLE"\n', "") + base + docker, "Config anthropic.key_env must be a non-empty string."],
+  [base.replace('"EXAMPLE_KEY"', '"sk-or-v1-0123456789abcdef0123456789abcdef"') + docker, "Config openrouter.key_env must name an environment variable."],
+  [otherSources.replace("[anthropic]\n", `[anthropic]\napi_key = "sk-ant-api03-abcdefghijklmnopqrstuvwxyz"\n`) + base + docker, "Unknown config anthropic field: api_key"],
+  [otherSources.replace("[openai]\n", `[openai]\nkey = "sk-proj-abcdefghijklmnopqrstuvwxyz"\nauth_file = "~/.codex/auth.json"\n`) + base + docker, "Unknown config openai field: key, auth_file"],
+  [inDefaults(`provider = "openai"`) + docker, "Unknown config defaults field: provider"],
+  [inDefaults(`auth = "oauth"`) + docker, "Config defaults.auth must be one of api-key, subscription."],
+  [inDefaults("auth = true") + docker, "Config defaults.auth must be one of api-key, subscription."],
+  [inDefaults(`auth = ""`) + docker, "Config defaults.auth must be one of api-key, subscription."],
   [base + docker + `this is not toml\n`, "Invalid TOML document: illegal character in key\n\n10:  timeout_seconds = 3600\n11:  this is not toml\n          ^\n"],
   [base + docker + docker, "Invalid TOML document: trying to redefine an already defined table or value\n\n10:  timeout_seconds = 3600\n11:  [docker]\n      ^\n12:  cpu = 2\n"]
 ]
@@ -338,8 +371,8 @@ live("the configuration template is its frozen text", () =>
     const workspace = yield* workspaceAt(home)
     yield* workspace.init
     const template = yield* fs.readFile(join(home, "ultrafuzz.toml"))
-    expect(template.length).toBe(1733)
-    expect(createHash("sha256").update(template).digest("hex")).toBe("4520612a5ca85fab26b19c6ae08d76211e1edfaba12777a2143248a557c49331")
+    expect(template.length).toBe(2554)
+    expect(createHash("sha256").update(template).digest("hex")).toBe("d622ad383f935b75dd847aa9b742f8fa4286be3e1da0af42e2ea778f5db0ee9e")
   }))
 
 live("init installs each bundled profile file and directory with the name, the type and the mode that it has in the package", () =>
@@ -370,7 +403,7 @@ live("two inits of one workspace at the same time both succeed", () =>
     const workspace = yield* workspaceAt(home)
     yield* Effect.all([workspace.init, workspace.init, workspace.init], { concurrency: 3 })
     expect(yield* tree(join(home, "prompts"))).toEqual(yield* tree(bundledProfiles))
-    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(1733)
+    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(2554)
   }))
 
 const initFrom = Effect.fn("initFrom")(function*(bundle: string, home: string) {
@@ -528,7 +561,20 @@ const zetaAuditsItsResults = audited({ alias: "zeta", written: "Example/Zeta" },
 const inCheckOrder: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [`extra = 1\ndefaults = 1\n` + docker + openrouter, "Unknown config root field: extra"],
   [docker, "Config defaults must be a TOML table."],
-  [defaults.replace("[defaults]\n", "[defaults]\nmodle = 1\n") + docker, "Config openrouter must be a TOML table."],
+  [defaults.replace("[defaults]\n", "[defaults]\nmodle = 1\n") + docker, "Unknown config defaults field: modle"],
+  [`anthropic = 1\nopenai = 1\nopenrouter = 1\n` + defaults + docker, "Config openrouter must be a TOML table."],
+  [`anthropic = 1\nopenai = 1\n` + inDefaults("modle = 1") + docker, "Config openai must be a TOML table."],
+  [`anthropic = 1\n` + inDefaults("modle = 1") + docker, "Config anthropic must be a TOML table."],
+  [`[anthropic]\ntoken = 1\n[openai]\ntoken = 1\n` + inDefaults("modle = 1") + `timeout = 5\n` + docker, "Unknown config defaults field: modle"],
+  [`[anthropic]\ntoken = 1\n[openai]\ntoken = 1\n` + badHarness + `timeout = 5\n` + docker, "Unknown config openrouter field: timeout"],
+  [`[anthropic]\ntoken = 1\n[openai]\ntoken = 1\n` + badHarness + docker, "Unknown config openai field: token"],
+  [`[anthropic]\ntoken = 1\n` + badHarness + docker, "Unknown config anthropic field: token"],
+  [inDefaults(`auth = "oauth"`).replace('"opencode"', '"cursor"') + docker, "Config defaults.harness must be one of claude-code, opencode, codex."],
+  [inDefaults(`auth = "oauth"\nexecutor = "kubernetes"`) + docker, "Config defaults.auth must be one of api-key, subscription."],
+  [otherSources.replace('"OPENAI_EXAMPLE"', '"1KEY"').replace('"ANTHROPIC_EXAMPLE"', '"1KEY"') + badKey + docker, "Config openrouter.key_env must name an environment variable."],
+  [otherSources.replace('"OPENAI_EXAMPLE"', '"1KEY"').replace('"ANTHROPIC_EXAMPLE"', '"1KEY"') + badModel + docker, "Config openai.key_env must name an environment variable."],
+  [otherSources.replace('"ANTHROPIC_EXAMPLE"', '"1KEY"') + badModel + docker, "Config anthropic.key_env must name an environment variable."],
+  [otherSources.replace('"OPENAI_EXAMPLE"', '"1KEY"') + base + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."],
   [inDefaults("modle = 1") + `timeout = 5\n` + docker, "Unknown config defaults field: modle"],
   [badHarness + `timeout = 5\n` + docker, "Unknown config openrouter field: timeout"],
   [inDefaults(`executor = "kubernetes"`).replace('"opencode"', '"cursor"') + docker, "Config defaults.harness must be one of claude-code, opencode, codex."],
@@ -680,6 +726,7 @@ live("the configuration of a new workspace selects Docker and Pareto v2, gives b
     expect(loaded.modal).toEqual({ cpu: 8, memory_mib: 65536, timeout_seconds: 86100, app: "ultrafuzz" })
     expect(loaded.repositories).toEqual({})
     expect(loaded.retention).toEqual({ days: 7 })
+    expect([loaded.openrouter, loaded.openai, loaded.anthropic]).toEqual([{ key_env: "OPENROUTER_API_KEY" }, { key_env: "OPENAI_API_KEY" }, { key_env: "ANTHROPIC_API_KEY" }])
   }))
 
 live("the profiles of a new workspace are the three bundled profiles, each in the prompts directory of the workspace", () =>

@@ -28,7 +28,15 @@ export const API_KEY = "test-key-must-never-be-persisted"
 
 export const MINUTE = 60_000
 
-const hostEnvironment = { [KEY_VARIABLE]: API_KEY }
+export const OPENAI_VARIABLE = "ULTRAFUZZ_TEST_OPENAI_KEY"
+
+export const OPENAI_KEY = "test-openai-key-must-never-be-persisted"
+
+export const ANTHROPIC_VARIABLE = "ULTRAFUZZ_TEST_ANTHROPIC_KEY"
+
+export const ANTHROPIC_KEY = "test-anthropic-key-must-never-be-persisted"
+
+export const hostEnvironment = { [KEY_VARIABLE]: API_KEY, [OPENAI_VARIABLE]: OPENAI_KEY, [ANTHROPIC_VARIABLE]: ANTHROPIC_KEY }
 
 const systemMillis = (): number => Date.now()
 
@@ -261,13 +269,15 @@ interface WorkspaceOptions {
   readonly tables?: string
   readonly results?: "configured" | "none"
   readonly keyVariable?: string
+  readonly sources?: string
   readonly config?: "of-the-test" | "of-init"
 }
 
 export const configOf = (source: string, options: WorkspaceOptions = {}): string =>
   [
     `[defaults]\n${options.defaults ?? ""}harness="opencode"\nmodel="provider/example"\naudit_profile="v2/pareto"\n`,
-    `[openrouter]\nkey_env="${options.keyVariable ?? KEY_VARIABLE}"\n`,
+    options.sources ??
+      `[openrouter]\nkey_env="${options.keyVariable ?? KEY_VARIABLE}"\n[openai]\nkey_env="${OPENAI_VARIABLE}"\n[anthropic]\nkey_env="${ANTHROPIC_VARIABLE}"\n`,
     options.tables ?? DOCKER_TABLE + MODAL_TABLE,
     `[repositories.example]\nurl=${JSON.stringify(source)}\n`,
     options.results === "none" ? "" : 'results_repository="owner/private-results"\n'

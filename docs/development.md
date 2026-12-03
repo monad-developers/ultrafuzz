@@ -142,6 +142,7 @@ All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged err
 | Retention | `retention.ts` | [Retention](internals/retention.md) |
 | Automatic cleanup | `automatic-cleanup.ts`, `host-timer.ts`, `operator.ts` | [Automatic cleanup](internals/automatic-cleanup.md), [Platform modules](internals/platform-modules.md) |
 | Run record and registry | `types.ts`, `store.ts`, `lock.ts` | [Run record](internals/run-record.md), [Run registry](internals/run-registry.md) |
+| Model routes | `routes.ts` | [Model routes](internals/model-routes.md) |
 | Workspace and profiles | `home.ts`, `config.ts`, `profiles.ts` | [Workspace and configuration](internals/configuration.md), [Profile catalog](internals/profiles.md) |
 | Docker executor | `docker.ts`, `docker-cli.ts`, `docker-archive.ts` | [Docker executor](internals/docker-executor.md) |
 | Modal executor | `modal.ts` | [Modal executor](internals/modal-executor.md) |
@@ -176,12 +177,12 @@ bun run test:modal
 
 ### The test images and the fake harness
 
-Each live test builds a test image of its own, which is not the worker image. It has Bun, Git and a fake OpenCode command, so a run calls no model and needs no real key.
+Each live test builds a test image of its own, which is not the worker image. It has Bun, Git and fake OpenCode, Codex and Claude Code commands, so a run calls no model and needs no real key.
 
-- `tests/fixtures/docker/Dockerfile` is the image of the Docker test. The Docker executor builds it the same way as the real Dockerfile: the build context holds this file, `dist/worker.js` and `plugins/`. Its last lines are the `COPY` lines of the real Dockerfile, so the build proves that the context holds the worker runtime. The fake command is a here-document in this file.
-- `tests/fixtures/modal/Dockerfile` is the image of the Modal test. Modal builds its lines without a build context, so no file can be copied in. The test puts `tests/fixtures/modal/opencode` into the line with `@OPENCODE_BASE64@` as base64 text.
+- `tests/fixtures/docker/Dockerfile` is the image of the Docker test. The Docker executor builds it the same way as the real Dockerfile: the build context holds this file, `dist/worker.js` and `plugins/`. Its last lines are the `COPY` lines of the real Dockerfile, so the build proves that the context holds the worker runtime. The fake OpenCode command is a here-document in this file. So are the fake Codex and Claude Code commands, which are the same text as `tests/fixtures/routes/codex` and `tests/fixtures/routes/claude`.
+- `tests/fixtures/modal/Dockerfile` is the image of the Modal test. Modal builds its lines without a build context, so no file can be copied in. The test puts `tests/fixtures/modal/opencode`, `tests/fixtures/routes/codex` and `tests/fixtures/routes/claude` into the lines with `@OPENCODE_BASE64@`, `@CODEX_BASE64@` and `@CLAUDE_BASE64@` as base64 text.
 
-The fake command is the same script in both images, apart from the session ID. It reads the prompt, prints JSON events and writes files. `tests/docker-test-image.test.ts` runs the copy of the Docker image under the real worker without Docker.
+The fake Codex and Claude Code commands each write into the report which credential variables they were started with. The fake OpenCode command is the same script in both images, apart from the session ID. It reads the prompt, prints JSON events and writes files. `tests/docker-test-image.test.ts` runs the copy of the Docker image under the real worker without Docker.
 
 - The model name selects the behaviour: a name with `slow` writes a note and waits for a stop signal. Every other name writes a report.
 - Like the real command, every call appends to a log in the home directory. A call as another user leaves a file that the next call cannot open, and the script then fails with code 13.

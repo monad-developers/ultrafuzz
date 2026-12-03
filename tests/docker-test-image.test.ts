@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { Effect, FileSystem } from "effect"
 import { create as createArchive } from "tar"
 import * as it from "./support/effect"
-import { stagedJob, workerOn } from "./support/worker"
+import { FIXTURE_KEY, stagedJob, workerOn } from "./support/worker"
 
 const live = it.liveLayer(BunFileSystem.layer)
 
@@ -33,3 +33,59 @@ live("the fake harness of the image of the Docker integration test gives the wor
     expect(yield* fs.readLink(join(job.output_dir, "raw/outside-link"))).toBe("/etc/hostname")
     expect(yield* fs.exists(join(root, "complete.json"))).toBe(true)
   }))
+
+const ROUTE_HARNESSES = [
+  {
+    harness: "codex",
+    command: "codex",
+    variable: "CODEX_API_KEY",
+    session: "0199c0de-0000-7000-8000-0000000c0de1",
+    usage: {
+      input_tokens: 30,
+      output_tokens: 4,
+      cost_usd: null,
+      cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
+    },
+    lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"', "Arguments: exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -"]
+  },
+  {
+    harness: "claude-code",
+    command: "claude",
+    variable: "ANTHROPIC_API_KEY",
+    session: "c1a0de00-0000-4000-8000-0000000c0de2",
+    usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
+    lines: ["Base address: none", "Arguments: --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model claude-example"]
+  }
+] as const
+
+for (const route of ROUTE_HARNESSES) {
+  live(`the fake ${route.command} command of the test images reports to the worker that ${route.variable} is its one credential variable`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const script = yield* fs.readFileString(join(import.meta.dir, "fixtures/routes", route.command))
+      expect(script).toStartWith("#!/bin/sh\n")
+      const dockerfile = yield* fs.readFileString(join(import.meta.dir, "fixtures/docker/Dockerfile"))
+      expect(dockerfile).toContain(`COPY <<'EOF' /usr/local/bin/${route.command}\n${script}EOF\n`)
+      const { root, job } = yield* stagedJob(route.harness)
+      const bin = join(root, "bin")
+      const source = join(root, "source")
+      yield* fs.makeDirectory(bin)
+      yield* fs.makeDirectory(source)
+      yield* fs.writeFileString(join(source, "Vault.sol"), "contract Vault {}\n")
+      createArchive({ gzip: true, cwd: source, file: join(root, "source.tar.gz"), sync: true }, ["Vault.sol"])
+      yield* fs.writeFileString(join(bin, route.command), script, { mode: 0o755 })
+      yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))
+      const others = { OPENROUTER_API_KEY: "key-of-another-route", OPENAI_API_KEY: "key-of-the-host", MODAL_TOKEN_SECRET: "as-of-the-executor" }
+      const ended = yield* workerOn({ root, bin }, { credentials: { ...others, [route.variable]: FIXTURE_KEY } })
+      expect(ended).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, session_id: route.session, continuation: null })
+      expect(ended.harness.version).toBe("0.0.0-test")
+      expect(ended.usage).toEqual(route.usage)
+      const report = yield* fs.readFileString(join(job.output_dir, "raw/report.md"))
+      expect(report.split("\n").filter((line) => /^(Harness|Credential variables|Length of the key): /.test(line))).toEqual([
+        `Harness: ${route.harness}`,
+        `Credential variables: ${route.variable}`,
+        `Length of the key: ${FIXTURE_KEY.length}`
+      ])
+      for (const line of route.lines) expect(report).toContain(`${line}\n`)
+    }))
+}

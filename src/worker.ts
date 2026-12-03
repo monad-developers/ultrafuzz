@@ -43,6 +43,7 @@ import {
   WorkerEnvironment
 } from "./harnesses"
 import { redactDirectory, redactText, type WalkStep } from "./redaction"
+import { routeOf } from "./routes"
 import { FAILURE_EXIT_CODE, ProcessExit, runMain, Stop } from "./runtime"
 import { extractSourceArchive } from "./source-archive"
 import { type Command, exitCode, type Handle, type PipeError, Subprocess } from "./subprocess"
@@ -384,7 +385,8 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   yield* failInSystemWords(fs.writeFileString(join(root, "worker.pid"), String(process.pid), { mode: 0o644 }))
   const job = yield* stagedJob(root)
   const record = job.record
-  const key = environment["OPENROUTER_API_KEY"] ?? ""
+  const route = routeOf({ harness: record.harness.name, auth: record.harness.auth })
+  const key = Result.isSuccess(route) ? environment[route.success.variable] ?? "" : ""
   const raw = join(job.output_dir, "raw")
   const report = join(raw, "report.md")
   yield* failInSystemWords(fs.makeDirectory(raw, { recursive: true }))
@@ -538,7 +540,9 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (yield* pathExists(job.prompt_path)) yield* copyOneFileOrLink(job.prompt_path, join(job.output_dir, "prompt.txt"))
     yield* copyDirectory(job.profile_dir, join(raw, "profile"))
     if (stopRequested()) return yield* failed("Cancelled before harness launch")
-    if (!key) return yield* failed("OPENROUTER_API_KEY is required")
+    if (Result.isFailure(route)) return yield* failed(route.failure)
+    const credential = { variable: route.success.variable, value: key }
+    if (!key) return yield* failed(`${credential.variable} is required`)
     record.state = "running"
     record.started_at = yield* nowIso
     record.last_observed_at = yield* nowIso
@@ -547,7 +551,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* extractSourceArchive({ archive: join(root, "source.tar.gz"), into: job.workspace, cutoffEpochMs: plan.initial, stopRequested })
     if (!(yield* beforeFirstCutoff)) return yield* failed("Stopped during source preparation")
     yield* removeHarnessAutoDiscoveryInputs(job.workspace)
-    const context = yield* prepareHarness({ root, job, key })
+    const context = yield* prepareHarness({ root, job, credential })
     reached.context = context
     yield* eachWorkspaceFile({
       root: job.workspace,

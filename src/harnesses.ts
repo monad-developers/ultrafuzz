@@ -2,24 +2,23 @@ import { Database } from "bun:sqlite"
 import { dirname, join, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
 import { fileURLToPath, pathToFileURL } from "node:url"
-import { absurd, Clock, Context, DateTime, Effect, FileSystem, Option, Predicate, Result, Schema, Stream } from "effect"
+import { absurd, Clock, Context, Effect, FileSystem, Option, Predicate, Result, Schema, Stream } from "effect"
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
 import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, textWithByteOrderMarkKept } from "./files"
 import {
   adapterOf,
-  codexPricingModelMatches,
   fieldOf,
   type HarnessAdapter,
   type JsonObject,
   jsonObjectOfLine,
   mergeConfig,
   withoutProviderPrefix,
-  priceOrNull,
   profileEnvironment,
   usageOfCodexResponses,
   usageOfOpenCodeSteps
 } from "./harness-adapters"
 import { redactText } from "./redaction"
+import type { Credential } from "./routes"
 import { type Command, type Ending, exitCode, type PipeError, Subprocess } from "./subprocess"
 import { sentenceOf, Thrown } from "./thrown"
 import type { Harness, Usage, WorkerJob } from "./types"
@@ -138,14 +137,14 @@ const XDG_DIRECTORIES = { XDG_CONFIG_HOME: ".config", XDG_DATA_HOME: ".local/sha
 
 const PATH_WHEN_THE_WORKER_HAS_NONE = "/usr/local/bin:/usr/bin:/bin"
 
-const isolatedHarnessEnvironment = (isolation: { readonly home: string; readonly key: string; readonly path: string }): Record<string, string> => ({
+const isolatedHarnessEnvironment = (isolation: { readonly home: string; readonly credential: Credential; readonly path: string }): Record<string, string> => ({
   HOME: isolation.home,
   PATH: isolation.path,
   LANG: "C.UTF-8",
   TZ: "UTC",
   CI: "true",
   NO_COLOR: "1",
-  OPENROUTER_API_KEY: isolation.key,
+  [isolation.credential.variable]: isolation.credential.value,
   ...Object.fromEntries(Object.entries(XDG_DIRECTORIES).map(([variable, directory]) => [variable, join(isolation.home, directory)]))
 })
 
@@ -155,16 +154,16 @@ const serialized = (config: JsonObject, format: HarnessAdapter["config"]["format
 export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(setup: {
   readonly root: string
   readonly job: WorkerJob
-  readonly key: string
+  readonly credential: Credential
 }) {
   const fs = yield* FileSystem.FileSystem
-  const { root, job, key } = setup
+  const { root, job, credential } = setup
   const adapter = adapterOf(job.record.harness.name)
   const home = join(root, "state", "home")
   const nativeHome = join(home, adapter.nativeHomeBelowHome)
   const raw = join(job.output_dir, "raw")
   for (const directory of [home, nativeHome, raw]) yield* fs.makeDirectory(directory, { recursive: true })
-  const env = isolatedHarnessEnvironment({ home, key, path: (yield* WorkerEnvironment)["PATH"] ?? PATH_WHEN_THE_WORKER_HAS_NONE })
+  const env = isolatedHarnessEnvironment({ home, credential, path: (yield* WorkerEnvironment)["PATH"] ?? PATH_WHEN_THE_WORKER_HAS_NONE })
   for (const directory of Object.values(XDG_DIRECTORIES)) yield* fs.makeDirectory(join(home, directory), { recursive: true })
   yield* copyDirectory(join(job.profile_dir, "files", adapter.name), nativeHome)
   yield* copyDirectory(join(job.profile_dir, "skills"), join(nativeHome, "skills"))
@@ -172,11 +171,11 @@ export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(se
   const settings = { model: withoutProviderPrefix(job.record.harness.model), effort: job.record.harness.effort }
   const fragment = yield* profileFragment(join(job.profile_dir, "config", adapter.config.fragment))
   const configPath = join(nativeHome, adapter.config.file)
-  const places = { nativeHome, configPath, workspace: job.workspace }
+  const places = { nativeHome, configPath, workspace: job.workspace, credentialVariable: credential.variable }
   const guardSource = adapter.taskGuard === "registered-in-config" ? Option.some(yield* taskGuardSource()) : Option.none()
   const merged = mergeConfig(adapter.baseConfig(settings, places), fragment)
   const config = Option.isSome(guardSource) ? yield* registerTaskGuard({ source: guardSource.value, nativeHome }, merged) : merged
-  Object.assign(env, adapter.environment({ ...settings, key }, places))
+  Object.assign(env, adapter.environment(settings, places))
   const environmentFragment = yield* profileFragment(join(job.profile_dir, "config", `${adapter.name}.env.json`))
   Object.assign(env, yield* Effect.fromResult(profileEnvironment(adapter.name, environmentFragment)))
   yield* writePrivately(configPath, serialized(config, adapter.config.format))
@@ -196,7 +195,7 @@ export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(se
     raw,
     model: settings.model,
     effort: settings.effort,
-    key
+    key: credential.value
   }
   return context
 }, failInSystemWords)
@@ -296,73 +295,24 @@ const exportOpenCodeSessions = Effect.fn("Harnesses.exportOpenCodeSessions")(fun
   return Option.some(usageOfOpenCodeSteps(store.finishedSteps, "OpenCode native completed step-finish.cost across all sessions; estimate, unfinished steps may be absent"))
 })
 
-const OPENROUTER_CATALOG = "https://openrouter.ai/api/v1/models"
-const CATALOG_LIMIT_MS = 3_000
-const CATALOG_NEEDS_MS = 3_000
-
-const requestCatalog = (signal: AbortSignal): Promise<unknown> =>
-  fetch(OPENROUTER_CATALOG, { signal }).then((response): Promise<unknown> | undefined => response.ok ? response.json() : undefined)
-
-const catalogPricesOf = Effect.fn("Harnesses.catalogPricesOf")(function*(model: string) {
-  const answered = yield* Effect.option(Effect.tryPromise(requestCatalog)).pipe(Effect.timeoutOption(CATALOG_LIMIT_MS))
-  const catalog = Option.getOrUndefined(Option.flatten(answered))
-  const listed: ReadonlyArray<unknown> = Predicate.hasProperty(catalog, "data") && Array.isArray(catalog.data) ? catalog.data : []
-  return fieldOf(listed.find((candidate) => fieldOf(candidate, "id") === model), "pricing")
-})
-
-const codexRollouts = Effect.fn("Harnesses.codexRollouts")(function*(directory: string) {
+const codexResponses = Effect.fn("Harnesses.codexResponses")(function*(directory: string) {
   const responses = new Map<unknown, JsonObject>()
-  const observedModels: Array<string> = []
   for (const path of yield* regularFilesBelow(directory)) {
     if (!path.endsWith(".jsonl")) continue
     for (const [index, line] of (yield* readTextKeepingBom(path)).split("\n").entries()) {
       const event = Option.getOrUndefined(jsonObjectOfLine(line))
       if (event === undefined) continue
       const payload = event["payload"]
-      const model = fieldOf(payload, "model")
       const usage = fieldOf(payload, "usage")
-      const usageModel = fieldOf(usage, "model")
-      if (typeof model === "string") observedModels.push(model)
-      if (typeof usageModel === "string") observedModels.push(usageModel)
       if (event["type"] === "token_usage_record" && Predicate.isObject(usage)) responses.set(fieldOf(payload, "response_id") ?? `${path}:${index}`, usage)
     }
   }
-  return { responses: [...responses.values()], observedModels }
+  return [...responses.values()]
 })
 
-const codexNativeUsage = Effect.fn("Harnesses.codexNativeUsage")(function*(run: SessionExportRun, directory: string) {
-  const { context } = run
-  const { responses, observedModels } = yield* codexRollouts(directory)
-  if (responses.length === 0) return Option.none<Usage>()
-  const { tokens, cachedInputTokens } = usageOfCodexResponses(responses)
-  const input = tokens.input_tokens
-  const output = tokens.output_tokens
-  if (input === null || output === null || (yield* run.currentDeadline) - (yield* Clock.currentTimeMillis) < CATALOG_NEEDS_MS) return Option.some(tokens)
-  const priced = Effect.gen(function*() {
-    const configs: Array<unknown> = []
-    for (const path of yield* regularFilesBelow(context.nativeHome)) {
-      if (!path.endsWith(".toml")) continue
-      const text = yield* readTextKeepingBom(path)
-      configs.push(yield* Effect.try({ try: (): unknown => parseToml(text), catch: (cause) => new HarnessFailure({ message: sentenceOf(cause) }) }))
-    }
-    if (!codexPricingModelMatches({ selected: context.model, configs, observed: observedModels })) {
-      return { ...tokens, cost_provenance: "Codex native response usage; cost unavailable because multiple models were configured or observed" }
-    }
-    const prices = yield* catalogPricesOf(context.model)
-    const incoming = priceOrNull(prices, "prompt")
-    const outgoing = priceOrNull(prices, "completion")
-    if (incoming === null || outgoing === null) return tokens
-    const cacheRead = priceOrNull(prices, "input_cache_read") ?? incoming
-    const kept = JSON.stringify({ model: context.model, observed_at: DateTime.formatIso(yield* DateTime.now), source: OPENROUTER_CATALOG, pricing: prices }, null, 2)
-    yield* Effect.ignore(writePrivately(join(context.raw, "pricing.json"), kept))
-    return {
-      ...tokens,
-      cost_usd: Math.max(0, input - cachedInputTokens) * incoming + cachedInputTokens * cacheRead + output * outgoing,
-      cost_provenance: "Codex native response tokens × captured OpenRouter catalog prices; estimate"
-    }
-  })
-  const usage: Usage = yield* Effect.catch(priced, () => Effect.succeed(tokens))
-  return Option.some(usage)
+const codexNativeUsage = Effect.fn("Harnesses.codexNativeUsage")(function*(directory: string) {
+  const responses = yield* codexResponses(directory)
+  return responses.length === 0 ? Option.none<Usage>() : Option.some(usageOfCodexResponses(responses))
 })
 
 export const exportSessions = Effect.fn("Harnesses.exportSessions")(function*(run: SessionExportRun) {
@@ -374,7 +324,7 @@ export const exportSessions = Effect.fn("Harnesses.exportSessions")(function*(ru
   switch (plan._tag) {
     case "CopiedFromNativeHome": {
       yield* copyDirectory(join(context.nativeHome, plan.directory), destination)
-      const usage: Option.Option<Usage> = plan.usage === "from-codex-rollouts" ? yield* codexNativeUsage(run, destination) : Option.none()
+      const usage: Option.Option<Usage> = plan.usage === "from-codex-rollouts" ? yield* codexNativeUsage(destination) : Option.none()
       return usage
     }
     case "ExportedFromOpenCodeDatabase": {

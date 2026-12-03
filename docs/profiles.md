@@ -27,7 +27,7 @@ bun dist/cli.js launch example --label fuzz-custom \
 
 **Profile files.** A profile directory holds `profile.json`, `prompt.mdx`, `skills/` and optional harness configuration under `config/`. `config/claude-code.json`, `config/opencode.json` and `config/codex.toml` are merged over the configuration that the runner generates. `config/opencode.env.json` and `config/claude-code.env.json` hold harness flags as strings. Extra harness files go in `files/<harness>/`. The prompt is sent as text. It is not executed.
 
-**A profile is trusted.** The runner generates the harness configuration: the model, the OpenRouter route and the permissions. A profile's `config/` file is merged over it and can replace any of these values. A changed route can send the OpenRouter key to another endpoint. Only the `*.env.json` files are restricted: they cannot set credentials or configuration paths. Read a profile before you install it, as you read code before you run it.
+**A profile is trusted.** The runner generates the harness configuration: the model, the provider settings of the route and the permissions. A profile's `config/` file is merged over it and can replace any of these values. The worker does not refuse a fragment that names another provider or endpoint, so a changed route can send the key of the run to another endpoint. No bundled profile does this. Only the `*.env.json` files are restricted: they cannot set credentials or configuration paths. Read a profile before you install it, as you read code before you run it.
 
 The run records the package version, the profile name and a digest of the installed profile files. The host makes the digest at launch, and it is the same for every harness and model. Python bytecode (`__pycache__`, `*.pyc`) and `.DS_Store` files in a profile directory are not part of the profile: they are not installed, not hashed and not sent to the worker. Every other profile file must be UTF-8 text. A launch fails and names the file if one is not. Agent customization files in the audited repository, such as `CLAUDE.md` and `AGENTS.md`, are not loaded.
 
@@ -58,7 +58,7 @@ The prompts, the scripts and the workflow values are the same for the three harn
 
 The runner does not check how the coordinating session delegates. The settings above are limits of the harness, and the rest is prompt text.
 
-Select the harness and its model under `[defaults]`, or with `--harness`, `--model` and `--effort` at launch. On this release every harness reaches its model through OpenRouter:
+Select the harness and its model under `[defaults]`, or with `--harness`, `--model` and `--effort` at launch. The harness selects the provider, and the model ID has the form of that provider ([Model routes](config.md#model-routes)):
 
 ```toml
 [defaults]
@@ -70,20 +70,20 @@ effort = "max"
 ```toml
 [defaults]
 harness = "codex"
-model = "openai/<model-id>"
+model = "<OpenAI model ID>" # As the OpenAI API names it.
 effort = "high"
 ```
 
 ```toml
 [defaults]
 harness = "claude-code"
-model = "anthropic/<model-id>"
+model = "claude-sonnet-5-5" # As the Anthropic API names it.
 effort = "high"
 ```
 
 The workflow asks for maximum reasoning effort. `max` is the value that the OpenCode runs used. Whether Codex and Claude Code accept `max` for a model is not tested, so the two examples use `high`.
 
-The worker estimates the cost of a Codex run only when no TOML file below the Codex home names another model than the model of the run. The review defaults of the skill (`config.toml`) lie there and name the OpenCode model, so a Pareto v2 run on Codex with another model records its tokens and no cost.
+A run on Codex records its tokens and no cost, whatever the profile: see [Result package](results.md).
 
 The workflow requests 16 CPUs, 64 GiB of memory and a 24-hour limit. A profile cannot change the resources of a run: they come from the table of the executor in `~/.ultrafuzz/ultrafuzz.toml`. The template that `init` writes has the resources of the three completed runs, 8 CPUs and 65,536 MiB, in both tables. The Docker host must have that many CPUs and that much memory, or the launch fails: lower the two values in the `[docker]` table for a smaller machine. On Modal the longest run is 86,100 seconds, which is five minutes less than 24 hours, and the template sets it. The `[docker]` table of the template keeps a limit of 21,600 seconds (6 hours). Raise it for a full review:
 

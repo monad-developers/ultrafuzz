@@ -85,7 +85,7 @@ timed("the executor is asked to launch a run that the registry has as launching,
     const run = yield* launch({ repository: "example", label: "handed-over" })
     const staging = join(home, "runs", run.id, "staging")
     expect(states).toEqual(["launching"])
-    expect(cloud.submissions.map((submission) => [submission.stagingDirectory, submission.apiKey])).toEqual([[staging, API_KEY]])
+    expect(cloud.submissions.map((submission) => [submission.stagingDirectory, submission.credential])).toEqual([[staging, { variable: "OPENROUTER_API_KEY", value: API_KEY }]])
     expect(yield* fs.readFileString(join(staging, "job.json"))).not.toContain(API_KEY)
     expect(yield* fs.readFileString(join(staging, "prompt.txt"))).toContain("/run-data/outputs/raw")
   }))
@@ -185,10 +185,10 @@ const promptedSettings = Effect.fn("promptedSettings")(function*(home: string, i
 timed("the prompt of a run names the harness, the model and the effort that the run was launched with, and no effort when the run has none", () =>
   Effect.gen(function*() {
     const { home, launch } = yield* local
-    const chosen = yield* launch({ repository: "example", label: "chosen", harness: "claude-code", model: "vendor/chosen", effort: "high", audit_profile: COLLABORATIVE })
-    expect(yield* promptedSettings(home, chosen.id)).toEqual({ harness: "claude-code", model: "vendor/chosen", effort: "high" })
-    const configured = yield* launch({ repository: "example", label: "configured", harness: "codex", audit_profile: COLLABORATIVE })
-    expect(yield* promptedSettings(home, configured.id)).toEqual({ harness: "codex", model: "provider/example" })
+    const chosen = yield* launch({ repository: "example", label: "chosen", harness: "claude-code", model: "claude-chosen", effort: "high", audit_profile: COLLABORATIVE })
+    expect(yield* promptedSettings(home, chosen.id)).toEqual({ harness: "claude-code", model: "claude-chosen", effort: "high" })
+    const configured = yield* launch({ repository: "example", label: "configured", audit_profile: COLLABORATIVE })
+    expect(yield* promptedSettings(home, configured.id)).toEqual({ harness: "opencode", model: "provider/example" })
   }))
 
 const asInitWroteIt = engineOnCloud({ config: "of-init" })
@@ -198,7 +198,7 @@ timed("the configuration that init wrote, with a model and a repository added, l
     const { launch } = yield* asInitWroteIt
     const docker = yield* launch({ repository: "example", label: "docker", key_env: KEY_VARIABLE })
     expect(docker.profile.name).toBe("v2/pareto")
-    expect(docker.harness).toEqual({ name: "opencode", model: "provider/example", effort: undefined })
+    expect(docker.harness).toEqual({ name: "opencode", model: "provider/example", effort: undefined, provider: "openrouter", auth: "api-key" })
     expect(docker.executor).toMatchObject({ name: "docker", cpu: 8, memory_mib: 65_536, timeout_seconds: 21_600 })
     const modal = yield* launch({ repository: "example", label: "modal", key_env: KEY_VARIABLE, executor: "modal" })
     expect(modal.profile.name).toBe("v2/pareto")
@@ -1304,9 +1304,9 @@ live("an engine reads the configuration when it is built, and the API key from t
             asked.push(name)
             return { records: [], failures: [] }
           }),
-        launch: ({ apiKey }) =>
+        launch: ({ credential }) =>
           Effect.suspend(() => {
-            keys.push(apiKey)
+            keys.push(credential.value)
             return Effect.fail(unconfirmed("no platform in this test"))
           })
       }))

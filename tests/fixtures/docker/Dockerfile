@@ -82,6 +82,49 @@ esac
 EOF
 RUN chmod 755 /usr/local/bin/opencode
 
+COPY <<'EOF' /usr/local/bin/codex
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "0.0.0-test"; exit 0; fi
+[ "$1" = "exec" ] || exit 2
+cat > /dev/null
+raw="$HOME/../../outputs/raw"
+echo '{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-0000000c0de1"}'
+mkdir -p "$CODEX_HOME/sessions"
+echo '{"type":"token_usage_record","payload":{"response_id":"resp_1","usage":{"input_tokens":30,"cached_input_tokens":10,"output_tokens":4}}}' > "$CODEX_HOME/sessions/rollout-test.jsonl"
+{
+  echo "# Route report"
+  echo
+  echo "Harness: codex"
+  echo "Credential variables: $(env | cut -d= -f1 | grep -E 'API_KEY|TOKEN|SECRET|AUTH' | sort | tr '\n' ' ' | sed 's/ $//')"
+  echo "Length of the key: $(printf '%s' "$CODEX_API_KEY" | wc -c | tr -d ' ')"
+  echo "Provider lines in config.toml: $(grep -c 'model_provider' "$CODEX_HOME/config.toml")"
+  echo "Credential store: $(grep 'cli_auth_credentials_store' "$CODEX_HOME/config.toml")"
+  echo "Arguments: $*"
+} > "$raw/report.md"
+echo '{"type":"turn.completed","usage":{"input_tokens":30,"output_tokens":4}}'
+EOF
+COPY <<'EOF' /usr/local/bin/claude
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "0.0.0-test"; exit 0; fi
+[ "$1" = "--print" ] || exit 2
+cat > /dev/null
+raw="$HOME/../../outputs/raw"
+session="c1a0de00-0000-4000-8000-0000000c0de2"
+echo '{"type":"system","session_id":"'"$session"'"}'
+{
+  echo "# Route report"
+  echo
+  echo "Harness: claude-code"
+  echo "Credential variables: $(env | cut -d= -f1 | grep -E 'API_KEY|TOKEN|SECRET|AUTH' | sort | tr '\n' ' ' | sed 's/ $//')"
+  echo "Length of the key: $(printf '%s' "$ANTHROPIC_API_KEY" | wc -c | tr -d ' ')"
+  echo "Base address: ${ANTHROPIC_BASE_URL:-none}"
+  echo "Arguments: $*"
+} > "$raw/report.md"
+echo '{"type":"result","session_id":"'"$session"'","total_cost_usd":0.5,"usage":{"input_tokens":6,"output_tokens":3}}'
+EOF
+RUN chmod 755 /usr/local/bin/codex /usr/local/bin/claude \
+    && test "$(codex --version)" = "0.0.0-test" && test "$(claude --version)" = "0.0.0-test"
+
 COPY dist/worker.js /opt/ultrafuzz/worker.js
 COPY plugins/ /opt/ultrafuzz/plugins/
 WORKDIR /run-data

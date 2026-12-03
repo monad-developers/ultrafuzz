@@ -9,7 +9,7 @@ import { harnessCommand, harnessUser, WorkerEnvironment } from "../src/harnesses
 import { type Harness, HARNESSES } from "../src/types"
 import * as it from "./support/effect"
 import { withEnvironment } from "./support/host-tools"
-import { preparedHarness, stagedJob } from "./support/worker"
+import { preparedHarness, routeFor, stagedJob } from "./support/worker"
 import { bundledProfiles, catalogAt } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
@@ -77,8 +77,8 @@ live("each harness has its whole command line: the model, the effort and the ses
     }
     expect(lines).toEqual({
       "claude-code": [
-        "claude --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model vendor/model --effort high",
-        "claude --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model vendor/model --resume ses_1"
+        "claude --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model claude-example --effort high",
+        "claude --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model claude-example --resume ses_1"
       ],
       opencode: ["opencode run --format json --model openrouter/vendor/model --variant high", "opencode run --format json --model openrouter/vendor/model --session ses_1"],
       codex: ["codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -", "codex exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox resume ses_1 -"]
@@ -98,6 +98,8 @@ const CREDENTIALS_OF_THE_HOST = {
   GITHUB_TOKEN: "sentinel-github-token",
   GH_TOKEN: "sentinel-gh-token"
 }
+
+const CREDENTIAL_VARIABLES = ["OPENROUTER_API_KEY", "CODEX_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"]
 
 const textsBelow = Effect.fn("textsBelow")(function*(directory: string) {
   const fs = yield* FileSystem.FileSystem
@@ -121,7 +123,8 @@ for (const harness of HARNESSES) {
       expect(Object.values(CREDENTIALS_OF_THE_HOST).filter((value) => written.includes(value))).toEqual([])
       expect(context.env["PATH"]).toBe("/bin/of/the/worker")
       expect(yield* fs.readFileString(context.configPath)).not.toContain("secret")
-      if (harness === "claude-code") expect(context.env["ANTHROPIC_AUTH_TOKEN"]).toBe("secret")
+      expect(CREDENTIAL_VARIABLES.filter((variable) => context.env[variable] !== undefined)).toEqual([routeFor(harness).variable])
+      expect(context.env[routeFor(harness).variable]).toBe("secret")
     }).pipe(Effect.provideService(WorkerEnvironment, { ...CREDENTIALS_OF_THE_HOST, PATH: "/bin/of/the/worker" })))
 }
 
@@ -162,7 +165,7 @@ live("the bundled Pareto profile gives Claude Code its four subagent flags in th
       ["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "20"],
       ["CLAUDE_CODE_FORK_SUBAGENT", "0"]
     ])
-    expect(context.env).toMatchObject({ CLAUDE_CONFIG_DIR: context.nativeHome, ANTHROPIC_AUTH_TOKEN: "secret", ANTHROPIC_BASE_URL: "https://openrouter.ai/api" })
+    expect(context.env).toMatchObject({ CLAUDE_CONFIG_DIR: context.nativeHome, ANTHROPIC_API_KEY: "secret" })
     const settings = { permissions: { defaultMode: "bypassPermissions" }, env: { BASH_DEFAULT_TIMEOUT_MS: "1800000", BASH_MAX_TIMEOUT_MS: "7200000" } }
     expect(yield* fs.readFileString(context.configPath)).toBe(`${JSON.stringify(settings, null, 2)}\n`)
     expect(context.configPath).toBe(join(context.nativeHome, "settings.json"))
@@ -174,18 +177,66 @@ live("the bundled Pareto profile gives Codex 20 agent threads, one level of agen
     const staged = yield* stagedWithPareto("codex")
     const context = yield* preparedHarness(staged, "secret")
     expect({ ...parseToml(yield* fs.readFileString(context.configPath)) }).toEqual({
-      model: "vendor/model",
-      model_provider: "openrouter",
+      model: "gpt-example",
       approval_policy: "never",
       sandbox_mode: "danger-full-access",
       project_doc_max_bytes: 0,
       check_for_update_on_startup: false,
-      model_providers: { openrouter: { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", env_key: "OPENROUTER_API_KEY", wire_api: "responses" } },
+      cli_auth_credentials_store: "file",
       projects: { [resolve(staged.job.workspace)]: { trust_level: "untrusted" } },
-      shell_environment_policy: { exclude: ["OPENROUTER_API_KEY"] },
+      shell_environment_policy: { exclude: ["CODEX_API_KEY"] },
       features: { multi_agent: true },
       agents: { max_threads: 20, max_depth: 1 }
     })
     expect((yield* namesBelow(context.nativeHome)).filter((name) => name.startsWith("agents"))).toEqual([])
     expect(context.env["CODEX_HOME"]).toBe(context.nativeHome)
+  }))
+
+live("Codex runs on the built-in OpenAI provider: its configuration names no provider, keeps the login in a file, hides the key from shell commands and takes the effort of the run", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedJob("codex")
+    staged.job.record.harness.effort = "high"
+    const context = yield* preparedHarness(staged, "secret")
+    const written = yield* fs.readFileString(context.configPath)
+    expect({ ...parseToml(written) }).toEqual({
+      model: "gpt-example",
+      approval_policy: "never",
+      sandbox_mode: "danger-full-access",
+      project_doc_max_bytes: 0,
+      check_for_update_on_startup: false,
+      cli_auth_credentials_store: "file",
+      model_reasoning_effort: "high",
+      projects: { [resolve(staged.job.workspace)]: { trust_level: "untrusted" } },
+      shell_environment_policy: { exclude: ["CODEX_API_KEY"] }
+    })
+    expect(["model_provider", "model_providers", "forced_login_method", "openrouter"].filter((word) => written.includes(word))).toEqual([])
+    expect(Object.entries(context.env).filter(([name]) => /CODEX|OPENAI|OPENROUTER|ANTHROPIC/.test(name))).toEqual([["CODEX_API_KEY", "secret"], ["CODEX_HOME", context.nativeHome]])
+    expect(yield* fs.exists(join(context.nativeHome, "auth.json"))).toBe(false)
+  }))
+
+live("Claude Code runs on the Anthropic API with the key as ANTHROPIC_API_KEY, without a base address and without a bearer token", () =>
+  Effect.gen(function*() {
+    const staged = yield* stagedJob("claude-code")
+    const context = yield* preparedHarness(staged, "secret")
+    expect(Object.entries(context.env).filter(([name]) => /ANTHROPIC|OPENROUTER|CODEX|OPENAI|CLAUDE/.test(name))).toEqual([
+      ["ANTHROPIC_API_KEY", "secret"],
+      ["CLAUDE_CONFIG_DIR", context.nativeHome],
+      ["ANTHROPIC_DEFAULT_OPUS_MODEL", "claude-example"],
+      ["ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-example"],
+      ["ANTHROPIC_DEFAULT_HAIKU_MODEL", "claude-example"],
+      ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"]
+    ])
+    expect([context.env["DISABLE_AUTOUPDATER"], context.env["DISABLE_TELEMETRY"]]).toEqual(["1", "1"])
+  }))
+
+live("OpenCode runs on OpenRouter with the key as OPENROUTER_API_KEY, which its configuration reads from the environment", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const context = yield* preparedHarness(yield* stagedJob("opencode"), "secret")
+    expect(Object.entries(context.env).filter(([name]) => /ANTHROPIC|OPENROUTER|CODEX|OPENAI/.test(name))).toEqual([["OPENROUTER_API_KEY", "secret"]])
+    expect(JSON.parse(yield* fs.readFileString(context.configPath))).toMatchObject({
+      model: "openrouter/vendor/model",
+      provider: { openrouter: { options: { apiKey: "{env:OPENROUTER_API_KEY}" } } }
+    })
   }))
