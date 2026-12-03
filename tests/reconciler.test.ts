@@ -318,6 +318,16 @@ timed("a run that has an error from before keeps that error when its runtime exi
     expect(yield* engine.status(run.id)).toMatchObject({ state: "finished", end: "error", exit_code: 1, error: "an earlier cause", unrecorded: true })
   }))
 
+timed("a run that ended without a completion record is failed also when its outputs cannot be downloaded", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "no-outputs" })
+    cloud.observation = { _tag: "Exited", code: 137 }
+    cloud.downloadFailure = "Docker volume was not found"
+    const ended = yield* engine.status(run.id)
+    expect([ended.state, ended.status, ended.end, ended.collection.state]).toEqual(["finished", "failed", "error", "failed"])
+  }))
+
 timed("a status call during the launch of a run that the executor does not know leaves the run launching, and nothing is downloaded", () =>
   Effect.gen(function*() {
     const { cloud, engine, launch } = yield* local
