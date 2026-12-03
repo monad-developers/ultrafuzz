@@ -316,3 +316,22 @@ live("cleanup --timer ends with code 1 and still remembers the decision when the
       err: ""
     })
   }))
+
+live("the line for a timer that could not be installed or removed has one period after the bracket, also when systemctl said nothing", () =>
+  Effect.gen(function*() {
+    const home = yield* workspaceWithSource
+    const { answering, layer } = host()
+    const silent = new HostTimerFailure({ message: "systemctl --user daemon-reload failed (1)." })
+    const platform = Layer.merge(layer, timerThat({ install: () => Effect.fail(silent), remove: () => Effect.fail(silent) }))
+    expect(yield* launchAs({ home, operator: answering(Effect.succeed("y")), platform })).toEqual({
+      code: 0,
+      out: LAUNCHED_AS_TEXT,
+      err: "Automatic cleanup is on, but the timer is not installed (systemctl --user daemon-reload failed (1)). ultrafuzz watch still runs the cleanup pass in each cycle.\n"
+    })
+    expect(yield* decisionOf(home)).toMatchObject({ decision: "accepted", timer: null, error: "systemctl --user daemon-reload failed (1)." })
+    expect(yield* cliAs({ home, operator: WITHOUT_TERMINAL, platform }, "cleanup", "--timer", "remove")).toEqual({
+      code: 1,
+      out: "Automatic cleanup is off, but the timer could not be removed (systemctl --user daemon-reload failed (1)).\n",
+      err: ""
+    })
+  }))

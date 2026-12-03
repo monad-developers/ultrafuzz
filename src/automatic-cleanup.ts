@@ -39,12 +39,14 @@ const YES = /^y(es)?$/i
 
 const ONE_QUESTION_AT_A_TIME: LockPolicy = { ...registryPolicy, retries: 0 }
 
+const inBrackets = (sentence: string): string => `(${sentence.replace(/\.$/, "")})`
+
 export const automaticCleanupLine = (stored: Omit<AutomaticCleanup, "schema">): string => {
   if (stored.decision === "declined") {
-    return stored.error === undefined ? "Automatic cleanup is off." : `Automatic cleanup is off, but the timer could not be removed (${stored.error}).`
+    return stored.error === undefined ? "Automatic cleanup is off." : `Automatic cleanup is off, but the timer could not be removed ${inBrackets(stored.error)}.`
   }
   return stored.timer === null
-    ? `Automatic cleanup is on, but the timer is not installed (${stored.error ?? "unknown error"}). ultrafuzz watch still runs the cleanup pass in each cycle.`
+    ? `Automatic cleanup is on, but the timer is not installed ${inBrackets(stored.error ?? "unknown error")}. ultrafuzz watch still runs the cleanup pass in each cycle.`
     : `Automatic cleanup is on. The timer ${stored.timer.unit} runs ultrafuzz cleanup every hour, and ultrafuzz watch runs it in each cycle.`
 }
 
@@ -108,7 +110,7 @@ const askedUnderLock = Effect.gen(function*() {
   yield* Console.error(automaticCleanupLine(yield* accepted))
 })
 
-const notOffered = (failure: unknown) => Console.error(`Automatic cleanup was not set up (${sentenceOf(failure)}). ${OFF}`)
+const notOffered = (failure: unknown) => Console.error(`Automatic cleanup was not set up ${inBrackets(sentenceOf(failure))}. ${OFF}`)
 
 export const offeredOnce = Effect.gen(function*() {
   const file = yield* stored
