@@ -2004,7 +2004,7 @@ test("a listing reports a record that cannot be used, a store without a record, 
       { store: FOREIGN_RUN, reason: "The stored run record does not match its store (executor.volume_name)" },
       { store: UNREAD_RUN, reason: NO_CAPACITY }
     ]
-    expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual({ records: [finished(GOOD_RUN)], failures })
+    expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual({ records: [withVolumeId(finished(GOOD_RUN))], failures })
     expect((yield* it.printed).err).toBe(failures.map(({ store, reason }) => `Skipped Modal Volume ${store}: ${reason}\n`).join(""))
     for (const helper of modal.helpers()) expect(helper.terminated).toEqual([{ wait: false }])
   }))
