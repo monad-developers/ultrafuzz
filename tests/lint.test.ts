@@ -405,8 +405,6 @@ live("an export of src that only tests import is reported, also when another fil
       "src/engine.ts:13:13 no-unused-export ShapeForNothing",
       "src/engine.ts:16:10 no-test-only-export listed",
       "src/engine.ts:16:18 no-unused-export local as renamed",
-      "src/engine.ts:1:1 no-stale-exception afterFailedPoll is on the list of exceptions and needs none",
-      "src/engine.ts:1:1 no-stale-exception afterStatus is on the list of exceptions and needs none",
       "src/limits.ts:3:14 no-test-only-export passedOnToATest",
       "src/second-barrel.ts:1:1 no-test-only-export export * from \"./barrel\"",
       "src/stars.ts:1:14 no-test-only-export behindAStar",
@@ -416,7 +414,7 @@ live("an export of src that only tests import is reported, also when another fil
       "src/worker.ts:1:1 no-stale-exception deadlines is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception splitAtSafeCut is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception workerEntry is on the list of exceptions and needs none",
-      "lint: 9 files, 21 violations no-unused-export=6 no-test-only-export=10 no-stale-exception=5",
+      "lint: 9 files, 19 violations no-unused-export=6 no-test-only-export=10 no-stale-exception=3",
       ""
     ])
     const named = yield* lint(EXPORTS, ["src", "tests"])

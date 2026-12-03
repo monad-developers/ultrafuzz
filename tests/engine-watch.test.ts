@@ -1,8 +1,8 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { expect, test } from "bun:test"
+import { expect } from "bun:test"
 import { join } from "node:path"
-import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
-import { afterStatus, Engine, FirstRetryDelayMs, WaitLimits, type WatchEvent, WatchLimits, type WatchLimitValues, type WatchRow, type WatchSelection } from "../src/engine"
+import { DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } from "effect"
+import { Engine, FirstRetryDelayMs, WaitLimits, type WatchEvent, WatchLimits, type WatchLimitValues, type WatchRow, type WatchSelection } from "../src/engine"
 import type { Observation } from "../src/executor"
 import { settled } from "../src/reconciler"
 import type { StopSignal } from "../src/runtime"
@@ -21,6 +21,7 @@ import {
   outputsOfAWorker,
   printedBy,
   systemTimeFrom,
+  timeIs,
   timePasses,
   unanswered,
   unpublished,
@@ -539,6 +540,26 @@ timed("a watch moves the attempts of a failed collection apart: 2, 4, 8 and 16 m
     expect(events).toEqual(["outage Ended", ...[1, 2, 3, 4, 5].map((attempt) => `outage CollectionFailed ${attempt}`), "outage GaveUpAfterFailedAttempts 5"])
   }))
 
+timed("a watch tries a failed collection again in the cycle 2 minutes after the failure, and not in a cycle one millisecond before", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "outage" })
+    cloud.finish(run.id, { report: "# Report" })
+    cloud.downloadFailure = "Simulated transport failure"
+    const failedAt = DateTime.formatIso(yield* DateTime.now)
+    const downloadsAfterCycle: Array<number> = []
+    const { events } = yield* watched(engine, {
+      limits: { maxFailedAttemptsInARow: 2 },
+      between: (cycle) =>
+        Effect.suspend(() => {
+          downloadsAfterCycle.push(cloud.downloads)
+          return timeIs(failedAt, cycle === 1 ? 2 * MINUTE - 1 : 2 * MINUTE)
+        })
+    })
+    expect([downloadsAfterCycle, cloud.downloads]).toEqual([[1, 1], 2])
+    expect(events).toEqual(["outage Ended", "outage CollectionFailed 1", "outage CollectionFailed 2", "outage GaveUpAfterFailedAttempts 2"])
+  }))
+
 timed("a watch gives a run up only when each status check for it failed for two hours", () =>
   Effect.gen(function*() {
     const { cloud, engine, launch, reconciler, statusCalls } = yield* local
@@ -920,73 +941,3 @@ unlessRoot(live)("a watch redacts a secret of the host in the line of a run list
       ""
     ])
   }))
-
-const ID = "20261103-120000-aabbccdd"
-
-const running: RunRecord = {
-  schema: "ultrafuzz.run.v2",
-  id: ID,
-  label: "test",
-  ultrafuzz_version: "0.2.0",
-  source: { repository: "https://github.com/example/source", commit: "" },
-  profile: { name: "v2/pareto", sha256: "" },
-  harness: { name: "opencode", model: "example/model" },
-  state: "running",
-  status: "pending",
-  end: null,
-  exit_code: null,
-  created_at: "2026-11-03T12:00:00Z",
-  started_at: "2026-11-03T12:00:01Z",
-  finished_at: null,
-  last_observed_at: null,
-  session_id: null,
-  continuation: null,
-  inputs: [],
-  omitted: [],
-  usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
-  executor: { name: "docker", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, container_name: `ultrafuzz-${ID}`, volume_name: `ultrafuzz-${ID}`, runtime_id: "c-1" },
-  collection: { state: "pending", path: null, report: null },
-  publication: { state: "pending", repository: "owner/results", branch: `ultrafuzz/${ID}`, path: `attempts/test/runs/${ID}`, pr_url: null }
-}
-
-const ended: RunRecord = { ...running, state: "finished", status: "succeeded", end: "completed", exit_code: 0 }
-
-const uncollected: RunRecord = { ...ended, collection: { state: "failed", path: null, report: null, error: "Store is gone" } }
-
-const collected: RunRecord = { ...ended, collection: { state: "collected", path: "/package", report: "/package/raw/report.md" } }
-
-const published: RunRecord = { ...collected, publication: { ...collected.publication, state: "published", pr_url: "https://example.invalid/pull/1" } }
-
-const policy = { now: 1_000_000, firstRetryDelayMs: 2 * MINUTE, maxFailedAttemptsInARow: 3 }
-
-const NO_ATTEMPT = { started: false, failedInARow: 0, retryAt: 0, gaveUp: false }
-
-test("a watch tells what one status call changed, and moves the attempts of a failed step apart until it gives the run up", () => {
-  const launching: RunRecord = { ...running, state: "launching" }
-  expect(afterStatus({ before: launching, run: running, attempts: NO_ATTEMPT }, policy)).toEqual({
-    events: [{ _tag: "Started", run: running }],
-    attempts: { ...NO_ATTEMPT, started: true }
-  })
-  expect(afterStatus({ before: running, run: running, attempts: { ...NO_ATTEMPT, started: true } }, policy).events).toEqual([])
-  const settledAtOnce = afterStatus({ before: running, run: published, attempts: { ...NO_ATTEMPT, started: true } }, policy)
-  expect(settledAtOnce.events.map((event) => event._tag)).toEqual(["Ended", "Collected", "Published"])
-  const first = afterStatus({ before: running, run: uncollected, attempts: { ...NO_ATTEMPT, started: true } }, policy)
-  expect(first).toEqual({
-    events: [{ _tag: "Ended", run: uncollected }, { _tag: "CollectionFailed", run: uncollected, attempt: 1, attempts: 3 }],
-    attempts: { started: true, failedInARow: 1, retryAt: policy.now + 2 * MINUTE, gaveUp: false }
-  })
-  const second = afterStatus({ before: uncollected, run: uncollected, attempts: first.attempts }, policy)
-  expect(second.attempts).toEqual({ started: true, failedInARow: 2, retryAt: policy.now + 4 * MINUTE, gaveUp: false })
-  const publication = afterStatus({ before: uncollected, run: collected, attempts: second.attempts }, policy)
-  expect(publication).toEqual({
-    events: [{ _tag: "Collected", run: collected }, { _tag: "PublicationFailed", run: collected, attempt: 1, attempts: 3 }],
-    attempts: { started: true, failedInARow: 1, retryAt: policy.now + 2 * MINUTE, gaveUp: false }
-  })
-  const third = afterStatus({ before: uncollected, run: uncollected, attempts: second.attempts }, policy)
-  expect(third).toEqual({
-    events: [{ _tag: "CollectionFailed", run: uncollected, attempt: 3, attempts: 3 }, { _tag: "GaveUpAfterFailedAttempts", run: uncollected, attempt: 3, attempts: 3 }],
-    attempts: { started: true, failedInARow: 3, retryAt: policy.now + 8 * MINUTE, gaveUp: true }
-  })
-  const activeAgain = afterStatus({ before: uncollected, run: running, attempts: second.attempts }, policy)
-  expect(activeAgain.attempts).toEqual({ ...second.attempts, failedInARow: 0 })
-})

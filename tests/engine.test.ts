@@ -1,8 +1,8 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { expect, test } from "bun:test"
+import { expect } from "bun:test"
 import { join } from "node:path"
-import { Clock, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Schema } from "effect"
-import { afterFailedPoll, Engine, HostEnvironment } from "../src/engine"
+import { Clock, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Schema } from "effect"
+import { Engine, HostEnvironment } from "../src/engine"
 import { type CancelAnswer, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
 import { settled, type StatusFailure } from "../src/reconciler"
 import { RunBusy, RunRegistry } from "../src/store"
@@ -821,25 +821,72 @@ timed("a status check that works starts the 10 minutes of a wait again, and the 
     expect(waited.lines).toEqual([failedLine(run.id, "failure 1"), failedLine(run.id, "failure 4")])
   }))
 
-const limits = { failurePatienceMs: 10 * MINUTE, busyLockPatienceMs: 120 * MINUTE }
+interface FailedPoll {
+  readonly minutes: number
+  readonly plusMs?: number
+  readonly held?: boolean
+}
 
-const NONE = { firstFailedPollAt: null, firstNonLockFailureAt: null, rowOfFailuresReported: false, busyLineAt: 0 }
-
-const NOON = Date.parse("2026-11-03T12:00:00Z")
-
-test("a wait reports a row of failed polls once, a busy lock every ten minutes, and gives up by the limit of each kind", () => {
-  const first = afterFailedPoll({ before: NONE, poll: { lockBusy: false, at: NOON }, limits })
-  expect(first).toEqual({ verdict: "report-row-of-failures", failures: { firstFailedPollAt: NOON, firstNonLockFailureAt: NOON, rowOfFailuresReported: true, busyLineAt: 0 } })
-  expect(afterFailedPoll({ before: first.failures, poll: { lockBusy: false, at: NOON + 10 * MINUTE - 1 }, limits }).verdict).toBe("stay-silent")
-  expect(afterFailedPoll({ before: first.failures, poll: { lockBusy: false, at: NOON + 10 * MINUTE }, limits }).verdict).toBe("give-up")
-  const held = afterFailedPoll({ before: first.failures, poll: { lockBusy: true, at: NOON + 9 * MINUTE }, limits })
-  expect(held).toEqual({ verdict: "report-busy-lock", failures: { firstFailedPollAt: NOON, firstNonLockFailureAt: null, rowOfFailuresReported: false, busyLineAt: NOON + 9 * MINUTE } })
-  expect(afterFailedPoll({ before: held.failures, poll: { lockBusy: true, at: NOON + 19 * MINUTE - 1 }, limits }).verdict).toBe("stay-silent")
-  expect(afterFailedPoll({ before: held.failures, poll: { lockBusy: true, at: NOON + 19 * MINUTE }, limits }).verdict).toBe("report-busy-lock")
-  expect(afterFailedPoll({ before: held.failures, poll: { lockBusy: false, at: NOON + 19 * MINUTE }, limits }).verdict).toBe("report-row-of-failures")
-  expect(afterFailedPoll({ before: held.failures, poll: { lockBusy: true, at: NOON + 120 * MINUTE - 1 }, limits }).verdict).toBe("report-busy-lock")
-  expect(afterFailedPoll({ before: held.failures, poll: { lockBusy: true, at: NOON + 120 * MINUTE }, limits }).verdict).toBe("give-up")
+const failingAt = Effect.fn("failingAt")(function*(fixture: Effect.Success<typeof local>, failed: ReadonlyArray<FailedPoll>) {
+  const run = yield* fixture.launch({ repository: "example", label: "limits" })
+  const since = DateTime.formatIso(yield* DateTime.now)
+  const polls = answeredByScript(fixture, {
+    run,
+    minutesApart: 0,
+    answer: ({ number, id }) => {
+      const poll = failed[number - 1]
+      if (poll === undefined) return Effect.succeed({ ...run, state: "finished" })
+      return Effect.andThen(timeIs(since, poll.minutes * MINUTE + (poll.plusMs ?? 0)), poll.held ? busy(id) : broken(number))
+    }
+  })
+  return { run, polls }
 })
+
+timed("a wait gives up at the poll that fails 10 minutes after the first failure of a row, and not one millisecond before", () =>
+  Effect.gen(function*() {
+    const fixture = yield* local
+    const { run, polls } = yield* failingAt(fixture, [{ minutes: 0 }, { minutes: 10, plusMs: -1 }, { minutes: 10 }])
+    const waited = yield* printedBy(Effect.flip(waitedFast(fixture.engine, run.id)))
+    expect(waited.value.message).toBe(`Run ${run.id}: the status check failed (failure 3).`)
+    expect(polls.made).toBe(3)
+    expect(waited.lines).toEqual([failedLine(run.id, "failure 1")])
+  }))
+
+timed("a wait repeats the line of a held run at the poll 10 minutes after that line, and gives up at the poll 2 hours after the first failed poll and not one millisecond before", () =>
+  Effect.gen(function*() {
+    const fixture = yield* local
+    const { run, polls } = yield* failingAt(fixture, [
+      { minutes: 0 },
+      { minutes: 9, held: true },
+      { minutes: 19, held: true },
+      { minutes: 120, plusMs: -1, held: true },
+      { minutes: 120, held: true }
+    ])
+    const waited = yield* printedBy(Effect.flip(waitedFast(fixture.engine, run.id)))
+    expect(waited.value.message).toBe(`Run ${run.id}: another command is working on this run.`)
+    expect(polls.made).toBe(5)
+    expect(waited.lines).toEqual([failedLine(run.id, "failure 1"), busyLine(run.id), busyLine(run.id), busyLine(run.id)])
+  }))
+
+timed("a wait does not repeat the line of a held run at a poll one millisecond before the 10 minutes", () =>
+  Effect.gen(function*() {
+    const fixture = yield* local
+    const { run, polls } = yield* failingAt(fixture, [{ minutes: 0 }, { minutes: 9, held: true }, { minutes: 19, plusMs: -1, held: true }])
+    const waited = yield* printedBy(waitedFast(fixture.engine, run.id))
+    expect(waited.value.state).toBe("finished")
+    expect(polls.made).toBe(4)
+    expect(waited.lines).toEqual([failedLine(run.id, "failure 1"), busyLine(run.id)])
+  }))
+
+timed("a wait reports a failure that is no held lock 10 minutes after the line of a held run, as a new row", () =>
+  Effect.gen(function*() {
+    const fixture = yield* local
+    const { run, polls } = yield* failingAt(fixture, [{ minutes: 0 }, { minutes: 9, held: true }, { minutes: 19 }])
+    const waited = yield* printedBy(waitedFast(fixture.engine, run.id))
+    expect(waited.value.state).toBe("finished")
+    expect(polls.made).toBe(4)
+    expect(waited.lines).toEqual([failedLine(run.id, "failure 1"), busyLine(run.id), failedLine(run.id, "failure 3")])
+  }))
 
 timed("a wait tells a busy lock by its tag: a failure of the executor with the code of a held lock ends the wait after 10 minutes, in its own words", () =>
   Effect.gen(function*() {

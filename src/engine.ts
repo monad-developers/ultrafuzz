@@ -109,7 +109,7 @@ const NO_FAILED_POLL: FailedPolls = { firstFailedPollAt: null, firstNonLockFailu
 
 type AfterFailedPoll = "give-up" | "report-busy-lock" | "report-row-of-failures" | "stay-silent"
 
-export const afterFailedPoll = (seen: {
+const afterFailedPoll = (seen: {
   readonly before: FailedPolls
   readonly poll: { readonly lockBusy: boolean; readonly at: number }
   readonly limits: { readonly failurePatienceMs: number; readonly busyLockPatienceMs: number }
@@ -136,7 +136,7 @@ interface Attempts {
   readonly gaveUp: boolean
 }
 
-export const afterStatus = (
+const afterStatus = (
   seen: { readonly before: RunRecord; readonly run: RunRecord; readonly attempts: Attempts },
   policy: { readonly now: number; readonly firstRetryDelayMs: number; readonly maxFailedAttemptsInARow: number }
 ): { readonly events: ReadonlyArray<WatchEvent>; readonly attempts: Attempts } => {
