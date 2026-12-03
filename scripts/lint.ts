@@ -40,6 +40,8 @@ const MEMBER_THAT_FOCUSES_A_TEST = "only"
 
 const skippedTestFunctionsOfBun: ReadonlyArray<string> = ["xit", "xtest", "xdescribe"]
 
+const filesThatMakeATestFunction: ReadonlyArray<string> = ["tests/support/effect.ts"]
+
 const testFunctionsOfBun: ReadonlyArray<string> = ["test", "it", "describe"]
 
 const globalObjects: ReadonlyArray<string> = ["globalThis", "global", "window", "self"]
@@ -154,7 +156,19 @@ const isTheValueOfADeclaredName = (value: ts.Expression): boolean => {
   const holder = value.parent
   if (ts.isParenthesizedExpression(holder)) return isTheValueOfADeclaredName(holder)
   if (ts.isCallExpression(holder)) return holder.arguments[0] === value && makesANamedEffectFunction(holder) && isTheValueOfADeclaredName(holder)
+  if (ts.isExportAssignment(holder)) return holder.expression === value
   return (ts.isVariableDeclaration(holder) || ts.isPropertyDeclaration(holder)) && holder.initializer === value
+}
+
+const functionAround = (node: ts.Node): ts.Node | undefined => ts.findAncestor(node.parent, (above) => ts.isFunctionLike(above))
+
+const isReturnedByANamedFunction = (value: ts.Expression): boolean => {
+  const holder = value.parent
+  if (ts.isParenthesizedExpression(holder)) return isReturnedByANamedFunction(holder)
+  if (ts.isArrowFunction(holder)) return holder.body === value && isNamedFunction(holder)
+  if (!ts.isReturnStatement(holder)) return false
+  const maker = functionAround(holder)
+  return maker !== undefined && isNamedFunction(maker)
 }
 
 const isTheTypeOfADeclaredName = (type: ts.TypeNode): boolean => {
@@ -163,11 +177,11 @@ const isTheTypeOfADeclaredName = (type: ts.TypeNode): boolean => {
   return (ts.isPropertySignature(holder) || ts.isPropertyDeclaration(holder) || ts.isTypeAliasDeclaration(holder)) && holder.type === type
 }
 
-const isNamedFunction = (node: ts.Node): node is ts.SignatureDeclaration => {
+function isNamedFunction(node: ts.Node): node is ts.SignatureDeclaration {
   if (ts.isFunctionDeclaration(node) || ts.isConstructorDeclaration(node) || ts.isMethodSignature(node)) return true
   if (ts.isMethodDeclaration(node)) return ts.isClassLike(node.parent)
   if (ts.isFunctionTypeNode(node)) return isTheTypeOfADeclaredName(node)
-  return (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && isTheValueOfADeclaredName(node)
+  return (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && (isTheValueOfADeclaredName(node) || isReturnedByANamedFunction(node))
 }
 
 const isBooleanType = (type: ts.TypeNode | undefined): boolean => {
@@ -232,6 +246,7 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
   const parametersAreChecked = rootsWithTheParameterRules.some(inRoot)
   const holdsTests = rootsOfTests.some(inRoot)
   const mayNameTheSkippedRunner = filesThatMakeTheSkippedRunner.includes(name)
+  const mayReturnAFunctionOfThree = filesThatMakeATestFunction.includes(name)
   const mayHoldHtmlComments = javaScriptExtensions.includes(extname(file))
   const found: Array<Violation> = []
   const seenComments = new Set<number>()
@@ -288,7 +303,8 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
     if (taken !== undefined && membersThatSkipATest.includes(taken)) report("no-unconditional-skip", span(node))
     if (parametersAreChecked && isNamedFunction(node)) {
       const parameters = positionalParameters(node)
-      for (const parameter of parameters.slice(MOST_POSITIONAL_PARAMETERS, MOST_POSITIONAL_PARAMETERS + 1)) report("no-third-parameter", span(parameter))
+      const mirrorsBun = mayReturnAFunctionOfThree && (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && isReturnedByANamedFunction(node)
+      for (const parameter of mirrorsBun ? [] : parameters.slice(MOST_POSITIONAL_PARAMETERS, MOST_POSITIONAL_PARAMETERS + 1)) report("no-third-parameter", span(parameter))
       for (const parameter of parameters.filter(isBooleanParameter)) report("no-boolean-parameter", span(parameter))
     }
     if ((ts.isPropertyDeclaration(node) || ts.isVariableDeclaration(node)) && node.exclamationToken !== undefined) {

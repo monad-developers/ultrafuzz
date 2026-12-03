@@ -283,10 +283,20 @@ const SIGNATURES = [
   "export const sorted = [true].filter((visible: boolean) => visible)",
   "export const fake = { create: (app: string, image: string, wait: boolean) => app + image + String(wait) }",
   "export const method = { create(app: string, image: string, wait: boolean) { return app + image + String(wait) } }",
-  "export const union: ((a: string, b: string, c: string) => string) | undefined = undefined"
+  "export const union: ((a: string, b: string, c: string) => string) | undefined = undefined",
+  "export default (a: string, b: string, c: string) => a + b + c",
+  "export const curried = (a: string) => (b: string, c: string, d: string) => a + b + c + d",
+  "export function maker() { return function(a: string, b: string, visible: boolean) { return visible ? a : b } }",
+  "export const given = [1].map(() => (a: string, b: string, c: string) => a + b + c)"
 ]
 
-live("a third positional parameter and a boolean parameter of a named function are reported, and a callback whose shape another interface gives is not", () =>
+const TEST_FUNCTIONS = [
+  "export const register = (define: (name: string) => unknown) => (name: string, body: () => unknown, timeout?: number) => define(name + String(body) + String(timeout))",
+  "export const flagged = () => (name: string, visible: boolean) => visible ? name : \"\"",
+  "export const declared = (name: string, body: () => unknown, timeout?: number) => name + String(body) + String(timeout)"
+]
+
+live("a third positional parameter and a boolean parameter of a named function are reported, also of a default export and of a function that a named function returns, and a callback whose shape another interface gives is not", () =>
   Effect.gen(function*() {
     const roots = ["scripts", "src", "tests/support"]
     const violations = yield* found(Object.fromEntries([...roots, "tests", "plugins"].map((root) => [`${root}/signatures.ts`, SIGNATURES])), ["."])
@@ -305,9 +315,25 @@ live("a third positional parameter and a boolean parameter of a named function a
         at({ rule: "no-boolean-parameter", file, line: 14, text: "visible?: boolean" }),
         at({ rule: "no-third-parameter", file, line: 16, text: "c: string" }),
         at({ rule: "no-boolean-parameter", file, line: 16, text: "exact: true | undefined" }),
-        at({ rule: "no-boolean-parameter", file, line: 17, text: "visible = false" })
+        at({ rule: "no-boolean-parameter", file, line: 17, text: "visible = false" }),
+        at({ rule: "no-third-parameter", file, line: 25, text: "c: string" }),
+        at({ rule: "no-third-parameter", file, line: 26, text: "d: string" }),
+        at({ rule: "no-third-parameter", file, line: 27, text: "visible: boolean" }),
+        at({ rule: "no-boolean-parameter", file, line: 27, text: "visible: boolean" })
       ]
     }))
+  }))
+
+live("the file that makes the test functions may return a function with the three parameters of a test of Bun, and no other file may", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({ "tests/support/effect.ts": TEST_FUNCTIONS, "tests/support/other.ts": TEST_FUNCTIONS }, ["."])
+    expect(violations).toEqual([
+      at({ rule: "no-boolean-parameter", file: "tests/support/effect.ts", line: 2, text: "visible: boolean" }),
+      at({ rule: "no-third-parameter", file: "tests/support/effect.ts", line: 3, text: "timeout?: number" }),
+      at({ rule: "no-third-parameter", file: "tests/support/other.ts", line: 1, text: "timeout?: number" }),
+      at({ rule: "no-boolean-parameter", file: "tests/support/other.ts", line: 2, text: "visible: boolean" }),
+      at({ rule: "no-third-parameter", file: "tests/support/other.ts", line: 3, text: "timeout?: number" })
+    ])
   }))
 
 const SKIPS = [
