@@ -601,7 +601,15 @@ const COMMENTS_OUTSIDE_TYPESCRIPT: Files = {
     "COPY <<EOF /etc/motd",
     "# a line of a here-document that is no script is data",
     "EOF",
-    "CMD [\"tool\"]"
+    "CMD [\"tool\"]",
+    "RUN echo ${COLOR#\\#} $# a#b # 4 after a command of RUN",
+    "RUN --network=none <<EOF",
+    "# 5 in a here-document that RUN runs as a script",
+    "echo \"# no\"",
+    "EOF",
+    "RUN cat <<EOF > /etc/issue",
+    "# a line of a here-document that a command of RUN reads is data",
+    "EOF"
   ],
   "tests/fixtures/tool": [
     "#!/usr/bin/env bash",
@@ -638,6 +646,8 @@ live("a comment is reported in JSON, YAML, a Dockerfile, a shell script, the ign
       comment("Dockerfile", 4, "# check=skip=all"),
       comment("Dockerfile", 8, "# 2 inside a continued instruction"),
       comment("Dockerfile", 12, "# 3 in the script of a here-document"),
+      comment("Dockerfile", 19, "# 4 after a command of RUN"),
+      comment("Dockerfile", 21, "# 5 in a here-document that RUN runs as a script"),
       comment("docs/assets/logo.svg", 1, "<!-- 1 one line -->"),
       comment("docs/assets/logo.svg", 2, "<!-- 2 more"),
       comment("tests/fixtures/tool", 2, "# 1 a comment of its own"),

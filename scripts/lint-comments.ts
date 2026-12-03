@@ -32,7 +32,11 @@ const HEREDOC = /<<-?\s*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1/g
 
 const delimitersOfHeredocs = (line: string): ReadonlyArray<string> => [...line.matchAll(HEREDOC)].flatMap((match) => match[2] === undefined ? [] : [match[2]])
 
-const shellComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => {
+interface ShellReading {
+  readonly heredocs: "read-here" | "left-to-the-caller"
+}
+
+const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = { heredocs: "read-here" }): ReadonlyArray<Span> => {
   const found: Array<Span> = []
   const openHeredocs: Array<string> = []
   let quote: "'" | "\"" | undefined
@@ -64,12 +68,18 @@ const shellComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => {
         return
       }
     }
-    if (quote === undefined) openHeredocs.push(...delimitersOfHeredocs(line.text))
+    if (quote === undefined && reading.heredocs === "read-here") openHeredocs.push(...delimitersOfHeredocs(line.text))
   })
   return found
 }
 
 const PARSER_DIRECTIVE = /^#\s*(?:syntax|escape|check)\s*=/i
+
+const RUN_INSTRUCTION = /^\s*RUN\s/i
+
+const RUN_OF_A_HEREDOC = /^\s*RUN\s+(?:--\S+\s+)*<</i
+
+const CONTINUES_ON_THE_NEXT_LINE = /\\\s*$/
 
 const dockerfileComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => {
   const found: Array<Span> = []
@@ -88,7 +98,17 @@ const dockerfileComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => 
       continue
     }
     directivesMayFollow = false
-    for (const delimiter of delimitersOfHeredocs(line.text)) {
+    const instruction = [line]
+    while (index < lines.length && CONTINUES_ON_THE_NEXT_LINE.test(instruction.at(-1)?.text ?? "")) {
+      const next = lines[index]
+      if (next === undefined) break
+      index++
+      if (next.text[indentOf(next.text)] === "#") found.push(toEndOfLine(next, indentOf(next.text)))
+      else instruction.push(next)
+    }
+    if (RUN_INSTRUCTION.test(line.text)) found.push(...shellComments(instruction, { heredocs: "left-to-the-caller" }))
+    const bodyIsAScript = RUN_OF_A_HEREDOC.test(line.text)
+    for (const delimiter of instruction.flatMap((part) => delimitersOfHeredocs(part.text))) {
       const body: Array<Line> = []
       while (index < lines.length && lines[index]?.text.replace(/^\t+/, "") !== delimiter) {
         const inside = lines[index]
@@ -96,7 +116,7 @@ const dockerfileComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => 
         index++
       }
       index++
-      if (body[0]?.text.startsWith("#!")) found.push(...shellComments(body))
+      if (bodyIsAScript || body[0]?.text.startsWith("#!")) found.push(...shellComments(body))
     }
   }
   return found
