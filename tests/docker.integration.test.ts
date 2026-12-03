@@ -22,14 +22,21 @@ const KEY = "fake-openrouter-key-for-the-docker-integration-test"
 const OPENAI_KEY = "fake-openai-key-for-the-docker-integration-test"
 const ANTHROPIC_KEY = "fake-anthropic-key-for-the-docker-integration-test"
 const CLAUDE_TOKEN = "fake-claude-token-for-the-docker-integration-test"
-const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY, CLAUDE_TOKEN]
+const CHATGPT_TOKENS = {
+  id_token: `fake-chatgpt-id-token-for-the-docker-integration-test-${"i".repeat(1500)}`,
+  access_token: `fake-chatgpt-access-token-for-the-docker-integration-test-${"a".repeat(1500)}`,
+  refresh_token: "fake-chatgpt-refresh-token-for-the-docker-integration-test",
+  account_id: "fake-chatgpt-account-for-the-docker-integration-test"
+}
+const CHATGPT_LOGIN = JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: CHATGPT_TOKENS, last_refresh: new Date().toISOString() })
+const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY, CLAUDE_TOKEN, ...Object.values(CHATGPT_TOKENS)]
 const ENVIRONMENT = {
   ULTRAFUZZ_DOCKER_TEST_KEY: KEY,
   ULTRAFUZZ_DOCKER_TEST_OPENAI_KEY: OPENAI_KEY,
   ULTRAFUZZ_DOCKER_TEST_ANTHROPIC_KEY: ANTHROPIC_KEY,
   ULTRAFUZZ_DOCKER_TEST_CLAUDE_TOKEN: CLAUDE_TOKEN
 }
-const TESTS_OF_THIS_FILE = 8
+const TESTS_OF_THIS_FILE = 9
 const NAME_OF_A_CREDENTIAL = /API_KEY|TOKEN|SECRET|AUTH/
 const MINUTE = 60_000
 
@@ -155,6 +162,8 @@ const engineOnTheDockerOfThisHost = Layer.unwrap(Effect.gen(function*() {
   const pinned = yield* pinnedTarget(root)
   const small = yield* smallTarget(root)
   yield* (yield* workspaceAt(home)).init
+  const loginFile = join(root, "made-up-codex-login.json")
+  yield* fs.writeFileString(loginFile, CHATGPT_LOGIN, { mode: 0o600 })
   yield* fs.writeFileString(
     join(home, "ultrafuzz.toml"),
     [
@@ -171,6 +180,7 @@ const engineOnTheDockerOfThisHost = Layer.unwrap(Effect.gen(function*() {
       'key_env = "ULTRAFUZZ_DOCKER_TEST_KEY"',
       "[openai]",
       'key_env = "ULTRAFUZZ_DOCKER_TEST_OPENAI_KEY"',
+      `auth_file = ${JSON.stringify(loginFile)}`,
       "[anthropic]",
       'key_env = "ULTRAFUZZ_DOCKER_TEST_ANTHROPIC_KEY"',
       'token_env = "ULTRAFUZZ_DOCKER_TEST_CLAUDE_TOKEN"',
@@ -424,6 +434,7 @@ const DIRECT_ROUTES = [
     provider: "openai",
     auth: "api-key",
     variable: "CODEX_API_KEY",
+    shown: "CODEX_API_KEY",
     key: OPENAI_KEY,
     session: "0199c0de-0000-7000-8000-0000000c0de1",
     usage: {
@@ -432,13 +443,25 @@ const DIRECT_ROUTES = [
       cost_usd: null,
       cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
     },
-    lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"']
+    lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"', "Forced login method: none"]
+  },
+  {
+    harness: "codex",
+    provider: "openai",
+    auth: "subscription",
+    variable: "ULTRAFUZZ_CODEX_AUTH_JSON",
+    shown: "",
+    key: CHATGPT_LOGIN,
+    session: "0199c0de-0000-7000-8000-0000000c0de1",
+    usage: { input_tokens: 30, output_tokens: 4, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." },
+    lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"', 'Forced login method: forced_login_method = "chatgpt"']
   },
   {
     harness: "claude-code",
     provider: "anthropic",
     auth: "api-key",
     variable: "ANTHROPIC_API_KEY",
+    shown: "ANTHROPIC_API_KEY",
     key: ANTHROPIC_KEY,
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
@@ -449,6 +472,7 @@ const DIRECT_ROUTES = [
     provider: "anthropic",
     auth: "subscription",
     variable: "CLAUDE_CODE_OAUTH_TOKEN",
+    shown: "CLAUDE_CODE_OAUTH_TOKEN",
     key: CLAUDE_TOKEN,
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: {
@@ -463,7 +487,7 @@ const DIRECT_ROUTES = [
 ] as const
 
 for (const route of DIRECT_ROUTES) {
-  integration(`a ${route.harness} run with the auth mode ${route.auth} gets its credential as ${route.variable} and no other credential, and its record names the route`, () =>
+  integration(`a ${route.harness} run with the auth mode ${route.auth} gets its credential as ${route.variable} and no other credential, and its record names the route${route.shown === "" ? ": the harness finds it as a login file and has no credential variable" : ""}`, () =>
     onTheEngine(Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const engine = yield* Engine
@@ -490,7 +514,7 @@ for (const route of DIRECT_ROUTES) {
       expect(done.usage).toEqual(route.usage)
       const report = yield* fs.readFileString(done.collection.report ?? "")
       expect(report).toContain(`Harness: ${route.harness}\n`)
-      expect(report).toContain(`Credential variables: ${route.variable}\n`)
+      expect(report).toContain(`Credential variables: ${route.shown}\n`)
       expect(report).toContain(`Length of the key: ${route.key.length}\n`)
       for (const line of route.lines) expect(report).toContain(`${line}\n`)
       expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/run.yml"))).toContain(`provider: ${route.provider}\n`)
