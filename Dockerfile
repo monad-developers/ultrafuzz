@@ -1,4 +1,4 @@
-FROM node:22.23.4-bookworm-slim
+FROM node:22.23.4-trixie-slim
 
 ARG OPENCODE_VERSION=1.19.3
 ARG CLAUDE_CODE_VERSION=2.1.306
@@ -21,7 +21,7 @@ ARG RUSTUP_SHA256=20a06e644b0d9bd2fbdbfd52d42540bdde820ea7df86e92e533c073da0cdd4
 ARG RUST_TOOLCHAIN=1.85.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    build-essential ca-certificates curl git git-lfs jq libssl3 libudev1 procps \
+    build-essential ca-certificates curl git git-lfs jq libssl3t64 libudev1 procps \
     python3 python-is-python3 python3-dev python3-venv ripgrep unzip zstd \
     && rm -rf /var/lib/apt/lists/*
 
@@ -86,8 +86,10 @@ RUN curl --fail --location --retry 3 \
     && echo "${RECON_SHA256}  /tmp/recon.tar.gz" | sha256sum --check - \
     && tar -xzf /tmp/recon.tar.gz -C /usr/local/bin \
     && rm /tmp/recon.tar.gz \
+    && recon --help >/dev/null \
     && npm install --global "recon-generate@${RECON_GENERATE_VERSION}" \
     && npm cache clean --force \
+    && recon-generate --help >/dev/null \
     && /opt/sectools/bin/pip install --no-cache-dir \
        "covg-eval @ git+https://github.com/Recon-Fuzz/recon-magic-framework.git@f92ad26ff857526d221c3e8488c5aea2a20e8fdf#subdirectory=tools/covg_eval" \
     && ln -s /opt/sectools/bin/covg-eval /usr/local/bin/covg-eval \

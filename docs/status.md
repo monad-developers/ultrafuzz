@@ -17,7 +17,7 @@ In the code, with tests that call no model:
 Not done:
 
 - Real runs have completed only with OpenCode on Modal: three of `v2/pareto`, one of `v2/property-specification-collaborative` and one of `v2/stateful-fuzzing`. No real run has completed on Docker, or with Claude Code or Codex.
-- The Recon fuzzer does not start in the worker image. See [Tools in the worker image](worker-image.md).
+- No real run has used the Recon fuzzer. The build of the worker image and the Worker image workflow start `recon` and `recon-generate` with `--help`, and the workflow fuzzes a small generated Chimera project with `recon`. The base of the image moved to Debian 13 for this. See [Tools in the worker image](worker-image.md).
 - No real run has reached its time limit. The collection of such a run is not tested.
 - No publication to a real GitHub repository.
 - Treat the Docker executor as untested on a commit until the `docker` job of the Check workflow passes for that commit.
