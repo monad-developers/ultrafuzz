@@ -1664,14 +1664,24 @@ unlessRoot("an output redaction failure is a collection problem, not a publicati
     expect((yield* completionOf(staged)).collection.state).toBe("failed")
   }), 20_000)
 
+const FILES_A_HARNESS_READS_BY_ITSELF = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "opencode.json", "opencode.jsonc", ".mcp.json"]
+
+const DIRECTORIES_A_HARNESS_READS_BY_ITSELF = [".agents", ".claude", ".codex", ".opencode"]
+
+const readByAHarnessItselfIn = (directory: string): Readonly<Record<string, string>> =>
+  Object.fromEntries([
+    ...FILES_A_HARNESS_READS_BY_ITSELF.map((name) => [join(directory, name), "planted instructions"]),
+    ...DIRECTORIES_A_HARNESS_READS_BY_ITSELF.map((name) => [join(directory, name, "planted.md"), "planted instructions"])
+  ])
+
 live("the files and directories that a harness reads by itself are gone from the copy of the source before the harness starts, and the source files stay", () =>
   Effect.gen(function*() {
     const staged = yield* openCodeRun(
-      ({ root, raw }) => `ls -A nested > '${root}/seen-by-the-harness.txt'; ${reportIn(raw)}`,
-      { "nested/AGENTS.md": "malicious instructions", "nested/.agents/skill.md": "malicious skill", "nested/source.sol": "code" }
+      ({ root, raw }) => `find . -mindepth 1 | LC_ALL=C sort > '${root}/seen-by-the-harness.txt'; ${reportIn(raw)}`,
+      { ...readByAHarnessItselfIn(""), ...readByAHarnessItselfIn("nested"), "nested/source.sol": "code" }
     )
     expect((yield* workerOn(staged)).status).toBe("succeeded")
-    expect(yield* textOf(join(staged.root, "seen-by-the-harness.txt"))).toBe("source.sol\n")
+    expect(yield* textOf(join(staged.root, "seen-by-the-harness.txt"))).toBe("./nested\n./nested/source.sol\n./source.sol\n")
   }), 20_000)
 
 live("a report of white space only and a link to a report are not a report: the run fails and says that the report is missing or empty", () =>
