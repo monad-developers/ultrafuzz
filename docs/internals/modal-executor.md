@@ -99,8 +99,8 @@ The order is: client and credentials, app, image, staged runtime, check of the s
 ## Recovering runs
 
 - The SDK has no listing of Volumes: `VolumeService` has `fromName`, `ephemeral` and `delete` only (lines 76001 to 76095). The executor calls the typed request `volumeList` of the control-plane client and follows it with `createdBefore`.
-- A listing skips a Volume whose record is damaged and writes one line. A run that is named fails loudly.
-- For each Volume `recover` reads `complete.json`, and `run.json` only when the first is absent. A record that names another run, another Volume or another executor gives nothing, and so does a listed Volume that no longer exists.
+- A listing skips a Volume whose record is damaged, or whose read failed, writes one line and returns the Volume as a failure. A run that is named fails loudly in both cases.
+- For each Volume `recover` reads `complete.json`, and `run.json` only when the first is absent. A Volume with neither file, and a record that names another run, another Volume or another executor, give no run: each is a failure with one line, also for a run that is named. A listed Volume that no longer exists gives nothing and is no failure, because deleted storage is not recovered.
 
 ## Image build
 

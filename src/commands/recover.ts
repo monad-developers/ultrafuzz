@@ -15,19 +15,25 @@ const rebuildRecords = Effect.fn("Commands.recover")(function*(given: RecoverArg
   const engine = yield* Engine
   const id = Option.getOrUndefined(given.id)
   if (id) yield* runId(id)
-  const runs = yield* engine.recover({ id, executor: yield* executorName(given.executor) })
-  yield* emit({ command: "recover", fields: { runs }, text: runs.length > 0 ? runs.map(recoveredLine).join("\n") : "No recoverable runs found." })
+  const { conflicts, failures, runs } = yield* engine.recover({ id, executor: yield* executorName(given.executor) })
+  yield* emit({ command: "recover", fields: { runs, failures, conflicts }, text: runs.length > 0 ? runs.map(recoveredLine).join("\n") : "No recoverable runs found." })
 })
 
 export const recover = Command.make(
   "recover",
   {
     id: Argument.String("id").pipe(Argument.withDescription("Rebuild the record of this run only."), Argument.optional),
-    executor: textFlag({ name: "executor", value: "name", description: "The executor whose storage is read: docker or modal. The default is executor in the configuration." })
+    executor: textFlag({
+      name: "executor",
+      value: "name",
+      description: "Read the storage of this executor only: docker or modal. Without it, every configured executor is read, or for one run ID the executor of the configuration."
+    })
   },
   rebuildRecords
 ).pipe(
-  Command.withShortDescription("Rebuild local records from the executor's retained storage."),
-  Command.withDescription("Rebuild local records from the executor's retained storage. An existing local record is kept."),
+  Command.withShortDescription("Rebuild local records from the retained storage of the configured executors."),
+  Command.withDescription(
+    "Rebuild local records from the retained storage of the configured executors. An existing local record is kept. A store that cannot be used and a local record that differs from its store are reported on standard error and in the JSON result."
+  ),
   Command.provide(engineOfCommand)
 )

@@ -16,6 +16,7 @@ import {
   type Observation,
   type OmittedOutput,
   PackageRoot,
+  recordOfItsStore,
   reportUnusableRecord,
   RUN_ID_REFUSED,
   RUN_STORE_MOUNT,
@@ -23,6 +24,7 @@ import {
   STORED_RECORD_MAX_BYTES,
   type StoredRecordFile,
   storedRunRecord,
+  type StoreFailure,
   type Submission,
   tarOfDirectory,
   unusableStoredRecord,
@@ -527,18 +529,18 @@ export const dockerExecutor = Effect.gen(function*() {
     const filter = `label=${RUN_ID_LABEL}${id ? `=${id}` : ""}`
     const listing = yield* stdoutOrFail({ args: ["volume", "ls", "--filter", filter, "--format", LABELLED_VOLUME_FORMAT] })
     const records: Array<RunRecord> = []
+    const failures: Array<StoreFailure> = []
     for (const { run, volume } of labelledVolumes(listing)) {
-      const read = recordOfStore({ volume, run, image: settings.image })
-      const stored = yield* (id ? read : Effect.catchTag(
-        read,
-        "StoredRecordUnusable",
-        (failure) => Effect.as(Console.error(`Skipped Docker volume ${volume}: ${failure.message}`), Option.none<RunRecord>())
-      ))
-      if (Option.isNone(stored)) continue
-      const record = stored.value
-      if (record.id === run && record.executor.name === "docker" && record.executor.volume_name === volume) records.push(record)
+      const read = Effect.map(recordOfStore({ volume, run, image: settings.image }), (stored) => recordOfItsStore(stored, { run, executor: "docker", volume }))
+      const found = yield* (id ? read : Effect.catch(failInSystemWords(read), (failure) => Effect.succeed(Result.fail(failure.message))))
+      if (Result.isSuccess(found)) {
+        records.push(found.success)
+        continue
+      }
+      failures.push({ store: volume, reason: found.failure })
+      yield* Console.error(`Skipped Docker volume ${volume}: ${found.failure}`)
     }
-    return records
+    return { records, failures }
   }, failInSystemWords, Effect.mapError((cause) => new ExecutorFailure({ cause })))
 
   const executor: Executor = { prepare, launch, observe, downloadOutputs, cancel, recoverRecords }

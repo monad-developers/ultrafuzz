@@ -85,5 +85,5 @@ The Docker executor runs one container and one named volume for each run, throug
 ## Recover
 
 - `recover` lists the volumes with the label `ultrafuzz.run` and reads them one after another in the order of the listing. For each it reads `complete.json`, and `run.json` only when the first is absent.
-- A record is returned only when its ID, its executor and its volume name match the volume that held it.
+- A record is returned only when its ID, its executor and its volume name match the volume that held it. Every other volume of the listing is returned as a failure with a reason, and one line `Skipped Docker volume <name>: <reason>` goes to stderr: a record that cannot be used, a volume without `run.json` and `complete.json`, a record that does not match, and a volume whose read failed. The next volume is still read. For one named run, a record that cannot be used and a read that failed fail the call.
 - The reader containers of `recover` use the image of the current configuration, not the image in the record.

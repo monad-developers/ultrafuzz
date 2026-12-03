@@ -1,9 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
-import { Clock, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Schema } from "effect"
+import { Clock, Context, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema } from "effect"
 import { Engine, HostEnvironment } from "../src/engine"
-import { type CancelAnswer, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
+import { type CancelAnswer, ExecutorFailure, ExecutorRefused, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
 import { settled, type StatusFailure } from "../src/reconciler"
 import { RunBusy, RunRegistry } from "../src/store"
 import { checked, type RunRecord, WorkerJob } from "../src/types"
@@ -610,7 +610,7 @@ timed("recover writes the record of a run whose local record is gone, with a pen
     yield* engine.status(run.id)
     yield* fs.remove(join(home, "runs", run.id), { recursive: true })
     const recovered = yield* engine.recover()
-    expect(recovered.map((record) => [record.id, record.collection])).toEqual([[run.id, { state: "pending", path: null, report: null }]])
+    expect(recovered.runs.map((record) => [record.id, record.collection])).toEqual([[run.id, { state: "pending", path: null, report: null }]])
     const again = yield* engine.status(run.id)
     expect(again.publication.state).toBe("published")
     expect(again.collection.state).toBe("collected")
@@ -624,7 +624,7 @@ timed("recover of one run ID asks the executor for that run only", () =>
     const other = yield* launch({ repository: "example", label: "other" })
     yield* fs.remove(join(home, "runs", wanted.id), { recursive: true })
     yield* fs.remove(join(home, "runs", other.id), { recursive: true })
-    expect((yield* engine.recover({ id: wanted.id })).map((record) => record.id)).toEqual([wanted.id])
+    expect((yield* engine.recover({ id: wanted.id })).runs.map((record) => record.id)).toEqual([wanted.id])
     expect((yield* registry.read(wanted.id)).id).toBe(wanted.id)
     expect((yield* Effect.flip(registry.read(other.id)))._tag).toBe("RunNotFound")
   }))
@@ -639,7 +639,7 @@ timed("recover does not take the collection of the stored record: the recovered 
     cloud.records.set(run.id, { ...remote, collection: { state: "collected", path: "/nowhere/artifacts", report: "/nowhere/artifacts/raw/report.md" } })
     yield* fs.remove(join(home, "runs", run.id), { recursive: true })
     const recovered = yield* engine.recover({ id: run.id })
-    expect(recovered.map((record) => record.collection)).toEqual([{ state: "pending", path: null, report: null }])
+    expect(recovered.runs.map((record) => record.collection)).toEqual([{ state: "pending", path: null, report: null }])
     expect((yield* registry.read(run.id)).collection).toEqual({ state: "pending", path: null, report: null })
     expect((yield* engine.status(run.id)).collection.path).toBe(join(home, "runs", run.id, "artifacts"))
   }))
@@ -656,13 +656,14 @@ timed("recover keeps a local record that exists and rebuilds only the one that i
     expect(cloud.records.get(kept.id)?.collection).toEqual({ state: "pending", path: null, report: null })
     yield* fs.remove(join(home, "runs", gone.id), { recursive: true })
     const recovered = yield* engine.recover()
-    expect(recovered.map((record) => record.id).sort()).toEqual([kept.id, gone.id].sort())
-    expect(recovered.find((record) => record.id === kept.id)).toEqual(collected)
+    expect(recovered.runs.map((record) => record.id).sort()).toEqual([kept.id, gone.id].sort())
+    expect(recovered.runs.find((record) => record.id === kept.id)).toEqual(collected)
+    expect(recovered.conflicts).toEqual([])
     expect(yield* registry.read(kept.id)).toEqual(collected)
     expect((yield* registry.read(gone.id)).collection).toEqual({ state: "pending", path: null, report: null })
   }))
 
-timed("recover fails without a write when the local record of a run cannot be read", () =>
+timed("recover of one run ID fails without a write when the local record of that run cannot be read", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const { home, engine, launch } = yield* local
@@ -671,6 +672,185 @@ timed("recover fails without a write when the local record of a run cannot be re
     yield* fs.writeFileString(file, '{"schema":')
     expect(Exit.isFailure(yield* Effect.exit(engine.recover({ id: damaged.id })))).toBe(true)
     expect(yield* fs.readFileString(file)).toBe('{"schema":')
+  }))
+
+const twoExecutors = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const fixture = yield* local
+  const onDocker = yield* fixture.launch({ repository: "example", label: "on-docker" })
+  const onModal = yield* fixture.launch({ repository: "example", label: "on-modal", executor: "modal" })
+  yield* fs.remove(join(fixture.home, "runs", onDocker.id), { recursive: true })
+  yield* fs.remove(join(fixture.home, "runs", onModal.id), { recursive: true })
+  return { ...fixture, onDocker, onModal }
+})
+
+timed("recover without an executor name and without a run ID asks every configured executor in a fixed order and writes the runs of each", () =>
+  Effect.gen(function*() {
+    const { engine, registry, onDocker, onModal } = yield* twoExecutors
+    const recovered = yield* printedBy(engine.recover())
+    expect(recovered.value.runs.map((run) => [run.id, run.executor.name])).toEqual([[onDocker.id, "docker"], [onModal.id, "modal"]])
+    expect([recovered.value.failures, recovered.value.conflicts, recovered.lines]).toEqual([[], [], []])
+    expect([(yield* registry.read(onDocker.id)).id, (yield* registry.read(onModal.id)).id]).toEqual([onDocker.id, onModal.id])
+  }))
+
+timed("an executor that fails as a whole is one recovery failure with one line, the runs of the other executor are written, and the store failures of an executor carry its name", () =>
+  Effect.gen(function*() {
+    const { cloud, modal, engine, registry, onDocker, onModal } = yield* twoExecutors
+    cloud.storeFailures = [{ store: "ultrafuzz-20200101-000000-00000000", reason: "The store has no run record" }]
+    modal.listingFailure = "Simulated outage of the platform"
+    const recovered = yield* printedBy(engine.recover())
+    expect(recovered.value.runs.map((run) => run.id)).toEqual([onDocker.id])
+    expect(JSON.stringify(recovered.value.failures)).toBe(JSON.stringify([
+      { executor: "docker", store: "ultrafuzz-20200101-000000-00000000", reason: "The store has no run record" },
+      { executor: "modal", store: null, reason: "Simulated outage of the platform" }
+    ]))
+    expect(recovered.lines).toEqual(["The modal executor could not be read: Simulated outage of the platform"])
+    expect((yield* registry.read(onDocker.id)).id).toBe(onDocker.id)
+    expect((yield* Effect.flip(registry.read(onModal.id)))._tag).toBe("RunNotFound")
+  }))
+
+timed("when each of two executors fails as a whole, recover writes one line for each and fails with the failure of the first", () =>
+  Effect.gen(function*() {
+    const { cloud, modal, engine, registry, onDocker, onModal } = yield* twoExecutors
+    cloud.listingFailure = "Docker is away"
+    modal.listingFailure = "Modal is away"
+    const recovered = yield* printedBy(Effect.flip(engine.recover()))
+    expect(recovered.value.message).toBe("Docker is away")
+    expect(recovered.lines).toEqual(["The docker executor could not be read: Docker is away", "The modal executor could not be read: Modal is away"])
+    expect((yield* Effect.flip(registry.read(onDocker.id)))._tag).toBe("RunNotFound")
+    expect((yield* Effect.flip(registry.read(onModal.id)))._tag).toBe("RunNotFound")
+  }))
+
+timed("an executor that cannot be loaded is one recovery failure with one line and the other executor is still read, and it fails a recover that names it or a run", () =>
+  Effect.gen(function*() {
+    const { home, modal, onDocker, onModal } = yield* twoExecutors
+    const sentence = "Docker cannot be loaded in this test"
+    const executors = ExecutorRegistry.loadedOnceBy((name) => name === "docker" ? Effect.fail(new ExecutorRefused({ message: sentence })) : Effect.succeed(modal.executor))
+    const engine = Context.get(yield* Layer.build(engineWith({ home, executors })), Engine)
+    const recovered = yield* printedBy(engine.recover())
+    expect(recovered.value.runs.map((run) => run.id)).toEqual([onModal.id])
+    expect(JSON.stringify(recovered.value.failures)).toBe(JSON.stringify([{ executor: "docker", store: null, reason: sentence }]))
+    expect(recovered.lines).toEqual([`The docker executor could not be read: ${sentence}`])
+    expect((yield* Effect.flip(engine.recover({ executor: "docker" }))).message).toBe(sentence)
+    expect((yield* Effect.flip(engine.recover({ id: onDocker.id }))).message).toBe(sentence)
+  }))
+
+timed("recover with an executor name asks only that executor and fails when it fails, and recover of one run ID asks only the default executor", () =>
+  Effect.gen(function*() {
+    const { cloud, modal, engine, registry, onDocker, onModal } = yield* twoExecutors
+    cloud.listingFailure = "The docker executor must not be asked"
+    expect((yield* engine.recover({ executor: "modal" })).runs.map((run) => run.id)).toEqual([onModal.id])
+    expect((yield* Effect.flip(registry.read(onDocker.id)))._tag).toBe("RunNotFound")
+    expect((yield* Effect.flip(engine.recover({ executor: "docker" }))).message).toBe("The docker executor must not be asked")
+    cloud.listingFailure = undefined
+    modal.listingFailure = "The modal executor must not be asked"
+    expect(yield* engine.recover({ id: onModal.id })).toEqual({ runs: [], failures: [], conflicts: [] })
+    expect((yield* engine.recover({ id: onDocker.id })).runs.map((run) => run.id)).toEqual([onDocker.id])
+  }))
+
+timed("recover keeps a local record that differs from the stored one byte for byte, names the run and the fields as a conflict with one line, and still lists the run", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, engine, launch, registry } = yield* local
+    const run = yield* launch({ repository: "example", label: "conflict" })
+    const file = join(home, "runs", run.id, "run.json")
+    expect((yield* engine.recover()).conflicts).toEqual([])
+    yield* registry.update(run.id, (current) => ({ ...current, state: "finished", status: "failed", end: "error", harness: { ...current.harness, model: "another/model" } }))
+    expect((yield* engine.recover()).conflicts).toEqual([])
+    const { cpu, memory_mib, timeout_seconds, runtime_id } = run.executor
+    const kept = yield* registry.update(run.id, (current) => ({
+      ...current,
+      label: "renamed",
+      created_at: "2020-01-01T00:00:00.000Z",
+      source: { ...current.source, repository: "another", commit: "f".repeat(40) },
+      profile: { ...current.profile, sha256: "0".repeat(64) },
+      executor: { name: "modal", app: "another-app", cpu, memory_mib, timeout_seconds, runtime_id, volume_name: "another-volume" }
+    }))
+    const bytes = yield* fs.readFileString(file)
+    const recovered = yield* printedBy(engine.recover())
+    const fields = ["executor.name", "executor.volume_name", "label", "source.repository", "source.commit", "profile.sha256", "created_at"]
+    expect(recovered.value).toEqual({ runs: [kept], failures: [], conflicts: [{ id: run.id, fields }] })
+    expect(recovered.lines).toEqual([`Run ${run.id}: the local record differs from the record in the docker store (${fields.join(", ")}). The local record is kept.`])
+    expect(yield* fs.readFileString(file)).toBe(bytes)
+  }))
+
+timed("a full recover reports a local record that cannot be read as a failure with one line, leaves the file as it is, and writes the next run of the listing", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, engine, launch, registry } = yield* local
+    const damaged = yield* launch({ repository: "example", label: "damaged" })
+    const gone = yield* launch({ repository: "example", label: "gone" })
+    const file = join(home, "runs", damaged.id, "run.json")
+    yield* fs.writeFileString(file, '{"schema":')
+    yield* fs.remove(join(home, "runs", gone.id), { recursive: true })
+    const recovered = yield* printedBy(engine.recover())
+    expect(recovered.value.runs.map((run) => run.id)).toEqual([gone.id])
+    expect(recovered.value.failures).toEqual([{ executor: "docker", store: damaged.id, reason: "JSON Parse error: Unexpected EOF" }])
+    expect(recovered.lines).toEqual([
+      `Run ${damaged.id}: the local record cannot be read (JSON Parse error: Unexpected EOF). It stays as it is, and the run is not recovered.`
+    ])
+    expect(yield* fs.readFileString(file)).toBe('{"schema":')
+    expect((yield* registry.read(gone.id)).id).toBe(gone.id)
+  }))
+
+const filesUnder = Effect.fn("filesUnder")(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  const files: Array<readonly [string, number, string]> = []
+  for (const name of [...yield* fs.readDirectory(directory, { recursive: true })].sort()) {
+    const path = join(directory, name)
+    const info = yield* fs.stat(path)
+    if (info.type === "File") files.push([name, Option.getOrThrow(info.mtime).getTime(), yield* fs.readFileString(path)])
+  }
+  return files
+})
+
+timed("a second recover gives the same runs, failures, conflicts and lines as the first and writes no file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, engine, launch, registry } = yield* local
+    const damaged = yield* launch({ repository: "example", label: "damaged" })
+    const renamed = yield* launch({ repository: "example", label: "conflict" })
+    const gone = yield* launch({ repository: "example", label: "gone" })
+    yield* fs.writeFileString(join(home, "runs", damaged.id, "run.json"), '{"schema":')
+    yield* registry.update(renamed.id, (current) => ({ ...current, label: "renamed" }))
+    yield* fs.remove(join(home, "runs", gone.id), { recursive: true })
+    cloud.storeFailures = [{ store: "ultrafuzz-20200101-000000-00000000", reason: "The store has no run record" }]
+    const first = yield* printedBy(engine.recover())
+    const files = yield* filesUnder(join(home, "runs"))
+    yield* timePasses(5 * MINUTE)
+    const second = yield* printedBy(engine.recover())
+    expect(first.value.runs.map((run) => run.label)).toEqual(["renamed", "gone"])
+    expect(first.value.failures.map((failure) => failure.store)).toEqual(["ultrafuzz-20200101-000000-00000000", damaged.id])
+    expect(first.value.conflicts).toEqual([{ id: renamed.id, fields: ["label"] }])
+    expect(first.lines.length).toBe(2)
+    expect(second).toEqual(first)
+    expect(yield* filesUnder(join(home, "runs"))).toEqual(files)
+  }))
+
+timed("a launch whose record a status call ended while it prepared the run does not ask the executor to launch, and returns the ended record", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const seen: Array<RunRecord> = []
+    cloud.onPrepare = (record) => Effect.andThen(timePasses(121 * MINUTE), seenBy(engine, seen)(record))
+    const run = yield* launch({ repository: "example", label: "ended-meanwhile" })
+    expect(seen.map((record) => [record.state, record.end])).toEqual([["finished", "error"]])
+    expect(run).toEqual(seen[0] ?? run)
+    expect(run.error).toBe("The launch command ended before the run reached the executor.")
+    expect(yield* registry.read(run.id)).toEqual(run)
+    expect([cloud.launches, cloud.submissions.length, cloud.observations]).toEqual([0, 0, 0])
+  }))
+
+timed("a launch that fails after a status call ended its record leaves that record as it is, and fails with its own sentence", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const seen: Array<RunRecord> = []
+    cloud.onPrepare = (record) => Effect.andThen(Effect.andThen(timePasses(121 * MINUTE), seenBy(engine, seen)(record)), Effect.fail(unanswered("The image build broke.")))
+    const failure = yield* Effect.flip(launch({ repository: "example", label: "ended-then-failed" }))
+    const id = idOf(failure)
+    expect(failure.message).toBe(`Run ${id}: The image build broke.`)
+    expect(seen.map((record) => [record.state, record.end, record.error])).toEqual([["finished", "error", "The launch command ended before the run reached the executor."]])
+    expect([yield* registry.read(id)]).toEqual(seen)
+    expect(cloud.launches).toBe(0)
   }))
 
 const waitedFast = (engine: Engine["Service"], id: string) =>
@@ -1041,7 +1221,7 @@ live("an engine reads the configuration when it is built, and the API key from t
         recoverRecords: () =>
           Effect.sync(() => {
             asked.push(name)
-            return []
+            return { records: [], failures: [] }
           }),
         launch: ({ apiKey }) =>
           Effect.suspend(() => {
@@ -1055,7 +1235,7 @@ live("an engine reads the configuration when it is built, and the API key from t
     yield* fs.writeFileString(join(home, "ultrafuzz.toml"), configOf(source, { results: "none" }))
     const refused = yield* Effect.flip(Effect.provide(Effect.flatMap(Engine, (engine) => engine.recover({ executor: "modal" })), builtBeforeTheEdit))
     expect(refused.message).toBe("Executor modal is not configured. Add a [modal] table to ultrafuzz.toml.")
-    expect(yield* Effect.provide(Effect.flatMap(Engine, (engine) => engine.recover({ executor: "modal" })), Layer.fresh(engines))).toEqual([])
+    expect(yield* Effect.provide(Effect.flatMap(Engine, (engine) => engine.recover({ executor: "modal" })), Layer.fresh(engines))).toEqual({ runs: [], failures: [], conflicts: [] })
     expect(asked).toEqual(["modal"])
 
     const launch = Effect.flatMap(Engine, (engine) => engine.launch({ repository: "example", label: "keys" }))

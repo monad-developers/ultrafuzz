@@ -12,6 +12,7 @@ import {
   type Observation,
   type OmittedOutput,
   storedRunRecord,
+  type StoreFailure,
   type Submission
 } from "../../src/executor"
 import { PublicationFailed, Publisher, type ResultsMerged } from "../../src/publish"
@@ -112,6 +113,8 @@ export interface Cloud {
   known: boolean
   observation: Observation | undefined
   downloadFailure: string | undefined
+  listingFailure: string | undefined
+  storeFailures: ReadonlyArray<StoreFailure>
   omitted: ReadonlyArray<OmittedOutput>
   observe: Executor["observe"]
   onPrepare: (record: RunRecord) => Effect.Effect<void, ExecutorFailure>
@@ -186,7 +189,13 @@ const makeCloud = Effect.gen(function*() {
           cloud.cancelled.push(record.id)
           return cloud.known ? "stop-requested" : "runtime-unknown"
         }),
-      recoverRecords: ({ id }) => Effect.sync(() => [...records.values()].filter((record) => !id || record.id === id).map((record) => structuredClone(record)))
+      recoverRecords: ({ id }) =>
+        Effect.suspend(() =>
+          cloud.listingFailure !== undefined ? Effect.fail(unanswered(cloud.listingFailure)) : Effect.succeed({
+            records: [...records.values()].filter((record) => !id || record.id === id).map((record) => structuredClone(record)),
+            failures: [...cloud.storeFailures]
+          })
+        )
     },
     records,
     reports,
@@ -199,6 +208,8 @@ const makeCloud = Effect.gen(function*() {
     known: true,
     observation: undefined,
     downloadFailure: undefined,
+    listingFailure: undefined,
+    storeFailures: [],
     omitted: [],
     observe: (record) =>
       Effect.sync(() => {
