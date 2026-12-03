@@ -1354,7 +1354,7 @@ live("after cleanup removed the store of a run that was not collected, status sa
     expect(yield* run("collect", id, "--force")).toEqual({ code: 1, err: "", out: text })
     expect(yield* run("wait", id)).toEqual({ code: 1, err: "", out: text })
     expect(yield* run("watch", "--once")).toEqual({ code: 0, err: "", out: "No runs to watch.\n" })
-    expect((yield* run("list")).out).toBe(`${id}  baseline  succeeded (completed)  collection failed\n`)
+    expect((yield* run("list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  collection failed\n`)
     expect(asked).toEqual([])
     expect(yield* run("recover", id)).toEqual({ code: 0, err: "", out: "No recoverable runs found.\n" })
     expect(yield* fs.readFileString(join(home, "runs", id, "run.json"))).toBe(record)
