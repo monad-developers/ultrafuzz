@@ -36,6 +36,10 @@ const filesThatMakeTheSkippedRunner: ReadonlyArray<string> = ["tests/support/eff
 
 const membersThatSkipATest: ReadonlyArray<string> = ["skip", "todo", "skipIf", "todoIf"]
 
+const MEMBER_THAT_FOCUSES_A_TEST = "only"
+
+const skippedTestFunctionsOfBun: ReadonlyArray<string> = ["xit", "xtest", "xdescribe"]
+
 const testFunctionsOfBun: ReadonlyArray<string> = ["test", "it", "describe"]
 
 const globalObjects: ReadonlyArray<string> = ["globalThis", "global", "window", "self"]
@@ -195,9 +199,24 @@ const isOneSideOfAHostSwitch = (node: ts.Node): boolean => {
   return ts.isConditionalExpression(holder) && (holder.whenTrue === node || holder.whenFalse === node) && readsTheHost(holder.condition)
 }
 
-const skipsATest = (access: ts.PropertyAccessExpression): boolean =>
-  membersThatSkipATest.includes(access.name.text) ||
-  (access.name.text === "if" && ts.isIdentifier(access.expression) && testFunctionsOfBun.includes(access.expression.text))
+interface NamedMember {
+  readonly name: string
+  readonly object: ts.Expression
+}
+
+const namedMemberOf = (node: ts.Node): NamedMember | undefined => {
+  if (ts.isPropertyAccessExpression(node)) return { name: node.name.text, object: node.expression }
+  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression)) return { name: node.argumentExpression.text, object: node.expression }
+  return undefined
+}
+
+const takenOutOfAnObject = (node: ts.Node): string | undefined =>
+  ts.isBindingElement(node) && ts.isObjectBindingPattern(node.parent) ? (node.propertyName ?? node.name).getText() : undefined
+
+const skipsATest = (member: NamedMember): boolean =>
+  membersThatSkipATest.includes(member.name) ||
+  (member.name === "if" && ts.isIdentifier(member.object) && testFunctionsOfBun.includes(member.object.text))
+
 
 const startsAnHtmlComment = (token: ts.Node, text: string): boolean => {
   const start = token.getStart()
@@ -251,6 +270,7 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
       if (consoleFree && ts.isIdentifier(node) && node.text === "console" && !namesAMember(node)) {
         report("no-console", span(node.parent))
       }
+      if (holdsTests && ts.isIdentifier(node) && skippedTestFunctionsOfBun.includes(node.text) && !namesAMember(node)) report("no-unconditional-skip", span(node))
       return
     }
     if ((ts.isAsExpression(node) || ts.isTypeAssertionExpression(node)) && !isConstAssertion(node.type)) {
@@ -258,10 +278,14 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
     }
     if (consoleFree && namesTheGlobalConsole(node)) report("no-console", span(node))
     if (ts.isNonNullExpression(node)) report("no-non-null", span(node))
-    if (holdsTests && ts.isPropertyAccessExpression(node)) {
-      if (node.name.text === "only") report("no-focused-test", span(node))
-      if (skipsATest(node) && !isOneSideOfAHostSwitch(node) && !mayNameTheSkippedRunner) report("no-unconditional-skip", span(node))
+    const member = holdsTests ? namedMemberOf(node) : undefined
+    if (member !== undefined) {
+      if (member.name === MEMBER_THAT_FOCUSES_A_TEST) report("no-focused-test", span(node))
+      if (skipsATest(member) && !isOneSideOfAHostSwitch(node) && !mayNameTheSkippedRunner) report("no-unconditional-skip", span(node))
     }
+    const taken = holdsTests ? takenOutOfAnObject(node) : undefined
+    if (taken === MEMBER_THAT_FOCUSES_A_TEST) report("no-focused-test", span(node))
+    if (taken !== undefined && membersThatSkipATest.includes(taken)) report("no-unconditional-skip", span(node))
     if (parametersAreChecked && isNamedFunction(node)) {
       const parameters = positionalParameters(node)
       for (const parameter of parameters.slice(MOST_POSITIONAL_PARAMETERS, MOST_POSITIONAL_PARAMETERS + 1)) report("no-third-parameter", span(parameter))

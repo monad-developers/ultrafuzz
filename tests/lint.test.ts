@@ -329,8 +329,16 @@ const SKIPS = [
   "test.todoIf(enabled)(\"later by a function of bun\", () => {})",
   "it.if(enabled)(\"run by a function of bun\", () => {})",
   "export const text = \"test.only and test.skip\"",
-  "export const options = { only: 1, skip: 2 }",
-  "export { alias, always, integration, onLinux, throughAConstant, unlessRoot }"
+  "export const options = { only: 1, skip: 2, xit: 3 }",
+  "export { alias, always, integration, onLinux, throughAConstant, unlessRoot }",
+  "test[\"skip\"](\"skipped through a text\", () => {})",
+  "test[\"only\"](\"focused through a text\", () => {})",
+  "live[`todo`](\"later through a text\")",
+  "const { skip, only: focused } = test",
+  "xtest(\"skipped by its name\", () => {})",
+  "xit(\"skipped by its name\", () => {})",
+  "xdescribe(\"a group that is skipped by its name\", () => {})",
+  "export const read = [options.xit, options[\"x\"], skip, focused]"
 ]
 
 live("a focused test and a skip are reported in tests, and a skip that a switch on the host decides is not", () =>
@@ -347,6 +355,14 @@ live("a focused test and a skip are reported in tests, and a skip that a switch 
       at({ rule: "no-unconditional-skip", file, line: 15, text: "test.skipIf" }),
       at({ rule: "no-unconditional-skip", file, line: 16, text: "test.todoIf" }),
       at({ rule: "no-unconditional-skip", file, line: 17, text: "it.if" }),
+      at({ rule: "no-unconditional-skip", file, line: 21, text: "test[\"skip\"]" }),
+      at({ rule: "no-focused-test", file, line: 22, text: "test[\"only\"]" }),
+      at({ rule: "no-unconditional-skip", file, line: 23, text: "live[`todo`]" }),
+      at({ rule: "no-unconditional-skip", file, line: 24, text: "skip" }),
+      at({ rule: "no-focused-test", file, line: 24, text: "only: focused" }),
+      at({ rule: "no-unconditional-skip", file, line: 25, text: "xtest" }),
+      at({ rule: "no-unconditional-skip", file, line: 26, text: "xit" }),
+      at({ rule: "no-unconditional-skip", file, line: 27, text: "xdescribe" }),
       at({ rule: "no-focused-test", file: "tests/support/effect.ts", line: 4, text: "live.only" })
     ])
   }))
