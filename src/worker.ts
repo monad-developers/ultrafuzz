@@ -108,6 +108,7 @@ const EXPORT_SHARE_OF_GRACE = 1 / 2
 const REDACTION_SHARE_OF_GRACE = 1 / 10
 const EXPORT_TIME_WITHOUT_A_PLAN_MS = MINUTE_MS
 const SHORTEST_USEFUL_CONTINUATION_MINUTES = 5
+const PROMPT_IN_OUTPUTS = "prompt.txt"
 const LOGIN_TAKEN_BACK_WITHIN: Duration.Input = "30 seconds"
 const LIVE_LOGS = ["transcript.jsonl", "stderr.log", "worker.log"]
 const LIVE_LOGS_REDACTED_AGAIN_WITHIN: Duration.Input = "1 minute"
@@ -568,7 +569,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     }))
     reached.plan = plan
     const beforeFirstCutoff = Effect.map(Clock.currentTimeMillis, (now) => !stopRequested() && now < plan.initial)
-    if (yield* pathExists(job.prompt_path)) yield* copyOneFileOrLink(job.prompt_path, join(job.output_dir, "prompt.txt"))
+    if (yield* pathExists(job.prompt_path)) yield* copyOneFileOrLink(job.prompt_path, join(job.output_dir, PROMPT_IN_OUTPUTS))
     yield* copyDirectory(job.profile_dir, join(raw, "profile"))
     if (stopRequested()) return yield* failed("Cancelled before harness launch")
     if (Result.isFailure(route)) return yield* failed(route.failure)
@@ -607,7 +608,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (version._tag === "NotRun" || !exitedWithZero(version)) return yield* failed(`Harness unavailable: ${saidInsteadOfAVersion(version)}`)
     record.harness.version = version.stdout.trim()
     const prompt = yield* readTextKeepingBom(job.prompt_path)
-    yield* fs.writeFileString(join(job.output_dir, "prompt.txt"), prompt)
+    yield* fs.writeFileString(join(job.output_dir, PROMPT_IN_OUTPUTS), prompt)
     yield* fs.writeFileString(join(raw, "transcript.jsonl"), "")
     yield* fs.writeFileString(join(raw, "stderr.log"), "")
     const first = yield* invoke({ context, prompt, cutoff: plan.initial })
@@ -748,10 +749,15 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       pass.cutShort ||= now >= stopAt
       return pass.cutShort
     })
+    const inPrompt = { replaced: 0 }
+    const onReplaced = (path: string, count: number): void => {
+      if (path === PROMPT_IN_OUTPUTS) inPrompt.replaced += count
+    }
     const startsInTime = (yield* Clock.currentTimeMillis) < stopAt
     const finished = startsInTime
-      ? yield* Effect.result(resultUnlessPast(stopAt, defectAsFailure(redactDirectory({ root: job.output_dir, secrets, stopBeforeNextFile }))))
+      ? yield* Effect.result(resultUnlessPast(stopAt, defectAsFailure(redactDirectory({ root: job.output_dir, secrets, stopBeforeNextFile, onReplaced }))))
       : Result.succeed(Option.none<number>())
+    if (inPrompt.replaced > 0) record.prompt_redactions = (record.prompt_redactions ?? 0) + inPrompt.replaced
     if (Result.isFailure(finished)) {
       record.error = `Output redaction failed: ${asTheSystemPrintsIt(finished.failure)}`
       record.collection = { ...record.collection, state: "failed", error: record.error }

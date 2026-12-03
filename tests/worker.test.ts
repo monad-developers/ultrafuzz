@@ -1295,6 +1295,21 @@ live("a missing report gets exactly one continuation in the same session, and th
     expect("continuation_skipped" in record).toBe(false)
   }), 20_000)
 
+live("a key that the worker replaces in prompt.txt is counted for the prompt in the record, and run.yml of the package has that count", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    yield* fs.writeFileString(staged.job.prompt_path, `Use ${FIXTURE_KEY} to read the fork.\nThen forget ${FIXTURE_KEY}.\n`)
+    const record = yield* workerOn(staged)
+    expect(yield* textOf(join(staged.job.output_dir, "prompt.txt"))).toBe("Use [REDACTED] to read the fork.\nThen forget [REDACTED].\n")
+    expect([record.prompt_redactions, record.redactions]).toEqual([2, 2])
+    expect((yield* completionOf(staged)).prompt_redactions).toBe(2)
+    const destination = join(staged.root, "package")
+    yield* packaged({ source: staged.job.output_dir, destination, record })
+    const run = parse(yield* textOf(join(destination, "run.yml")))
+    expect([run.prompt, run.prompt_redactions]).toEqual(["Use [REDACTED] to read the fork.\nThen forget [REDACTED].\n", 2])
+  }), 20_000)
+
 live("a first call that reached its time limit stays in the record after a continuation that completed, and the worker keeps the profile digest that the host made", () =>
   Effect.gen(function*() {
     const staged = yield* openCodeRun(({ raw }) => `if [[ "$*" == *"--session ses_test"* ]]; then ${reportIn(raw)}; else sleep 30; fi`)

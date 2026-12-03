@@ -258,6 +258,7 @@ export const redactDirectory = Effect.fn("Redaction.redactDirectory")(function*(
   readonly root: string
   readonly secrets: ReadonlyArray<string>
   readonly stopBeforeNextFile: Effect.Effect<boolean>
+  readonly onReplaced?: (path: string, count: number) => void
 }) {
   const fs = yield* FileSystem.FileSystem
   const found = { count: 0 }
@@ -271,6 +272,7 @@ export const redactDirectory = Effect.fn("Redaction.redactDirectory")(function*(
       if (redacted.count === 0) return "continue"
       found.count += redacted.count
       yield* replacedWhole(path, encodedAsBefore(redacted.text, decoded))
+      pass.onReplaced?.(entry.path, redacted.count)
       return "continue"
     }))
   return found.count

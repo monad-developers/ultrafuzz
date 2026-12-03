@@ -33,7 +33,7 @@ const reasonToExclude = (path: string): string | null => {
 }
 
 const executionFields = (record: RunRecord) => {
-  const { publication: _publication, collection: _collection, last_observed_at: _observed, usage: _usage, cleanup: _cleanup, ...execution } = record
+  const { publication: _publication, collection: _collection, last_observed_at: _observed, usage: _usage, cleanup: _cleanup, prompt_redactions: _prompt, ...execution } = record
   return execution
 }
 
@@ -117,9 +117,10 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   yield* eachOutputInNameOrder(source, (entry) => Effect.as(stageOne(entry), "continue"))
 
   omitted.sort((a, b) => a.path.localeCompare(b.path))
+  const replacedByWorker = record.prompt_redactions ?? 0
   const promptFields = Option.match(inline.prompt, {
     onNone: () => ({}),
-    onSome: ({ text, count }) => ({ prompt: text, ...(count > 0 ? { prompt_redactions: count } : {}) })
+    onSome: ({ text, count }) => ({ prompt: text, ...(count + replacedByWorker > 0 ? { prompt_redactions: count + replacedByWorker } : {}) })
   })
   const runFields = { ...executionFields(record), ...promptFields, omitted }
   const before = (record.redactions ?? 0) + found.redactions
