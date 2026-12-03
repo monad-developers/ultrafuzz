@@ -1684,6 +1684,31 @@ live("the files and directories that a harness reads by itself are gone from the
     expect(yield* textOf(join(staged.root, "seen-by-the-harness.txt"))).toBe("./nested\n./nested/source.sol\n./source.sol\n")
   }), 20_000)
 
+const withEachName = (names: ReadonlyArray<string>, entry: (name: string) => readonly [string, string]): Readonly<Record<string, string>> =>
+  Object.fromEntries(names.map(entry))
+
+live("a link, a directory with the name of a file and a file with the name of a directory are gone from the copy of the source too when a harness reads that name by itself, and what a link pointed to stays", () =>
+  Effect.gen(function*() {
+    const staged = yield* stagedRun({
+      afterVersion: ({ root, raw }) => `cat >/dev/null\n${SESSION}\nfind . -mindepth 1 | LC_ALL=C sort > '${root}/seen-by-the-harness.txt'; ${reportIn(raw)}`,
+      sources: {
+        "linked/source.sol": "code",
+        "linked/library/source.sol": "code",
+        "other-type/source.sol": "code",
+        ...withEachName(FILES_A_HARNESS_READS_BY_ITSELF, (name) => [join("other-type", name, "planted.md"), "planted instructions"]),
+        ...withEachName(DIRECTORIES_A_HARNESS_READS_BY_ITSELF, (name) => [join("other-type", name), "planted instructions"])
+      },
+      links: {
+        ...withEachName(FILES_A_HARNESS_READS_BY_ITSELF, (name) => [join("linked", name), "source.sol"]),
+        ...withEachName(DIRECTORIES_A_HARNESS_READS_BY_ITSELF, (name) => [join("linked", name), "library"])
+      }
+    })
+    expect((yield* workerOn(staged)).status).toBe("succeeded")
+    expect(yield* textOf(join(staged.root, "seen-by-the-harness.txt"))).toBe(
+      ["./linked", "./linked/library", "./linked/library/source.sol", "./linked/source.sol", "./other-type", "./other-type/source.sol", "./source.sol", ""].join("\n")
+    )
+  }), 20_000)
+
 live("a report of white space only and a link to a report are not a report: the run fails and says that the report is missing or empty", () =>
   Effect.gen(function*() {
     const blank = yield* workerOn(yield* stagedRun({ afterVersion: ({ raw }) => `printf ' \\n\\t' > '${raw}/report.md'` }))
