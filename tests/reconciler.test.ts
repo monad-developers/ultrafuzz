@@ -1691,16 +1691,27 @@ const removalFailed = (): CleanupBlock => ({ state: "failed", attempted_at: REMO
 
 const NOTHING_LEFT = `The store of this run was removed by cleanup at ${REMOVED_AT}. Nothing can be collected.`
 
-test("a completion record that comes after a cleanup attempt keeps the cleanup block of the host as the last key, and a cleanup block in the record of the worker is dropped", () => {
-  const worker: RunRecord = { ...running, state: "finished", status: "succeeded", end: "completed", exit_code: 0, finished_at: "2026-11-03T13:00:00.000Z" }
-  const afterAttempt = reconcile({ record: { ...running, cleanup: removalFailed() }, observation: { _tag: "Completed", record: worker }, now: later(60_000), warnedBefore: false })
-  expect(afterAttempt.record.cleanup).toEqual(removalFailed())
-  expect(keys(afterAttempt.record).at(-1)).toBe("cleanup")
-  const forged = reconcile({ record: running, observation: { _tag: "Completed", record: { ...worker, cleanup: storeRemoved() } }, now: later(60_000), warnedBefore: false })
-  expect("cleanup" in forged.record).toBe(false)
-  const replaced = reconcile({ record: { ...running, cleanup: removalFailed() }, observation: { _tag: "Completed", record: { ...worker, cleanup: storeRemoved() } }, now: later(60_000), warnedBefore: false })
-  expect(replaced.record.cleanup).toEqual(removalFailed())
-})
+timed("a completion record that comes after a cleanup attempt keeps the cleanup block of the host as the last key, and a cleanup block in the record of the worker is dropped", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const completedAs = Effect.fn("completedAs")(function*(label: string, blocks: { readonly host?: CleanupBlock; readonly worker?: CleanupBlock }) {
+      const run = yield* launch({ repository: "example", label })
+      const host = blocks.host
+      if (host !== undefined) yield* registry.update(run.id, (draft) => ({ ...draft, cleanup: host }))
+      cloud.finish(run.id, { report: "# Report" })
+      const worker: RunRecord = { ...(cloud.records.get(run.id) ?? run), ...(blocks.worker === undefined ? {} : { cleanup: blocks.worker }) }
+      cloud.observation = { _tag: "Completed", record: worker }
+      return yield* engine.status(run.id)
+    })
+    const afterAttempt = yield* completedAs("after-attempt", { host: removalFailed() })
+    expect(afterAttempt.cleanup).toEqual(removalFailed())
+    expect(Object.keys(afterAttempt).at(-1)).toBe("cleanup")
+    const forged = yield* completedAs("forged", { worker: storeRemoved() })
+    expect("cleanup" in forged).toBe(false)
+    const replaced = yield* completedAs("replaced", { host: removalFailed(), worker: storeRemoved() })
+    expect(replaced.cleanup).toEqual(removalFailed())
+    expect([afterAttempt.state, forged.state, replaced.state]).toEqual(["finished", "finished", "finished"])
+  }))
 
 test("a finished run whose store cleanup removed is settled when it has no local package, and with a package its publication decides as for every run", () => {
   const notCollected = { ...running, state: "finished", collection: { state: "pending", path: null, report: null } } as const
