@@ -1345,7 +1345,7 @@ live("after cleanup removed the store of a run that was not collected, status sa
     ].join("\n")
     const asked: Array<string> = []
     const noted = (operation: string) => Effect.andThen(Effect.sync(() => asked.push(operation)), connectionLost)
-    const executor = executorThat({ observe: () => noted("observe"), downloadOutputs: () => noted("download"), recoverRecords: () => Effect.as(Effect.sync(() => asked.push("recover")), []) })
+    const executor = executorThat({ observe: () => noted("observe"), downloadOutputs: () => noted("download"), recoverRecords: () => Effect.as(Effect.sync(() => asked.push("recover")), { records: [], failures: [] }) })
     const run = (...args: ReadonlyArray<string>) => Effect.provide(cli(home, ...args), executor)
     expect(yield* run("status", id)).toEqual({ code: 0, err: "", out: text })
     const record = yield* fs.readFileString(join(home, "runs", id, "run.json"))
