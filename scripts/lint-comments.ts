@@ -43,9 +43,13 @@ interface Bracket {
 
 const opensWith = (opener: string) => ({ text, column }: Place): boolean => text.startsWith(opener, column)
 
+const NAME_THAT_STARTS_A_WORD = /(?:^|[\s;|&(])[A-Za-z_][A-Za-z0-9_]*$/
+
 const BRACKETS_WITHOUT_HEREDOCS: ReadonlyArray<Bracket> = [
   { opensAt: opensWith("(("), deeper: "(", closes: ")" },
-  { opensAt: opensWith("$["), deeper: "[", closes: "]" }
+  { opensAt: opensWith("$["), deeper: "[", closes: "]" },
+  { opensAt: opensWith("${"), deeper: "${", closes: "}" },
+  { opensAt: ({ text, column }) => text[column] === "[" && NAME_THAT_STARTS_A_WORD.test(text.slice(0, column)), deeper: "[", closes: "]" }
 ]
 
 interface OpenBracket {

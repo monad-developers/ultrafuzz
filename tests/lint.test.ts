@@ -770,6 +770,26 @@ const NO_HEREDOC_OPENS = [
     script: ["wide=$[1<<b]", "# 1 after a left shift", "echo $[list[1]<<b] $[1<<b]", "# 2 after a left shift behind an index in brackets"]
   },
   {
+    form: "a `<<` between `${` and its `}`",
+    script: [
+      "echo ${text:1<<b}",
+      "# 1 after a left shift in an offset",
+      "echo ${list[1<<b]} ${text:-<<b}",
+      "# 2 after a left shift in an index and a default text",
+      "echo ${text:-${more:-}<<b} ${text:-'}'<<b}",
+      "# 3 after a `}` of an inner `${` and a `}` inside quotes"
+    ]
+  },
+  {
+    form: "a left shift in the index of a list, behind a name that starts a word,",
+    script: [
+      "flags[1<<b]=on",
+      "# 1 after an assignment",
+      "declare -a list; list[1<<b]+=on wide[list[1]<<b]=on",
+      "# 2 after two assignments behind a command and an index inside an index"
+    ]
+  },
+  {
     form: "a `<<` that is text, inside quotes or behind a backslash,",
     script: [
       "let \"wide = 1<<b\"",
@@ -867,6 +887,50 @@ live("a here-document on the line of a here-string, of arithmetic or of a quoted
       comment(SHELL_SCRIPT, 23, "# 5 after the end word of let without quotes"),
       comment(SHELL_SCRIPT, 28, "# 6 after the end behind arithmetic of two lines"),
       comment(SHELL_SCRIPT, 32, "# 7 after the end behind the start of arithmetic inside quotes")
+    ])
+  }))
+
+live("a here-document behind the end of a `${` or of an index is still data, also when the `${` or the index started on an earlier line, and a comment after its end is reported", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "Dockerfile": [
+        "FROM scratch",
+        "RUN echo ${text:1<<b} && flags[1<<b]=on && cat <<EOF",
+        "# data behind a `${` and an index",
+        "EOF",
+        "# 1 after the end",
+        "RUN echo ${text:-one \\",
+        "  <<b}; flags[1 \\",
+        "  <<b]=on; cat <<-'EOF'",
+        "\t# data behind a `${` and an index of two lines",
+        "\tEOF",
+        "# 2 after the end behind two lines"
+      ],
+      [SHELL_SCRIPT]: [
+        "#!/usr/bin/env bash",
+        "echo ${text:1<<b}; flags[1<<b]=on; cat <<EOF",
+        "# data behind a `${` and an index",
+        "EOF",
+        "# 1 after the end",
+        "echo ${text:-one",
+        "  <<b}; flags[1",
+        "  <<b]=on; cat <<-'EOF'",
+        "\t# data behind a `${` and an index of two lines",
+        "\tEOF",
+        "# 2 after the end behind two lines",
+        "[ -n \"$text\" ] && ls file[12] *[ab] <<EOF",
+        "# data behind brackets that are no index",
+        "EOF",
+        "# 3 after the end behind brackets that are no index"
+      ]
+    }, ["."])
+    const comment = (file: string, line: number, text: string) => at({ rule: "no-comment", file, line, text })
+    expect(violations).toEqual([
+      comment("Dockerfile", 5, "# 1 after the end"),
+      comment("Dockerfile", 11, "# 2 after the end behind two lines"),
+      comment(SHELL_SCRIPT, 5, "# 1 after the end"),
+      comment(SHELL_SCRIPT, 11, "# 2 after the end behind two lines"),
+      comment(SHELL_SCRIPT, 15, "# 3 after the end behind brackets that are no index")
     ])
   }))
 
