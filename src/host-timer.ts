@@ -26,6 +26,7 @@ const SYSTEMCTL_LIMIT: Duration.Input = "30 seconds"
 const SAID_BY_SYSTEMCTL = 500
 const UNIT_FILE_MODE = 0o644
 const ENDS_A_UNIT_LINE_OR_A_QUOTE = /["\n\r]/
+const UNIT_FILE_REMOVAL_LIMIT: Duration.Input = "10 seconds"
 
 const unitNameOf = (home: string): string => `ultrafuzz-cleanup-${createHash("sha256").update(home).digest("hex").slice(0, 8)}`
 
@@ -94,7 +95,7 @@ export class HostTimer extends Context.Service<HostTimer, {
         if (unsafe !== undefined) return yield* failed(`A path with a double quote or a line break cannot be written to a systemd unit: ${JSON.stringify(unsafe)}`)
         const { paths, timer } = filesOf(home)
         const [service, schedule] = paths
-        const withdrawn = Effect.ignore(deleted(paths))
+        const withdrawn = deleted(paths).pipe(Effect.timeoutOption(UNIT_FILE_REMOVAL_LIMIT), Effect.ignore)
         const written = Effect.gen(function*() {
           yield* fs.makeDirectory(place.unitDirectory, { recursive: true })
           yield* fs.writeFileString(service, serviceText(place, home), { mode: UNIT_FILE_MODE })

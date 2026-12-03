@@ -1,47 +1,15 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
-import { createHash } from "node:crypto"
-import { join } from "node:path"
-import { Effect, FileSystem, Layer } from "effect"
-import { HostTimer, TimerPlace } from "../src/host-timer"
-import { SpawnError, Subprocess } from "../src/subprocess"
+import { Effect, Fiber, FileSystem } from "effect"
+import { HostTimer } from "../src/host-timer"
 import * as it from "./support/effect"
-import { temporaryDirectory } from "./support/workspace"
+import { hostWhoseSystemctl, systemctlAnswers as answers, unitOf } from "./support/host-timer"
+import { TestTime } from "./support/time"
 
 const live = it.liveLayer(BunFileSystem.layer)
+const timed = it.layer(BunFileSystem.layer)
 
 const HOME = "/home/operator/.ultrafuzz"
-
-const unitOf = (home: string): string => `ultrafuzz-cleanup-${createHash("sha256").update(home).digest("hex").slice(0, 8)}`
-
-type Answer = (command: ReadonlyArray<string>) => { readonly code: number; readonly stderr: string } | "systemctl is missing"
-
-const hostWhoseSystemctl = Effect.fn("hostWhoseSystemctl")(function*(answer: Answer, paths: Partial<Pick<TimerPlace, "runtime" | "entry">> = {}) {
-  const fs = yield* FileSystem.FileSystem
-  const unitDirectory = join(yield* temporaryDirectory, "systemd/user")
-  const calls: Array<string> = []
-  const subprocess = Layer.succeed(Subprocess, Subprocess.of({
-    run: (command) =>
-      Effect.suspend(() => {
-        calls.push(command.join(" "))
-        const answered = answer(command)
-        if (answered === "systemctl is missing") {
-          return Effect.fail(new SpawnError({ program: "systemctl", reason: "spawn systemctl ENOENT", code: "ENOENT", cause: new Error("spawn systemctl ENOENT") }))
-        }
-        return Effect.succeed({ stdout: "", stderr: answered.stderr, ending: { _tag: "Exited", code: answered.code } as const, cutoff: "none" as const })
-      }),
-    spawn: () => Effect.die("The timer starts no process that it does not wait for."),
-    detached: () => Effect.die("The timer starts no process that it does not wait for.")
-  }))
-  const place: TimerPlace = { unitDirectory, runtime: paths.runtime ?? "/usr/local/bin/bun", entry: paths.entry ?? "/opt/ultrafuzz/dist/cli.js" }
-  const timer = yield* Effect.provide(Effect.map(HostTimer, (service) => service), Layer.provide(HostTimer.layer, subprocess)).pipe(
-    Effect.provideService(TimerPlace, place)
-  )
-  const unitFiles = Effect.map(Effect.orElseSucceed(fs.readDirectory(unitDirectory), () => []), (names) => [...names].sort())
-  return { timer, calls, unitDirectory, unitFiles, textOf: (name: string) => fs.readFileString(join(unitDirectory, name)) }
-})
-
-const answers: Answer = () => ({ code: 0, stderr: "" })
 
 const TIMER_UNIT = [
   "[Unit]",
@@ -159,4 +127,17 @@ live("the removal of a timer that was never installed runs no systemctl, and a r
     const failure = yield* Effect.flip(host.timer.remove(HOME))
     expect([failure._tag, failure.message]).toEqual(["HostTimerFailure", "systemctl --user daemon-reload failed (1): Failed to connect to bus"])
     expect(yield* host.unitFiles).toEqual([])
+  }))
+
+timed("a failed install does not wait longer than 10 seconds for a unit file that the file system does not delete", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const time = yield* TestTime
+    const host = yield* hostWhoseSystemctl(() => ({ code: 1, stderr: "" }))
+    const neverDeletes = FileSystem.FileSystem.of({ ...fs, remove: () => Effect.never })
+    const timer = yield* Effect.provide(Effect.map(HostTimer, (service) => service), host.layer).pipe(Effect.provideService(FileSystem.FileSystem, neverDeletes))
+    const install = yield* Effect.forkChild(Effect.flip(timer.install(HOME)))
+    yield* time.asleep(10_000)
+    yield* time.advance("10 seconds")
+    expect((yield* Fiber.join(install)).message).toBe("systemctl --user daemon-reload failed (1).")
   }))
