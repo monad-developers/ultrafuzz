@@ -1953,10 +1953,10 @@ live("a link that the harness left at the file of an exported session is not fol
     expect(yield* completionOf(staged)).toEqual(record)
   }), 20_000)
 
-live("a link that the harness left at raw/pricing.json is not followed: the prices are not kept, and the cost is still recorded", () =>
+live("a link that the harness left at raw/pricing.json is not followed: the worker writes no price file and asks no price, and the tokens are still recorded", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
-    yield* catalogAnswers(catalog({ prompt: "0.000002", completion: "0.00001" }))
+    const { requests } = yield* networkAnswers(catalog({ prompt: "0.000002", completion: "0.00001" }))
     const staged = yield* stagedRun({
       harness: "codex",
       afterVersion: ({ root, raw }) =>
@@ -1970,9 +1970,10 @@ live("a link that the harness left at raw/pricing.json is not followed: the pric
         ].join("\n")
     })
     const record = yield* workerOn(staged)
+    expect(requests).toEqual([])
     expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
     expect((yield* fs.lstat(join(staged.raw, "pricing.json"))).type).toBe("SymbolicLink")
-    expect(record.usage.cost_usd).toBe(800 * 0.000002 + 200 * 0.000002 + 100 * 0.00001)
+    expect(record.usage).toEqual(TOKENS_WITHOUT_A_PRICE)
     expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
   }), 20_000)
 
