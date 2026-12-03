@@ -91,4 +91,21 @@ modal app stop ultrafuzz     # Ends the app and every sandbox in it, also runs t
 
 Use `cancel` to stop one run. The local files of a run are in `~/.ultrafuzz/runs/<run-id>/`.
 
+**A run from before the Volume ID was recorded.** The record of a Modal run holds the ID of its Volume in `executor.volume_id`. A run that was launched before this field existed has none, and neither has a run whose launch failed before Modal answered with a Volume. Ultrafuzz then never deletes its Volume, because only the name would say which Volume it is. Remove such a Volume by hand when you have collected the run. `ENVIRONMENT` is `environment` under `executor` in `~/.ultrafuzz/runs/RUN_ID/run.json`; leave `--env` out when the record names none.
+
+```sh
+modal volume delete RUN_ID --env ENVIRONMENT
+```
+
 **Recover.** `recover RUN_ID --executor modal` reads the Volume of that run. `recover` without an ID reads every configured executor, and `recover --executor modal` only Modal. For Modal it reads every Volume of the environment that is named like a run ID, one after the other, each through a helper sandbox. It also finds runs that were launched from another machine in the same environment. With many retained Volumes it takes a long time. Delete the Volumes of collected runs, or use a separate Modal environment.
+
+## How the store of a run is removed
+
+Each executor can remove the store of one run. No command of this release calls it yet: the `cleanup` command is not there ([Status](status.md)). Until then, remove storage by hand as the two sections above show.
+
+The removal works on a run that has a local record. A store without a record is found by `recover`, which writes a record for it. The executor first looks at the store and notes its identity. Immediately before the removal it looks again and removes the store only when it is still the same one. It never stops a run: while the container or the sandbox runs, nothing is removed. Use `cancel` for that. The local files of the run are not touched.
+
+- **Docker.** The container is removed first, by its ID and without force, and then the volume. A container or a volume that does not carry the label of the run is left alone, and so is a volume that was made again under the same name since the first look. Docker gives a volume no ID, so the identity is its name, its labels `ultrafuzz.run` and `ultrafuzz.schema` and its creation time. Reader containers and the worker image are never removed. A reader container that a killed command left keeps the volume in use, and the volume then stays. List such containers with `docker ps -aq --filter label=ultrafuzz.reader=RUN_ID` and remove them.
+- **Modal.** Only the Volume is removed, by its ID and never by its name. The Volume must have the ID in the record, so a Volume that someone made again under the name of the run is left alone. The app and the environment are those of the record, not those of the current configuration. The ended sandbox, the app and the image stay. A run without a recorded Volume ID keeps its Volume (see "A run from before the Volume ID was recorded" above).
+
+Each resource ends as deleted, absent or retained with the reason.

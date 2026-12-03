@@ -1,7 +1,8 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { afterAll, expect } from "bun:test"
+import { randomBytes } from "node:crypto"
 import { join, resolve } from "node:path"
-import { Clock, Console, Effect, FileSystem, Layer, ManagedRuntime } from "effect"
+import { Clock, Console, Effect, FileSystem, Layer, ManagedRuntime, Option } from "effect"
 import { type DockerAnswer, type DockerArguments, DockerCli } from "../src/docker-cli"
 import { Engine, HostEnvironment } from "../src/engine"
 import { ExecutorRegistry } from "../src/executor"
@@ -23,7 +24,8 @@ const MINUTE = 60_000
 
 const launched: Array<string> = []
 const broughtByRecoverFromOtherWorkspaces = new Set<string>()
-const progress: { passed: number; first: RunRecord | undefined } = { passed: 0, first: undefined }
+const progress: { passed: number; first: RunRecord | undefined; cancelled: RunRecord | undefined } = { passed: 0, first: undefined, cancelled: undefined }
+const ID_OF_NO_RUN = `20000101-000000-${randomBytes(4).toString("hex")}`
 
 const exitOf = (answer: DockerAnswer): { readonly code: number; readonly stdout: string; readonly stderr: string } =>
   answer._tag === "Exited" ? answer : { code: 1, stdout: "", stderr: answer.stderr }
@@ -119,7 +121,7 @@ const removeRunFromDocker = Effect.fn("removeRunFromDocker")(function*(id: strin
 const removeOwnRunsFromDocker = Effect.fn("removeOwnRunsFromDocker")(function*(home: string) {
   const own = [...launched, ...(yield* runsInRegistry(home))].filter((id) => !broughtByRecoverFromOtherWorkspaces.has(id))
   for (const id of new Set(own)) {
-    if (progress.passed < 3) yield* Effect.ignore(describeRunThatDidNotPass(home, id))
+    if (progress.passed < 4) yield* Effect.ignore(describeRunThatDidNotPass(home, id))
     yield* Effect.ignore(removeRunFromDocker(id))
   }
 }, (removal) => Effect.ignore(removal))
@@ -273,5 +275,50 @@ integration("a run that is cancelled in flight ends as cancelled without waiting
     expect(yield* filesThatHoldTheKey(join(home, "runs", run.id))).toEqual([])
     expect(yield* inspect("container", "inspect", "--format", "{{.State.Status}}", name)).toBe("exited")
     expect(yield* inspect("volume", "inspect", "--format", "{{.Name}}", name)).toBe(name)
+    progress.cancelled = done
+    progress.passed++
+  })), 10 * MINUTE)
+
+const recordUnderTheName = (run: RunRecord, id: string): RunRecord =>
+  run.executor.name === "docker"
+    ? { ...run, id, executor: { ...run.executor, container_name: `ultrafuzz-${id}`, volume_name: `ultrafuzz-${id}`, runtime_id: null } }
+    : run
+
+integration("the removal of a store deletes the container and the volume of the run that they belong to, and leaves alone a volume that has the name of a run and not its label", () =>
+  onTheEngine(Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const executor = yield* ExecutorRegistry.use((registry) => registry.get("docker"))
+    expect(progress.cancelled).toBeDefined()
+    const run = yield* (yield* Engine).status(progress.cancelled?.id ?? "")
+    const name = `ultrafuzz-${run.id}`
+
+    const strangerName = `ultrafuzz-${ID_OF_NO_RUN}`
+    const stranger = recordUnderTheName(run, ID_OF_NO_RUN)
+    launched.push(ID_OF_NO_RUN)
+    yield* inspect("volume", "create", strangerName)
+    const unlabelled = Option.getOrThrow(yield* executor.inspectStore(stranger))
+    expect(unlabelled).toMatchObject({ kind: "docker-volume", name: strangerName })
+    expect(yield* executor.removeStore({ record: stranger, expected: unlabelled })).toEqual([
+      { kind: "docker-container", name: strangerName, id: null, outcome: "absent" },
+      { kind: "docker-volume", name: strangerName, id: unlabelled.id, outcome: "retained", error: `Docker volume ${strangerName} does not carry the label of run ${ID_OF_NO_RUN}. It is left alone.` }
+    ])
+    expect(yield* inspect("volume", "inspect", "--format", "{{.Name}}", strangerName)).toBe(strangerName)
+
+    const store = Option.getOrThrow(yield* executor.inspectStore(run))
+    expect(store).toEqual({ kind: "docker-volume", name, id: `${name}@${store.createdAt}`, createdAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/) })
+    expect(yield* executor.removeStore({ record: run, expected: { ...store, id: `${name}@2000-01-01T00:00:00Z` } })).toEqual([
+      { kind: "docker-container", name, id: run.executor.runtime_id, outcome: "deleted" },
+      { kind: "docker-volume", name, id: `${name}@2000-01-01T00:00:00Z`, outcome: "retained", error: `Docker volume ${name} has the identity ${store.id}, not ${name}@2000-01-01T00:00:00Z. It is left alone.` }
+    ])
+    expect(yield* inspect("volume", "inspect", "--format", "{{.Name}}", name)).toBe(name)
+    expect(yield* executor.removeStore({ record: run, expected: store })).toEqual([
+      { kind: "docker-container", name, id: run.executor.runtime_id, outcome: "absent" },
+      { kind: "docker-volume", name, id: store.id, outcome: "deleted" }
+    ])
+    expect((yield* docker("container", "inspect", name)).code).not.toBe(0)
+    expect((yield* docker("volume", "inspect", name)).code).not.toBe(0)
+    expect(yield* executor.inspectStore(run)).toEqual(Option.none())
+    expect((yield* executor.removeStore({ record: run, expected: store })).map((resource) => resource.outcome)).toEqual(["absent", "absent"])
+    expect(yield* fs.readFileString(join(yield* WorkspaceHome, "runs", run.id, "collected/raw/notes.md"))).toBe("started\n")
     progress.passed++
   })), 10 * MINUTE)

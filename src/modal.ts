@@ -12,6 +12,7 @@ import {
   ExecutorFailure,
   type ExecutorRefused,
   jobWithDeadlineFromNow,
+  type Launched,
   LaunchNotStarted,
   LaunchUnconfirmed,
   MODAL_MAX_RUN_SECONDS,
@@ -21,7 +22,9 @@ import {
   PackageRoot,
   recordOfItsStore,
   reportUnusableRecord,
+  retained,
   RUN_ID_REFUSED,
+  type RunResource,
   RUN_STORE_MOUNT,
   stageRuntime,
   STORED_RECORD_MAX_BYTES,
@@ -29,9 +32,12 @@ import {
   type StoredRecordUnusable,
   storedRunRecord,
   type StoreFailure,
+  type StoreIdentity,
+  type StoreToRemove,
   type Submission,
   tarOfDirectory,
   unusableStoredRecord,
+  withOutcome,
   WORKER_COMMAND,
   workerBundleMissing
 } from "./executor"
@@ -65,6 +71,9 @@ const LOG_TAIL_ENTRIES = 40
 const LOG_TAIL_CHARACTERS = 4000
 const COMMAND_STDERR_CHARACTERS = 500
 const VOLUME_LIST_PAGE = 100
+
+const NO_RECORDED_VOLUME_ID = "launched before store identities were recorded; remove the Volume by hand"
+const SANDBOX_STILL_RUNS = "the sandbox still runs"
 
 const HELPER_IMAGE = "debian:bookworm-slim"
 const STAGING_ARCHIVE_ON_HELPER_DISK = "/tmp/ultrafuzz-staging.tar"
@@ -303,14 +312,14 @@ const storeAfter = (stopped: FailedSubmission<unknown>): StoreAfterFailedSubmiss
   }
 }
 
-const failedLaunchOf = (left: "kept" | StoreRemoval, cause: unknown): LaunchNotStarted | LaunchUnconfirmed => {
+const failedLaunchOf = (left: "kept" | StoreRemoval, failed: { readonly cause: unknown; readonly storeId: string | undefined }): LaunchNotStarted | LaunchUnconfirmed => {
   switch (left) {
     case "nothing-left":
-      return new LaunchNotStarted({ cause })
+      return new LaunchNotStarted({ cause: failed.cause })
     case "may-remain":
-      return new LaunchUnconfirmed({ cause })
+      return new LaunchUnconfirmed(failed)
     case "kept":
-      return new LaunchUnconfirmed({ cause })
+      return new LaunchUnconfirmed(failed)
     default:
       return left satisfies never
   }
@@ -713,18 +722,22 @@ export const makeModalExecutor = Effect.gen(function*() {
     })
     const { app, client, image } = yield* Effect.mapError(Effect.interruptible(beforeAnythingIsCreated), (cause) => new LaunchNotStarted({ cause }))
 
+    const made: { storeId: string | undefined } = { storeId: undefined }
+
     const fillStore = Effect.gen(function*() {
       const store = yield* asked(() => client.volumes.fromName(config.volume_name, { ...environmentOf(config), createIfMissing: true, version: 2 }))
+      made.storeId = store.volumeId
       const helper = yield* helperSandbox({ client, app, store, mount: "read-write", lifetime: HELPER_SANDBOX_LIFETIME })
       yield* uploadAsOneArchive(helper, staging)
       const job = yield* withFiles(jobWithDeadlineFromNow({ stagingDirectory: staging, timeoutSeconds: runSeconds }))
+      if (job.record.executor.name === "modal") job.record.executor.volume_id = store.volumeId
       yield* asked(() => helper.filesystem.writeText(JSON.stringify(job), `${RUN_STORE_MOUNT}/job.json`))
       yield* asked(() => helper.filesystem.writeText(JSON.stringify(job.record), `${RUN_STORE_MOUNT}/run.json`))
       yield* commitStore(helper)
       return store
     }).pipe(Effect.scoped)
 
-    const submitted: Effect.Effect<string, FailedSubmission<Failure>> = Effect.gen(function*() {
+    const submitted: Effect.Effect<Launched, FailedSubmission<Failure>> = Effect.gen(function*() {
       const store = yield* Effect.mapError(Effect.interruptible(fillStore), stoppedBeforeWorkerRequest)
       return yield* Effect.uninterruptible(Effect.gen(function*() {
         const secret = yield* Effect.mapError(asked(() => client.secrets.fromObject({ OPENROUTER_API_KEY: submission.apiKey })), stoppedBeforeWorkerRequest)
@@ -745,20 +758,20 @@ export const makeModalExecutor = Effect.gen(function*() {
           ),
           workerRequestFailed
         )
-        return worker.sandboxId
+        return { runtimeId: worker.sandboxId, storeId: store.volumeId }
       }))
     })
 
     return yield* Effect.catch(submitted, (stopped) => {
-      const cause = stopped.failure
+      const failed = { cause: stopped.failure, storeId: made.storeId }
       const store = storeAfter(stopped)
       switch (store) {
         case "keep":
-          return Effect.fail(failedLaunchOf("kept", cause))
+          return Effect.fail(failedLaunchOf("kept", failed))
         case "remove-unless-sandbox-may-exist":
           return Effect.flatMap(
             Effect.interruptible(removeStoreUnlessSandboxMayExist({ client, config, id: record.id })),
-            (left) => Effect.fail(failedLaunchOf(left, cause))
+            (left) => Effect.fail(failedLaunchOf(left, failed))
           )
         default:
           return store satisfies never
@@ -960,6 +973,7 @@ export const makeModalExecutor = Effect.gen(function*() {
         const reader = yield* helperSandbox({ client, app: yield* app, store: store.value, mount: "read-only", lifetime: HELPER_SANDBOX_LIFETIME })
         const complete = yield* readStoredRecord(reader, "complete.json")
         const stored = Option.isSome(complete) ? complete : yield* readStoredRecord(reader, "run.json")
+        if (Option.isSome(stored) && stored.value.executor.name === "modal") stored.value.executor.volume_id ??= store.value.volumeId
         return Option.some(recordOfItsStore(stored, { run: name, executor: "modal", volume: name }))
       }).pipe(Effect.scoped)
       const found = yield* (named === undefined ? Effect.catch(read, (failure) => Effect.succeedSome(Result.fail(failure.message))) : read)
@@ -974,6 +988,31 @@ export const makeModalExecutor = Effect.gen(function*() {
     return { records, failures }
   }, asExecutorFailure)
 
-  const executor: Executor = { prepare, launch, observe, downloadOutputs, cancel, recoverRecords }
+  const inspectStore = Effect.fn("ModalExecutor.inspectStore")(function*(record: RunRecord) {
+    const config = yield* Effect.fromResult(modalRecordOf(record))
+    const client = yield* clientWithCredentials
+    const store = yield* existingVolume({ client, place: config, name: config.volume_name })
+    return Option.map(store, (volume): StoreIdentity => ({ kind: "modal-volume", name: config.volume_name, id: volume.volumeId, createdAt: null }))
+  }, asExecutorFailure)
+
+  const removeStore = Effect.fn("ModalExecutor.removeStore")(function*(removal: StoreToRemove) {
+    const { expected, record } = removal
+    const config = yield* Effect.fromResult(modalRecordOf(record))
+    const volume: RunResource = { kind: "modal-volume", name: config.volume_name, id: expected.id }
+    if (config.volume_id === undefined) return [retained(volume, NO_RECORDED_VOLUME_ID)]
+    const client = yield* clientWithCredentials
+    const sandbox = yield* Effect.scoped(sandboxOfRun({ client, config, id: record.id }))
+    if (Option.isSome(sandbox) && sandbox.value.exitCode === null) return [retained(volume, SANDBOX_STILL_RUNS)]
+    const store = yield* existingVolume({ client, place: config, name: config.volume_name })
+    if (Option.isNone(store)) return [withOutcome(volume, "absent")]
+    const volumeId = store.value.volumeId
+    const otherId = [config.volume_id, expected.id].find((known) => known !== volumeId)
+    if (otherId !== undefined) return [retained(volume, `Modal Volume ${config.volume_name} has ID ${volumeId}, not ${otherId}. It is left alone.`)]
+    const deleted = yield* Effect.result(asked(() => client.cpClient.volumeDelete({ volumeId })))
+    if (Result.isSuccess(deleted)) return [withOutcome(volume, "deleted")]
+    return [modalDoesNotKnowIt(deleted.failure) ? withOutcome(volume, "absent") : retained(volume, deleted.failure.message)]
+  }, asExecutorFailure)
+
+  const executor: Executor = { prepare, launch, observe, downloadOutputs, cancel, recoverRecords, inspectStore, removeStore }
   return executor
 })

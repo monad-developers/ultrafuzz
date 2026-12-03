@@ -10,6 +10,7 @@ export const RUN = "20261103-120000-aabbccdd"
 export const OTHER_RUN = "20261103-130000-11223344"
 export const NAME = `ultrafuzz-${RUN}`
 export const CONTAINER_ID = `${"c0ffee".repeat(10)}abcd`
+export const VOLUME_CREATED_AT = "2026-11-03T12:00:00Z"
 export const KEY = "test-key-that-must-stay-out-of-every-argument"
 
 type DockerBlock = Extract<RunRecord["executor"], { name: "docker" }>
@@ -149,6 +150,7 @@ const fakeDocker = Effect.gen(function*() {
   const images = new Set(["example/worker:1"])
   const containers = new Map<string, FakeContainer>()
   const volumes = new Map<string, string>()
+  const volumeFacts = new Map<string, { readonly createdAt?: string; readonly schema?: string }>()
   const store = new Map<string, Uint8Array>()
   const uploads: Array<Upload> = []
   const builds: Array<{ readonly files: ReadonlyArray<string>; readonly dockerfile: string }> = []
@@ -203,6 +205,21 @@ const fakeDocker = Effect.gen(function*() {
     return exited({ stdout: lines.join("\n") })
   }
 
+  const inspectedVolume = (format: string, name: string): string => {
+    const run = volumes.get(name) ?? ""
+    const facts = volumeFacts.get(name)
+    return format
+      .replaceAll("{{.Name}}", name)
+      .replaceAll("{{.CreatedAt}}", facts?.createdAt ?? VOLUME_CREATED_AT)
+      .replaceAll('{{index .Labels "ultrafuzz.run"}}', run)
+      .replaceAll('{{index .Labels "ultrafuzz.schema"}}', facts?.schema ?? (run ? "ultrafuzz.run.v2" : ""))
+  }
+
+  const removedContainer = (nameOrId: string): DockerAnswer => {
+    const [name] = [...containers].find(([known, container]) => known === nameOrId || container.id === nameOrId) ?? []
+    return name !== undefined && containers.delete(name) ? exited() : noSuchContainer(nameOrId)
+  }
+
   const usual = (command: DockerCommand): Answer =>
     Effect.gen(function*() {
       const { args } = command
@@ -225,7 +242,7 @@ const fakeDocker = Effect.gen(function*() {
           return exited({ stdout: `${last}\n` })
         case "volume inspect":
           return volumes.has(last)
-            ? exited({ stdout: `${volumes.get(last)}\n` })
+            ? exited({ stdout: `${inspectedVolume(args[args.indexOf("--format") + 1] ?? "", last)}\n` })
             : exited({ code: 1, stderr: `Error response from daemon: get ${last}: no such volume` })
         case "volume ls":
           return labelledVolumes(args[args.indexOf("--filter") + 1] ?? "")
@@ -242,7 +259,7 @@ const fakeDocker = Effect.gen(function*() {
         case "cp":
           return yield* (last === "-" ? copiedFromStore(command) : copiedToStore(command))
         case "rm":
-          return containers.delete(last) ? exited() : noSuchContainer(last)
+          return removedContainer(last)
         case "exec":
         case "stop":
           return exited()
@@ -277,6 +294,7 @@ const fakeDocker = Effect.gen(function*() {
     images,
     containers,
     volumes,
+    volumeFacts,
     store,
     uploads,
     builds,

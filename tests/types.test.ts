@@ -79,6 +79,14 @@ test("a record can say why a run without a report got no continuation, in one of
   expect(["continuation_skipped" in record(), isRunRecord(record())]).toEqual([false, true])
 })
 
+test("a Modal record with the ID of its Volume and one from before that ID was recorded are both run records, and a Volume ID that is no text is none", () => {
+  const modal = finished().executor
+  expect(isRunRecord({ ...finished(), executor: { ...modal, volume_id: "vo-0123456789" } })).toBe(true)
+  expect("volume_id" in modal).toBe(false)
+  expect(isRunRecord({ ...finished(), executor: modal })).toBe(true)
+  expect(isRunRecord({ ...finished(), executor: { ...modal, volume_id: 7 } })).toBe(false)
+})
+
 test("a value with a wrong or missing field is no run record", () => {
   const { executor: _executor, ...withoutExecutor } = record()
   const { usage: _usage, ...withoutUsage } = record()

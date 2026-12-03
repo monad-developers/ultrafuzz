@@ -10,6 +10,7 @@ import {
   type Executor,
   ExecutorFailure,
   jobWithDeadlineFromNow,
+  type Launched,
   LaunchNotStarted,
   LaunchUnconfirmed,
   notConfigured,
@@ -18,16 +19,21 @@ import {
   PackageRoot,
   recordOfItsStore,
   reportUnusableRecord,
+  retained,
   RUN_ID_REFUSED,
+  type RunResource,
   RUN_STORE_MOUNT,
   stageRuntime,
   STORED_RECORD_MAX_BYTES,
   type StoredRecordFile,
   storedRunRecord,
   type StoreFailure,
+  type StoreIdentity,
+  type StoreToRemove,
   type Submission,
   tarOfDirectory,
   unusableStoredRecord,
+  withOutcome,
   WORKER_COMMAND,
   workerBundleMissing
 } from "./executor"
@@ -52,6 +58,7 @@ const FAILURE_DETAIL_CHARACTERS = 2000
 
 const DOCKER_RESOURCE_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/
 const CONTAINER_ID = /^[a-f0-9]{12,64}$/
+const FULL_CONTAINER_ID = /^[a-f0-9]{64}$/
 const VERBS_OF_TWO_WORDS = ["container", "volume", "image"]
 
 const DAEMON_DID_NOT_ANSWER = /cannot connect to the docker daemon|docker daemon socket|error during connect/i
@@ -63,6 +70,8 @@ const HOST_CAPACITY_FORMAT = "{{.NCPU}} {{.MemTotal}} {{.OSType}}"
 const CONTAINER_FORMAT = `{{.Id}} {{.State.Status}} {{.State.ExitCode}} {{index .Config.Labels "${RUN_ID_LABEL}"}}`
 const VOLUME_OWNER_FORMAT = `{{index .Labels "${RUN_ID_LABEL}"}}`
 const LABELLED_VOLUME_FORMAT = `{{.Name}} {{.Label "${RUN_ID_LABEL}"}}`
+const STORE_FORMAT = `{{.Name}} {{.CreatedAt}} {{index .Labels "${RUN_ID_LABEL}"}} {{index .Labels "${RECORD_SCHEMA_LABEL}"}}`
+const STORE_FORMAT_FIELDS = 4
 
 const KEY_PASSED_BY_NAME = ["--env", "OPENROUTER_API_KEY"]
 const START_AS_ROOT = ["--user", "0:0"]
@@ -137,26 +146,63 @@ interface Container {
   readonly id: string
   readonly lifecycle: Lifecycle
   readonly exit: number
+  readonly run: string
 }
+
+interface Owned {
+  readonly what: "container" | "volume"
+  readonly name: string
+  readonly run: string
+}
+
+const notOfTheRun = (owned: Owned): string => `Docker ${owned.what} ${owned.name} does not carry the label of run ${owned.run}. It is left alone.`
 
 const LIFECYCLE_OF_STATUS = new Map<string, Lifecycle>([["created", "never-started"], ["running", "alive"], ["paused", "alive"], ["restarting", "alive"]])
 
 const lifecycleOf = (status: string): Lifecycle => LIFECYCLE_OF_STATUS.get(status) ?? "ended"
 
-const containerOf = (inspection: {
-  readonly answer: string
-  readonly name: string
-  readonly run: string
-}): Result.Result<Container, DockerFailure> => {
-  const [id, status, exit, owner] = inspection.answer.trim().split(/\s+/)
+const containerOf = (inspection: { readonly answer: string; readonly name: string }): Result.Result<Container, DockerFailure> => {
+  const [id, status, exit, run = ""] = inspection.answer.trim().split(/\s+/)
   if (!id || !status || !Number.isInteger(Number(exit))) {
     return Result.fail(failed(`docker container inspect returned an unexpected answer for ${inspection.name}.`))
   }
-  if (owner !== inspection.run) {
-    return Result.fail(failed(`Docker container ${inspection.name} does not carry the label of run ${inspection.run}. It is left alone.`))
-  }
-  return Result.succeed({ id, lifecycle: lifecycleOf(status), exit: Number(exit) })
+  return Result.succeed({ id, lifecycle: lifecycleOf(status), exit: Number(exit), run })
 }
+
+const reasonToKeepContainer = (seen: { readonly container: Container; readonly docker: DockerRecord; readonly run: string }): string | undefined => {
+  const { container, docker, run } = seen
+  if (container.run !== run) return notOfTheRun({ what: "container", name: docker.container_name, run })
+  if (container.lifecycle === "alive") return "the container still runs"
+  const recorded = docker.runtime_id ?? ""
+  return FULL_CONTAINER_ID.test(recorded) && recorded !== container.id
+    ? `Docker container ${docker.container_name} has ID ${container.id}, not ${recorded}. It is left alone.`
+    : undefined
+}
+
+interface VolumeLook {
+  readonly identity: StoreIdentity
+  readonly run: string
+  readonly schema: string
+}
+
+const volumeLookOf = (inspection: { readonly answer: string; readonly name: string }): Result.Result<VolumeLook, DockerFailure> => {
+  const fields = inspection.answer.replace(/\r?\n$/, "").split(" ")
+  const [name, createdAt = "", run = "", schema = ""] = fields
+  if (fields.length !== STORE_FORMAT_FIELDS || name !== inspection.name) {
+    return Result.fail(failed(`docker volume inspect returned an unexpected answer for ${inspection.name}.`))
+  }
+  return Result.succeed({ identity: { kind: "docker-volume", name, id: `${name}@${createdAt}`, createdAt: createdAt || null }, run, schema })
+}
+
+const reasonToKeepVolume = (seen: { readonly look: VolumeLook; readonly expected: StoreIdentity; readonly run: string }): string | undefined => {
+  const { expected, look, run } = seen
+  const { id, name } = look.identity
+  if (look.run !== run) return notOfTheRun({ what: "volume", name, run })
+  if (look.schema !== RECORD_SCHEMA) return `Docker volume ${name} does not carry the label ${RECORD_SCHEMA_LABEL}=${RECORD_SCHEMA}. It is left alone.`
+  return id === expected.id ? undefined : `Docker volume ${name} has the identity ${id}, not ${expected.id}. It is left alone.`
+}
+
+const listsReadersOf = (run: string): string => `Remove reader containers of the run: docker ps -aq --filter label=${READER_RUN_ID_LABEL}=${run}`
 
 interface LabelledVolume {
   readonly volume: string
@@ -299,11 +345,17 @@ export const dockerExecutor = Effect.gen(function*() {
 
   const usableImage = (configured: string | undefined) => configured ? pulledIfAbsent(configured) : builtOncePerDockerfile()
 
-  const inspected = Effect.fn("Docker.inspected")(function*(owned: { readonly container: string; readonly run: string }) {
-    const exit = yield* exited({ args: ["container", "inspect", "--format", CONTAINER_FORMAT, owned.container] })
-    if (exit.code === 0) return Option.some(yield* Effect.fromResult(containerOf({ answer: exit.stdout, name: owned.container, run: owned.run })))
+  const containerNamed = Effect.fn("Docker.containerNamed")(function*(name: string) {
+    const exit = yield* exited({ args: ["container", "inspect", "--format", CONTAINER_FORMAT, name] })
+    if (exit.code === 0) return Option.some(yield* Effect.fromResult(containerOf({ answer: exit.stdout, name })))
     if (NO_SUCH_CONTAINER.test(exit.stderr)) return Option.none<Container>()
     return yield* failureOf(["container", "inspect"], exit)
+  })
+
+  const inspected = Effect.fn("Docker.inspected")(function*(owned: { readonly container: string; readonly run: string }) {
+    const found = yield* containerNamed(owned.container)
+    if (Option.isSome(found) && found.value.run !== owned.run) return yield* failed(notOfTheRun({ what: "container", name: owned.container, run: owned.run }))
+    return found
   })
 
   const ownedVolumeExists = Effect.fn("Docker.ownedVolumeExists")(function*(owned: { readonly volume: string; readonly run: string }) {
@@ -312,10 +364,15 @@ export const dockerExecutor = Effect.gen(function*() {
       if (NO_SUCH_VOLUME.test(exit.stderr)) return false
       return yield* failureOf(["volume", "inspect"], exit)
     }
-    if (exit.stdout.trim() !== owned.run) {
-      return yield* failed(`Docker volume ${owned.volume} does not carry the label of run ${owned.run}. It is left alone.`)
-    }
+    if (exit.stdout.trim() !== owned.run) return yield* failed(notOfTheRun({ what: "volume", name: owned.volume, run: owned.run }))
     return true
+  })
+
+  const lookedAtVolume = Effect.fn("Docker.lookedAtVolume")(function*(volume: string) {
+    const exit = yield* exited({ args: ["volume", "inspect", "--format", STORE_FORMAT, volume] })
+    if (exit.code === 0) return Option.some(yield* Effect.fromResult(volumeLookOf({ answer: exit.stdout, name: volume })))
+    if (NO_SUCH_VOLUME.test(exit.stderr)) return Option.none<VolumeLook>()
+    return yield* failureOf(["volume", "inspect"], exit)
   })
 
   const unstartedReadOnlyReader = Effect.fn("Docker.unstartedReadOnlyReader")(function*(store: {
@@ -453,7 +510,8 @@ export const dockerExecutor = Effect.gen(function*() {
         clientEnvironment: { OPENROUTER_API_KEY: apiKey }
       })
       yield* fillStoreThenStart({ docker, stagingDirectory, privateStartDirectory })
-      return runtimeIdOf({ answer, containerName: docker.container_name })
+      const launched: Launched = { runtimeId: runtimeIdOf({ answer, containerName: docker.container_name }) }
+      return launched
     })
     return yield* Effect.uninterruptible(Effect.catch(createFillAndStart, nothingLeftOrUnconfirmed(docker)))
   }, Effect.scoped)
@@ -543,6 +601,48 @@ export const dockerExecutor = Effect.gen(function*() {
     return { records, failures }
   }, failInSystemWords, Effect.mapError((cause) => new ExecutorFailure({ cause })))
 
-  const executor: Executor = { prepare, launch, observe, downloadOutputs, cancel, recoverRecords }
+  const inspectStore = Effect.fn("Docker.inspectStore")(function*(record: RunRecord) {
+    const docker = yield* Effect.fromResult(handlesOf(record))
+    return Option.map(yield* lookedAtVolume(docker.volume_name), (look) => look.identity)
+  }, Effect.mapError((cause) => new ExecutorFailure({ cause })))
+
+  const removedContainer = Effect.fn("Docker.removedContainer")(function*(owned: { readonly docker: DockerRecord; readonly run: string }) {
+    const { docker, run } = owned
+    const recorded: RunResource = { kind: "docker-container", name: docker.container_name, id: docker.runtime_id }
+    const found = yield* containerNamed(docker.container_name)
+    if (Option.isNone(found)) return withOutcome(recorded, "absent")
+    const container: RunResource = { ...recorded, id: found.value.id }
+    const reason = reasonToKeepContainer({ container: found.value, docker, run })
+    if (reason !== undefined) return retained(container, reason)
+    const removal = yield* exited({ args: ["rm", found.value.id] })
+    if (removal.code === 0) return withOutcome(container, "deleted")
+    return NO_SUCH_CONTAINER.test(removal.stderr) ? withOutcome(container, "absent") : retained(container, failureOf(["rm"], removal).message)
+  })
+
+  const removedVolume = Effect.fn("Docker.removedVolume")(
+    function*(removal: StoreToRemove & { readonly volume: RunResource }) {
+      const { expected, record, volume } = removal
+      const look = yield* lookedAtVolume(volume.name)
+      if (Option.isNone(look)) return withOutcome(volume, "absent")
+      const reason = reasonToKeepVolume({ look: look.value, expected, run: record.id })
+      if (reason !== undefined) return retained(volume, reason)
+      const removed = yield* exited({ args: ["volume", "rm", volume.name] })
+      if (removed.code === 0) return withOutcome(volume, "deleted")
+      if (NO_SUCH_VOLUME.test(removed.stderr)) return withOutcome(volume, "absent")
+      return retained(volume, `${failureOf(["volume", "rm"], removed).message} ${listsReadersOf(record.id)}`)
+    },
+    (removing, removal) => Effect.catch(removing, (failure) => Effect.succeed(retained(removal.volume, failure.message)))
+  )
+
+  const removeStore = Effect.fn("Docker.removeStore")(function*(removal: StoreToRemove) {
+    const { expected, record } = removal
+    const docker = yield* Effect.fromResult(handlesOf(record))
+    const volume: RunResource = { kind: "docker-volume", name: docker.volume_name, id: expected.id }
+    const container = yield* removedContainer({ docker, run: record.id })
+    if (container.outcome === "retained") return [container, retained(volume, container.error)]
+    return [container, yield* removedVolume({ record, expected, volume })]
+  }, Effect.mapError((cause) => new ExecutorFailure({ cause })))
+
+  const executor: Executor = { prepare, launch, observe, downloadOutputs, cancel, recoverRecords, inspectStore, removeStore }
   return executor
 })

@@ -740,7 +740,7 @@ const watchPausedUntilStopped = Effect.fn("watchPausedUntilStopped")(function*(p
   const observed = { times: 0 }
   const asked = yield* Deferred.make<void>()
   const executor = executorWith({
-    launch: () => Effect.succeed("runtime-1"),
+    launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
     observe: () =>
       Effect.suspend(() => {
         observed.times++
@@ -785,7 +785,7 @@ live("a completion record with the three marks only makes each status call throw
     yield* systemTimeFrom(NOON)
     const bare = { id: "", asked: 0 }
     const executor = executorWith({
-      launch: ({ record }) => Effect.succeed(`runtime-of-${record.label}`),
+      launch: ({ record }) => Effect.succeed({ runtimeId: `runtime-of-${record.label}` }),
       observe: (record) =>
         Effect.suspend(() => {
           if (record.id !== bare.id) return Effect.succeed<Observation>({ _tag: "Completed", record: completionRecordOf(record) })
@@ -840,7 +840,7 @@ live("a completion record without the list of omitted paths is a failed collecti
     const outputs = yield* outputsOfAWorker
     const incomplete = { id: "" }
     const executor = executorWith({
-      launch: ({ record }) => Effect.succeed(`runtime-of-${record.label}`),
+      launch: ({ record }) => Effect.succeed({ runtimeId: `runtime-of-${record.label}` }),
       observe: (record) =>
         Effect.sync((): Observation => ({ _tag: "Completed", record: record.id === incomplete.id ? withoutOmittedPaths(record) : completionRecordOf(record) })),
       downloadOutputs: ({ destination }) => outputs(destination)
@@ -884,7 +884,7 @@ live("a wait and a watch read their limits and the first retry delay from the co
     const outputs = yield* outputsOfAWorker
     const unanswering = { id: "" }
     const executor = executorWith({
-      launch: ({ record }) => Effect.succeed(`runtime-of-${record.label}`),
+      launch: ({ record }) => Effect.succeed({ runtimeId: `runtime-of-${record.label}` }),
       observe: (record) =>
         Effect.suspend(() =>
           record.id === unanswering.id
@@ -927,7 +927,7 @@ live("a watch redacts a secret of the host in the line of a record that cannot b
     const { root, home } = yield* inSecretHome
     const noDirectory = "20200101-000000-0badbad0"
     const executor = executorWith({
-      launch: () => Effect.succeed("runtime-1"),
+      launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
       observe: () => Effect.fail(unanswered(`the platform refused ${HOST_SECRET}`))
     })
     const errors: Array<string> = []
@@ -968,7 +968,7 @@ unlessRoot(live)("a watch redacts a secret of the host in the line of a run list
     yield* Effect.addFinalizer(() => Effect.ignore(fs.chmod(closed, 0o700)))
     const observed = { times: 0 }
     const executor = executorWith({
-      launch: () => Effect.succeed("runtime-1"),
+      launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
       observe: () =>
         Effect.suspend(() => {
           observed.times++
