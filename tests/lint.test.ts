@@ -890,6 +890,53 @@ live("a here-document on the line of a here-string, of arithmetic or of a quoted
     ])
   }))
 
+live("a here-document in a run block ends at its end word behind the indentation of the block, and a comment after its end is reported", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      [WORKFLOW]: [
+        "jobs:",
+        "  build:",
+        "    steps:",
+        "      - run: |",
+        "          #! 1 a first line that would be a shebang in a script file",
+        "          cat <<EOF",
+        "          # data",
+        "          EOF",
+        "          # 2 after the end",
+        "",
+        "          tr a b <<<word; wide=$[1<<b]; cat <<-'EOF'",
+        "          \t# data behind a here-string and arithmetic",
+        "          \tEOF",
+        "          # 3 after the end with tabs before it",
+        "          if true; then",
+        "            cat <<EOF",
+        "            # data up to the end of the block, because spaces of the script stand before the end word",
+        "            EOF",
+        "            # data too",
+        "          fi",
+        "      - name: Indented",
+        "        run: |2",
+        "            cat <<EOF",
+        "            # data up to the end of the block, because the given indentation leaves two spaces before the end word",
+        "            EOF",
+        "            # data too",
+        "      - run: |2",
+        "            echo two spaces more",
+        "          cat <<EOF",
+        "          # data",
+        "          EOF",
+        "          # 4 after the end in a block with a given indentation"
+      ]
+    }, ["."])
+    const comment = (line: number, text: string) => at({ rule: "no-comment", file: WORKFLOW, line, text })
+    expect(violations).toEqual([
+      comment(5, "#! 1 a first line that would be a shebang in a script file"),
+      comment(9, "# 2 after the end"),
+      comment(14, "# 3 after the end with tabs before it"),
+      comment(32, "# 4 after the end in a block with a given indentation")
+    ])
+  }))
+
 live("a here-document behind the end of a `${` or of an index is still data, also when the `${` or the index started on an earlier line, and a comment after its end is reported", () =>
   Effect.gen(function*() {
     const violations = yield* found({

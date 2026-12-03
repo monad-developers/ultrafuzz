@@ -126,9 +126,12 @@ const readShellLine = (text: string, start: StartOfShellLine): ShellLine => {
 
 interface ShellReading {
   readonly heredocs: "read-here" | "left-to-the-caller"
+  readonly shebang: "on-the-first-line" | "nowhere"
 }
 
-const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = { heredocs: "read-here" }): ReadonlyArray<Span> => {
+const AS_A_SCRIPT_FILE: ShellReading = { heredocs: "read-here", shebang: "on-the-first-line" }
+
+const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = AS_A_SCRIPT_FILE): ReadonlyArray<Span> => {
   const found: Array<Span> = []
   const openHeredocs: Array<string> = []
   let inside = INSIDE_NOTHING
@@ -139,7 +142,7 @@ const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = { her
       return
     }
     const first = indentOf(line.text)
-    const isShebang = index === 0 && line.text.startsWith("#!")
+    const isShebang = reading.shebang === "on-the-first-line" && index === 0 && line.text.startsWith("#!")
     if (line.text[first] === "#" && !isShebang) {
       found.push(toEndOfLine(line, first))
       if (inside.quote === undefined) return
@@ -195,7 +198,7 @@ const dockerfileComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => 
       if (next.text[indentOf(next.text)] === "#") found.push(toEndOfLine(next, indentOf(next.text)))
       else instruction.push(next)
     }
-    if (RUN_INSTRUCTION.test(line.text)) found.push(...shellComments(instruction, { heredocs: "left-to-the-caller" }))
+    if (RUN_INSTRUCTION.test(line.text)) found.push(...shellComments(instruction, { heredocs: "left-to-the-caller", shebang: "nowhere" }))
     const bodyIsAScript = RUN_OF_A_HEREDOC.test(line.text)
     for (const delimiter of heredocsOfInstruction(instruction)) {
       const body: Array<Line> = []
@@ -211,7 +214,15 @@ const dockerfileComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => 
   return found
 }
 
-const BLOCK_SCALAR = /^(\s*(?:-\s+)*)(?:(["']?)([^"'#:]+)\2\s*:\s+)?[|>][+-]?[0-9]?[+-]?\s*(?:#.*)?$/
+const BLOCK_SCALAR = /^(\s*(?:-\s+)*)(?:(["']?)([^"'#:]+)\2\s*:\s+)?[|>][+-]?([0-9]?)[+-]?\s*(?:#.*)?$/
+
+const indentOfFirstText = (lines: ReadonlyArray<Line>): number => indentOf(lines.find((line) => line.text.trim() !== "")?.text ?? "")
+
+const withoutIndent = (lines: ReadonlyArray<Line>, indent: number): ReadonlyArray<Line> =>
+  lines.map((line) => {
+    const taken = Math.min(indent, indentOf(line.text))
+    return { start: line.start + taken, text: line.text.slice(taken) }
+  })
 
 const QUOTE_MAY_OPEN_AFTER_IN_YAML = /[:\-[{,]/
 
@@ -245,7 +256,7 @@ const yamlComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => {
     if (comment !== undefined) found.push(toEndOfLine(line, comment))
     const block = quote === undefined ? BLOCK_SCALAR.exec(line.text) : null
     if (block === null) continue
-    const [, lead = "", , key] = block
+    const [, lead = "", , key, indentGiven = ""] = block
     const parentIndent = key === undefined ? Math.max(lead.trimEnd().length - 1, 0) : lead.length
     const body: Array<Line> = []
     while (index < lines.length) {
@@ -254,7 +265,8 @@ const yamlComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => {
       body.push(inside)
       index++
     }
-    if (key === "run") found.push(...shellComments(body))
+    const indent = indentGiven === "" ? indentOfFirstText(body) : parentIndent + Number(indentGiven)
+    if (key === "run") found.push(...shellComments(withoutIndent(body, indent), { heredocs: "read-here", shebang: "nowhere" }))
   }
   return found
 }
