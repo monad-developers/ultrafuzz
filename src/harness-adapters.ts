@@ -78,26 +78,33 @@ const usageOfClaudeEvents = (events: ReadonlyArray<HarnessEvent>, auth: AuthMode
   }
 }
 
-const usageOfCodexEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
+const CHATGPT_SUBSCRIPTION = "ChatGPT subscription; no charge per token;"
+
+const usageOfCodexEvents = (events: ReadonlyArray<HarnessEvent>, auth: AuthMode | undefined): Usage => {
   const turns = events.filter((event) => event["type"] === "turn.completed")
   return {
     input_tokens: totalWhenAllCounted(turns.map((turn) => countOrNull(fieldOf(turn["usage"], "input_tokens")))),
     output_tokens: totalWhenAllCounted(turns.map((turn) => countOrNull(fieldOf(turn["usage"], "output_tokens")))),
     cost_usd: null,
-    cost_provenance: "Codex completed lead turns; cost unavailable without catalog pricing; subagents may be absent"
+    cost_provenance: auth === "subscription"
+      ? `${CHATGPT_SUBSCRIPTION} token counts from the completed lead turns; subagents may be absent.`
+      : "Codex completed lead turns; cost unavailable without catalog pricing; subagents may be absent"
   }
 }
 
-export const usageOfCodexResponses = (responses: ReadonlyArray<unknown>): Usage => ({
+export const usageOfCodexResponses = (responses: ReadonlyArray<unknown>, auth: AuthMode | undefined): Usage => ({
   input_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "input_tokens")))),
   output_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "output_tokens")))),
   cost_usd: null,
-  cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
+  cost_provenance: auth === "subscription"
+    ? `${CHATGPT_SUBSCRIPTION} token counts from the native rollouts.`
+    : "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
 })
 
 interface HarnessSettings {
   readonly model: string
   readonly effort: string | undefined
+  readonly auth: AuthMode | undefined
 }
 
 interface HarnessPlaces {
@@ -170,13 +177,14 @@ const codex: HarnessAdapter = {
   executable: "codex",
   nativeHomeBelowHome: ".codex",
   config: { file: "config.toml", fragment: "codex.toml", format: "toml" },
-  baseConfig: ({ model, effort }, { workspace, credentialVariable }) => ({
+  baseConfig: ({ model, effort, auth }, { workspace, credentialVariable }) => ({
     model,
     approval_policy: "never",
     sandbox_mode: "danger-full-access",
     project_doc_max_bytes: 0,
     check_for_update_on_startup: false,
     cli_auth_credentials_store: "file",
+    ...(auth === "subscription" ? { forced_login_method: "chatgpt" } : {}),
     projects: { [resolve(workspace)]: { trust_level: "untrusted" } },
     shell_environment_policy: { exclude: [credentialVariable] },
     ...(effort ? { model_reasoning_effort: effort } : {})

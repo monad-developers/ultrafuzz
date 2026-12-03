@@ -11,8 +11,9 @@ echo '{"type":"token_usage_record","payload":{"response_id":"resp_1","usage":{"i
   echo
   echo "Harness: codex"
   echo "Credential variables: $(env | cut -d= -f1 | grep -E 'API_KEY|TOKEN|SECRET|AUTH' | sort | tr '\n' ' ' | sed 's/ $//')"
-  echo "Length of the key: $(printf '%s' "$CODEX_API_KEY" | wc -c | tr -d ' ')"
+  echo "Length of the key: $(if [ -f "$CODEX_HOME/auth.json" ]; then cat "$CODEX_HOME/auth.json"; else printf '%s' "$CODEX_API_KEY"; fi | wc -c | tr -d ' ')"
   echo "Provider lines in config.toml: $(grep -c 'model_provider' "$CODEX_HOME/config.toml")"
+  echo "Forced login method: $(grep 'forced_login_method' "$CODEX_HOME/config.toml" || echo none)"
   echo "Credential store: $(grep 'cli_auth_credentials_store' "$CODEX_HOME/config.toml")"
   echo "Arguments: $*"
 } > "$raw/report.md"

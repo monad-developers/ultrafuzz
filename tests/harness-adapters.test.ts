@@ -89,3 +89,32 @@ it.live("a profile may set the knobs of its harness, and not the routing, a cred
     }
     expect(refusedKey("claude-code", "CLAUDE_CODE_OAUTH_TOKEN")).toBe("Unsupported native profile environment entry: CLAUDE_CODE_OAUTH_TOKEN")
   }))
+
+const CODEX_TURNS = [
+  { type: "turn.completed", usage: { input_tokens: 30, output_tokens: 4 } },
+  { type: "turn.completed", usage: { input_tokens: 12, output_tokens: 3 } }
+]
+
+it.live("a Codex run on a ChatGPT subscription has its tokens and no cost, never zero, and its source says that the subscription is not charged per token", () =>
+  Effect.sync(() => {
+    expect(usageFromEvents({ name: "codex", auth: "subscription" }, CODEX_TURNS)).toEqual({
+      input_tokens: 42,
+      output_tokens: 7,
+      cost_usd: null,
+      cost_provenance: "ChatGPT subscription; no charge per token; token counts from the completed lead turns; subagents may be absent."
+    })
+    expect(usageFromEvents({ name: "codex", auth: "subscription" }, [])).toEqual({
+      input_tokens: null,
+      output_tokens: null,
+      cost_usd: null,
+      cost_provenance: "ChatGPT subscription; no charge per token; token counts from the completed lead turns; subagents may be absent."
+    })
+    for (const auth of ["api-key", undefined] as const) {
+      expect(usageFromEvents({ name: "codex", auth }, CODEX_TURNS)).toEqual({
+        input_tokens: 42,
+        output_tokens: 7,
+        cost_usd: null,
+        cost_provenance: "Codex completed lead turns; cost unavailable without catalog pricing; subagents may be absent"
+      })
+    }
+  }))

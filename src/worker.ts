@@ -23,6 +23,7 @@ import {
   Stream
 } from "effect"
 import { stringify as yaml } from "yaml"
+import { secretValuesOf, valuesReplacedLive } from "./codex-login"
 import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 import { type HarnessEvent, isAccountingEvent, jsonObjectOfLine, sessionFromEvent, usageFromEvents } from "./harness-adapters"
 import {
@@ -36,14 +37,16 @@ import {
   harnessCommand,
   type HarnessContext,
   harnessUser,
+  LOGIN_FILE_BELOW_ROOT,
   pathExists,
   prepareHarness,
   readTextKeepingBom,
   regularFilesBelow,
+  takeBackLoginFile,
   WorkerEnvironment
 } from "./harnesses"
-import { redactDirectory, redactText, type WalkStep } from "./redaction"
-import { routeOf } from "./routes"
+import { exactSecretsReplaced, exactSecretsReplacedInFile, redactDirectory, redactText, type WalkStep } from "./redaction"
+import { isLoginFile, routeOf } from "./routes"
 import { FAILURE_EXIT_CODE, ProcessExit, runMain, Stop } from "./runtime"
 import { extractSourceArchive } from "./source-archive"
 import { type Command, exitCode, type Handle, type PipeError, Subprocess } from "./subprocess"
@@ -82,6 +85,12 @@ const EXPORT_SHARE_OF_GRACE = 1 / 2
 const REDACTION_SHARE_OF_GRACE = 1 / 10
 const EXPORT_TIME_WITHOUT_A_PLAN_MS = MINUTE_MS
 const SHORTEST_USEFUL_CONTINUATION_MINUTES = 5
+const LOGIN_TAKEN_BACK_WITHIN: Duration.Input = "30 seconds"
+const LIVE_LOGS = ["transcript.jsonl", "stderr.log", "worker.log"]
+const LIVE_LOGS_REDACTED_AGAIN_WITHIN: Duration.Input = "1 minute"
+const NEW_TOKENS_ONLY_OUT_OF_LIVE_LOGS =
+  "Token values that the harness wrote into its login file are replaced in raw/transcript.jsonl, raw/stderr.log and raw/worker.log only; the collector does not know them"
+const LOGIN_NOT_WHERE_IT_WAS_WRITTEN = "it was not found where it was written, so it may remain in the run store under another name"
 
 const FULL_SCALE_RUN_MS = 60 * MINUTE_MS
 const CONTINUATION_WINDOW_MS = 20 * MINUTE_MS
@@ -141,7 +150,7 @@ const stagedJob = Effect.fn("Worker.stagedJob")(function*(root: string) {
   return staged
 })
 
-const redactedCopy = (record: RunRecord, key: string): unknown => JSON.parse(redactText(JSON.stringify(record), [key]).text)
+const redactedCopy = (record: RunRecord, secrets: ReadonlyArray<string>): unknown => JSON.parse(redactText(JSON.stringify(record), [...secrets]).text)
 
 const workerIsRoot = (): boolean => process.getuid?.() === 0
 
@@ -252,20 +261,20 @@ interface SafeCut {
   readonly redactions: Option.Option<number>
 }
 
-export const splitAtSafeCut = (pending: string, cut: { readonly key: string; readonly last: boolean }): SafeCut => {
-  const pieces = cut.key ? pending.split(cut.key) : [pending]
-  const text = pieces.join("[REDACTED]")
-  const redactions = cut.key ? Option.some(pieces.length - 1) : Option.none()
+export const splitAtSafeCut = (pending: string, cut: { readonly secrets: ReadonlyArray<string>; readonly last: boolean }): SafeCut => {
+  const secrets = cut.secrets.filter(Boolean)
+  const { text, count } = exactSecretsReplaced(pending, secrets)
+  const redactions = secrets.length > 0 ? Option.some(count) : Option.none()
   if (cut.last) return { ready: text, held: "", redactions }
-  const couldStartTheKey = Math.max(0, cut.key.length - 1)
-  const length = Math.max(0, text.length - couldStartTheKey)
+  const couldStartASecret = Math.max(0, ...secrets.map((secret) => secret.length - 1))
+  const length = Math.max(0, text.length - couldStartASecret)
   const whole = endsWithHighSurrogate(text, length) ? length - 1 : length
   return { ready: text.slice(0, whole), held: text.slice(whole), redactions }
 }
 
 interface RedactingSink {
   readonly file: FileSystem.File
-  readonly key: string
+  readonly secrets: ReadonlyArray<string>
   readonly onRedaction: (count: number) => void
   readonly onChunk: (chunk: Uint8Array) => void
 }
@@ -280,11 +289,11 @@ const redactedInto = Effect.fn("Worker.redactedInto")(function*(output: Stream.S
   }
   yield* Stream.runForEach(output, (chunk) =>
     Effect.suspend(() => {
-      const arrived = write(splitAtSafeCut(pending.text + decoder.write(chunk), { key: sink.key, last: false }))
+      const arrived = write(splitAtSafeCut(pending.text + decoder.write(chunk), { secrets: sink.secrets, last: false }))
       sink.onChunk(chunk)
       return arrived
     }))
-  yield* write(splitAtSafeCut(pending.text + decoder.end(), { key: sink.key, last: true }))
+  yield* write(splitAtSafeCut(pending.text + decoder.end(), { secrets: sink.secrets, last: true }))
 })
 
 const eventsByLine = (onEvent: (event: HarnessEvent) => void) => {
@@ -355,9 +364,9 @@ interface InvocationResult {
 
 const MISSING_REPORT = "report.md is missing or empty"
 
-const missingReport = (lastCall: InvocationResult | undefined, key: string): string => {
+const missingReport = (lastCall: InvocationResult | undefined, secrets: ReadonlyArray<string>): string => {
   if (lastCall === undefined || lastCall.code === null || lastCall.code === 0) return MISSING_REPORT
-  const line = lastCall.lastLine.cut ? "" : redactText(lastCall.lastLine.text, [key]).text
+  const line = lastCall.lastLine.cut ? "" : redactText(lastCall.lastLine.text, [...secrets]).text
   const length = Math.min(line.length, LAST_LINE_IN_AN_ERROR_CHARACTERS)
   const said = line.slice(0, endsWithHighSurrogate(line, length) ? length - 1 : length)
   return `${MISSING_REPORT}. Harness exited with code ${lastCall.code}${said ? `: ${said}` : ""}`
@@ -387,6 +396,9 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const record = job.record
   const route = routeOf({ harness: record.harness.name, auth: record.harness.auth })
   const key = Result.isSuccess(route) ? environment[route.success.variable] ?? "" : ""
+  const secrets = Result.isSuccess(route) ? secretValuesOf(route.success, key) : [key]
+  const replacedLive = Result.isSuccess(route) ? valuesReplacedLive(route.success, key) : [key]
+  const writtenByHarness: Array<string> = []
   const raw = join(job.output_dir, "raw")
   const report = join(raw, "report.md")
   yield* failInSystemWords(fs.makeDirectory(raw, { recursive: true }))
@@ -394,6 +406,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const stop: { requestedAt: number | undefined } = { requestedAt: undefined }
   const running: { harness: Handle | undefined } = { harness: undefined }
   const reached: { plan: Deadlines | undefined; context: HarnessContext | undefined; lastCall: InvocationResult | undefined } = { plan: undefined, context: undefined, lastCall: undefined }
+  const groupKills: Array<Fiber.Fiber<void>> = []
   const events: Array<HarnessEvent> = []
   const baseline = new Map<string, string>()
   const stopRequested = (): boolean => stop.requestedAt !== undefined
@@ -401,7 +414,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const logBestEffort = Effect.fn("Worker.logBestEffort")(
     function*(message: string) {
       const log = yield* openAppendRefusingLinks(join(raw, "worker.log"))
-      yield* log.writeAll(Buffer.from(`${yield* nowIso} ${redactText(message, [key]).text}\n`))
+      yield* log.writeAll(Buffer.from(`${yield* nowIso} ${redactText(message, secrets).text}\n`))
     },
     Effect.scoped,
     (appended) => Effect.ignore(defectAsFailure(appended)),
@@ -426,7 +439,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     failInSystemWords
   )
 
-  const saveRecord = replaceJsonFile(join(root, "run.json"), () => redactedCopy(record, key))
+  const saveRecord = replaceJsonFile(join(root, "run.json"), () => redactedCopy(record, secrets))
 
   const selfExitAfterGrace = Effect.sleep(limits.stopGrace).pipe(
     Effect.andThen(logBestEffort("The grace period ended before the worker finished. The worker exits now.")),
@@ -501,7 +514,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     const endGroupAfterLeadExit = yield* Effect.forkScoped(Effect.gen(function*() {
       yield* harness.exited
       yield* harness.signal("SIGTERM")
-      yield* Effect.forkIn(Effect.andThen(Effect.sleep(KILL_GROUP_AFTER_LEAD_EXIT_MS), harness.signal("SIGKILL")), lifetime)
+      groupKills.push(yield* Effect.forkIn(Effect.andThen(Effect.sleep(KILL_GROUP_AFTER_LEAD_EXIT_MS), harness.signal("SIGKILL")), lifetime))
     }))
     const onRedaction = (count: number): void => {
       record.redactions = (record.redactions ?? 0) + count
@@ -517,8 +530,8 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     }
     yield* Effect.all(
       [
-        redactedInto(harness.stdout, { file: logsOpenedBeforeSpawn.transcript, key: context.key, onRedaction, onChunk: eventsAndLastLine }),
-        redactedInto(harness.stderr, { file: logsOpenedBeforeSpawn.errors, key: context.key, onRedaction, onChunk: said.errors.chunk })
+        redactedInto(harness.stdout, { file: logsOpenedBeforeSpawn.transcript, secrets: replacedLive, onRedaction, onChunk: eventsAndLastLine }),
+        redactedInto(harness.stderr, { file: logsOpenedBeforeSpawn.errors, secrets: replacedLive, onRedaction, onChunk: said.errors.chunk })
       ],
       { concurrency: "unbounded" }
     ).pipe(Effect.mapError((failure) => failure._tag === "PipeError" ? failed(failure.reason) : failure))
@@ -541,8 +554,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* copyDirectory(job.profile_dir, join(raw, "profile"))
     if (stopRequested()) return yield* failed("Cancelled before harness launch")
     if (Result.isFailure(route)) return yield* failed(route.failure)
-    const credential = { variable: route.success.variable, value: key }
-    if (!key) return yield* failed(`${credential.variable} is required`)
+    if (!key) return yield* failed(`${route.success.variable} is required`)
     record.state = "running"
     record.started_at = yield* nowIso
     record.last_observed_at = yield* nowIso
@@ -551,7 +563,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* extractSourceArchive({ archive: join(root, "source.tar.gz"), into: job.workspace, cutoffEpochMs: plan.initial, stopRequested })
     if (!(yield* beforeFirstCutoff)) return yield* failed("Stopped during source preparation")
     yield* removeHarnessAutoDiscoveryInputs(job.workspace)
-    const context = yield* prepareHarness({ root, job, credential })
+    const context = yield* prepareHarness({ root, job, route: route.success, credential: key })
     reached.context = context
     yield* eachWorkspaceFile({
       root: job.workspace,
@@ -611,6 +623,40 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     record.end = stopRequested() ? "cancelled" : pastFirstCutoff ? "timeout" : "error"
     record.error = sentenceOf(Cause.squash(cause))
     yield* logBestEffort(record.error)
+  })
+
+  const loginNotTakenBack = Effect.fn("Worker.loginNotTakenBack")(function*(reason: string) {
+    record.omitted.push({ path: LOGIN_FILE_BELOW_ROOT, reason: `Login file in the run store, not in the outputs: ${reason}` })
+    yield* logBestEffort(`The login file of the run was not read back: ${reason}`)
+  })
+
+  const replaceInLiveLogs = Effect.fn("Worker.replaceInLiveLogs")(function*(values: ReadonlyArray<string>) {
+    for (const name of LIVE_LOGS) {
+      const replaced = yield* Effect.result(defectAsFailure(Effect.timeoutOption(exactSecretsReplacedInFile(join(raw, name), values), LIVE_LOGS_REDACTED_AGAIN_WITHIN)))
+      if (Result.isSuccess(replaced) && Option.isSome(replaced.success)) {
+        record.redactions = (record.redactions ?? 0) + replaced.success.value
+        continue
+      }
+      const reason = Result.isFailure(replaced) ? asTheSystemPrintsIt(replaced.failure) : "the time limit was reached"
+      record.omitted.push({ path: `raw/${name}`, reason: `Token values that the harness wrote into its login file may remain: ${reason}` })
+      yield* logBestEffort(`Token values that the harness wrote into its login file were not replaced in raw/${name}: ${reason}`)
+    }
+  })
+
+  const takeBackLogin = Effect.gen(function*() {
+    if (Result.isFailure(route) || !isLoginFile(route.success)) return
+    yield* Fiber.awaitAll(groupKills)
+    const taken = yield* Effect.result(defectAsFailure(Effect.timeoutOption(takeBackLoginFile(root), LOGIN_TAKEN_BACK_WITHIN)))
+    if (Result.isFailure(taken)) return yield* loginNotTakenBack(`${asTheSystemPrintsIt(taken.failure)}; it may remain in the run store`)
+    if (Option.isNone(taken.success)) return yield* loginNotTakenBack("it was not read and removed in time; it may remain in the run store")
+    const login = taken.success.value
+    if (login._tag === "Read") {
+      writtenByHarness.push(...login.tokens.filter((token) => !secrets.includes(token)))
+      secrets.push(...writtenByHarness)
+      if (writtenByHarness.length > 0) yield* replaceInLiveLogs(writtenByHarness)
+    }
+    if (login._tag === "Absent" && reached.context !== undefined) yield* loginNotTakenBack(LOGIN_NOT_WHERE_IT_WAS_WRITTEN)
+    if (login._tag === "Refused") yield* loginNotTakenBack(login.reason)
   })
 
   const exportNativeSessions = Effect.fn("Worker.exportNativeSessions")(function*(context: HarnessContext, currentExportDeadline: () => number) {
@@ -710,7 +756,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     })
     const startsInTime = (yield* Clock.currentTimeMillis) < stopAt
     const finished = startsInTime
-      ? yield* Effect.result(resultUnlessPast(stopAt, defectAsFailure(redactDirectory({ root: job.output_dir, secrets: [key], stopBeforeNextFile }))))
+      ? yield* Effect.result(resultUnlessPast(stopAt, defectAsFailure(redactDirectory({ root: job.output_dir, secrets, stopBeforeNextFile }))))
       : Result.succeed(Option.none<number>())
     if (Result.isFailure(finished)) {
       record.error = `Output redaction failed: ${asTheSystemPrintsIt(finished.failure)}`
@@ -722,6 +768,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (Option.isSome(redactions) && !pass.cutShort) return
     yield* logBestEffort("Output redaction stopped at the time limit.")
     record.omitted.push({ path: ".", reason: "Worker redaction pass stopped at the time limit; the collector redacts again before it packages" })
+    if (writtenByHarness.length > 0) record.omitted.push({ path: ".", reason: NEW_TOKENS_ONLY_OUT_OF_LIVE_LOGS })
   })
 
   const flushDockerVolume: Command = ["sync", "-f", root]
@@ -761,9 +808,9 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (stopRequested()) record.end = "cancelled"
     record.finished_at = yield* nowIso
     record.last_observed_at = yield* nowIso
-    if (!(yield* nonemptyReport(report)) && !record.error) record.error = missingReport(reached.lastCall, key)
+    if (!(yield* nonemptyReport(report)) && !record.error) record.error = missingReport(reached.lastCall, secrets)
     yield* redactOutputs(currentExportDeadline)
-    const sanitized = redactedCopy(record, key)
+    const sanitized = redactedCopy(record, secrets)
     if (!isTrustedAsRunRecord(sanitized)) return yield* Effect.die(new Error("The redacted run record is not a run record."))
     Object.assign(record, sanitized)
     boundRecord(record)
@@ -773,7 +820,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* publishCompletionRecord
   })
 
-  yield* Effect.raceFirst(Effect.catchCause(firstCallAndOneContinuation, recordAsFailed), Deferred.await(heartbeatFailure))
+  yield* Effect.raceFirst(Effect.catchCause(firstCallAndOneContinuation, recordAsFailed), Deferred.await(heartbeatFailure)).pipe(Effect.ensuring(takeBackLogin))
   yield* exportRedactAndComplete
   return record
 }, Effect.scoped)

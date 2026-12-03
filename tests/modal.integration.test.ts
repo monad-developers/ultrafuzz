@@ -28,8 +28,15 @@ const OPENAI_VARIABLE = "ULTRAFUZZ_MODAL_TEST_OPENAI_KEY"
 const ANTHROPIC_KEY = "fake-anthropic-key-for-the-modal-integration-test"
 const ANTHROPIC_VARIABLE = "ULTRAFUZZ_MODAL_TEST_ANTHROPIC_KEY"
 const CLAUDE_TOKEN = "fake-claude-token-for-the-modal-integration-test"
-const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY, CLAUDE_TOKEN]
-const TESTS_OF_THIS_FILE = 8
+const CHATGPT_TOKENS = {
+  id_token: `fake-chatgpt-id-token-for-the-modal-integration-test-${"i".repeat(1500)}`,
+  access_token: `fake-chatgpt-access-token-for-the-modal-integration-test-${"a".repeat(1500)}`,
+  refresh_token: "fake-chatgpt-refresh-token-for-the-modal-integration-test",
+  account_id: "fake-chatgpt-account-for-the-modal-integration-test"
+}
+const CHATGPT_LOGIN = JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens: CHATGPT_TOKENS, last_refresh: new Date().toISOString() })
+const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY, CLAUDE_TOKEN, ...Object.values(CHATGPT_TOKENS)]
+const TESTS_OF_THIS_FILE = 9
 const MINUTE = 60_000
 const RUN_ID = /^\d{8}-\d{6}-[a-f0-9]{8}$/
 const GIT_ENVIRONMENT = { ...process.env, GIT_TERMINAL_PROMPT: "0" }
@@ -44,6 +51,7 @@ const HOST_ENVIRONMENT = {
 
 const root = enabled ? mkdtempSync(join(tmpdir(), "ultrafuzz-modal-integration-")) : ""
 const home = join(root, "home")
+const LOGIN_FILE = join(root, "made-up-codex-login.json")
 const listingHome = join(root, "listing-home")
 const cleanupHome = join(root, "cleanup-home")
 const A_PART_OF_A_DAY = 0.00001
@@ -141,6 +149,7 @@ const configOf = (targets: { readonly pinned: string; readonly small: string }):
     `key_env = "${KEY_VARIABLE}"`,
     "[openai]",
     `key_env = "${OPENAI_VARIABLE}"`,
+    `auth_file = ${JSON.stringify(LOGIN_FILE)}`,
     "[anthropic]",
     `key_env = "${ANTHROPIC_VARIABLE}"`,
     `token_env = "${CLAUDE_TOKEN_VARIABLE}"`,
@@ -156,6 +165,7 @@ const twoWorkspacesOnOneExecutor = Effect.gen(function*() {
   const pinned = yield* pinnedTarget
   const small = yield* smallTarget
   yield* (yield* workspaceAt(home)).init
+  writeFileSync(LOGIN_FILE, CHATGPT_LOGIN, { mode: 0o600 })
   writeFileSync(join(home, "ultrafuzz.toml"), configOf({ pinned, small }))
   yield* (yield* workspaceAt(listingHome)).init
   cpSync(join(home, "ultrafuzz.toml"), join(listingHome, "ultrafuzz.toml"))
@@ -385,6 +395,7 @@ const DIRECT_ROUTES = [
     provider: "openai",
     auth: "api-key",
     variable: "CODEX_API_KEY",
+    shown: "CODEX_API_KEY",
     key: OPENAI_KEY,
     session: "0199c0de-0000-7000-8000-0000000c0de1",
     usage: {
@@ -393,13 +404,25 @@ const DIRECT_ROUTES = [
       cost_usd: null,
       cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
     },
-    lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"']
+    lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"', "Forced login method: none"]
+  },
+  {
+    harness: "codex",
+    provider: "openai",
+    auth: "subscription",
+    variable: "ULTRAFUZZ_CODEX_AUTH_JSON",
+    shown: "",
+    key: CHATGPT_LOGIN,
+    session: "0199c0de-0000-7000-8000-0000000c0de1",
+    usage: { input_tokens: 30, output_tokens: 4, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." },
+    lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"', 'Forced login method: forced_login_method = "chatgpt"']
   },
   {
     harness: "claude-code",
     provider: "anthropic",
     auth: "api-key",
     variable: "ANTHROPIC_API_KEY",
+    shown: "ANTHROPIC_API_KEY",
     key: ANTHROPIC_KEY,
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
@@ -410,6 +433,7 @@ const DIRECT_ROUTES = [
     provider: "anthropic",
     auth: "subscription",
     variable: "CLAUDE_CODE_OAUTH_TOKEN",
+    shown: "CLAUDE_CODE_OAUTH_TOKEN",
     key: CLAUDE_TOKEN,
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: {
@@ -424,7 +448,7 @@ const DIRECT_ROUTES = [
 ] as const
 
 for (const route of DIRECT_ROUTES) {
-  onModal(`a ${route.harness} run with the auth mode ${route.auth} gets its credential as ${route.variable} and no other credential, and its record names the route`, () =>
+  onModal(`a ${route.harness} run with the auth mode ${route.auth} gets its credential as ${route.variable} and no other credential, and its record names the route${route.shown === "" ? ": the harness finds it as a login file and has no credential variable" : ""}`, () =>
     Effect.gen(function*() {
       const { ultrafuzz } = yield* engines
       const run = yield* ultrafuzz.launch({ repository: "small", label: `route-${route.harness}-${route.auth}`, harness: route.harness, auth: route.auth, model: "fake-fast", effort: "high" })
@@ -444,7 +468,7 @@ for (const route of DIRECT_ROUTES) {
       expect(done.usage).toEqual(route.usage)
       const report = readFileSync(done.collection.report ?? "", "utf8")
       expect(report).toContain(`Harness: ${route.harness}\n`)
-      expect(report).toContain(`Credential variables: ${route.variable}\n`)
+      expect(report).toContain(`Credential variables: ${route.shown}\n`)
       expect(report).toContain(`Length of the key: ${route.key.length}\n`)
       for (const line of route.lines) expect(report).toContain(`${line}\n`)
       expect(readFileSync(join(home, "runs", run.id, "artifacts/run.yml"), "utf8")).toContain(`provider: ${route.provider}\n`)

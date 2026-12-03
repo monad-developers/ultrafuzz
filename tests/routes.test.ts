@@ -1,7 +1,9 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
+import { homedir } from "node:os"
 import { join } from "node:path"
-import { Effect, FileSystem, Result } from "effect"
+import { Effect, FileSystem, type PlatformError, Result } from "effect"
+import { statusLines } from "../src/commands/render"
 import { HostEnvironment } from "../src/engine"
 import { modelRefusal, routeOf } from "../src/routes"
 import { type Harness, HARNESSES, type LaunchOptions } from "../src/types"
@@ -15,11 +17,15 @@ import {
   KEY_VARIABLE,
   OPENAI_KEY,
   OPENAI_VARIABLE,
-  timePasses
+  systemTimeFrom,
+  timePasses,
+  unanswered
 } from "./support/cloud"
+import { apiKeyLogin, chatGptLogin, LOGIN_TOKENS, LOGIN_VARIABLE } from "./support/codex-login"
 import * as it from "./support/effect"
 import { withEnvironment } from "./support/host-tools"
 import { routeFor } from "./support/worker"
+import { temporaryDirectory } from "./support/workspace"
 
 const timed = it.layer(BunFileSystem.layer)
 
@@ -73,13 +79,27 @@ const CLAUDE_SUBSCRIPTION = {
   credential: "a token from claude setup-token"
 } as const
 
-const WITHOUT_A_SUBSCRIPTION = ["opencode", "codex"] as const satisfies ReadonlyArray<Harness>
+const CHATGPT_SUBSCRIPTION = {
+  harness: "codex",
+  provider: "openai",
+  auth: "subscription",
+  source: { table: "openai", key: "auth_file" },
+  variable: "ULTRAFUZZ_CODEX_AUTH_JSON",
+  credential: "a ChatGPT login of the Codex CLI"
+} as const
+
+test("Codex has a second route, a ChatGPT subscription: the login file that the openai table names, carried into the worker as ULTRAFUZZ_CODEX_AUTH_JSON", () => {
+  expect(routeOf({ harness: "codex", auth: "subscription" })).toEqual(Result.succeed(CHATGPT_SUBSCRIPTION))
+  expect(LOGIN_VARIABLE).toBe(CHATGPT_SUBSCRIPTION.variable)
+})
+
+const WITHOUT_A_SUBSCRIPTION = ["opencode"] as const satisfies ReadonlyArray<Harness>
 
 test("Claude Code has a second route, a Claude subscription: the token variable of the anthropic table, carried into the worker as CLAUDE_CODE_OAUTH_TOKEN", () => {
   expect(routeOf({ harness: "claude-code", auth: "subscription" })).toEqual(Result.succeed(CLAUDE_SUBSCRIPTION))
 })
 
-test("a subscription is refused for OpenCode and for Codex, in a sentence with the harness, the mode that was asked for and the modes that the harness offers", () => {
+test("a subscription is refused for OpenCode, in a sentence with the harness, the mode that was asked for and the modes that the harness offers", () => {
   for (const harness of WITHOUT_A_SUBSCRIPTION) {
     expect(routeOf({ harness, auth: "subscription" })).toEqual(Result.fail(`The harness ${harness} does not offer the auth mode subscription. It offers: api-key.`))
   }
@@ -437,3 +457,291 @@ timed("the collection of a subscription run replaces the token in the transcript
     expect(yield* fs.readFileString(join(artifacts, "run.yml"))).toContain("error: The harness printed [REDACTED]\n")
     expect(yield* everyFileBelow(artifacts)).not.toContain(token)
   }))
+
+const NOW = "2026-12-03T12:00:00.000Z"
+const SIX_DAYS_BEFORE = "2026-11-27T12:00:00.000Z"
+const A_MOMENT_MORE_THAN_SIX_DAYS_BEFORE = "2026-11-27T11:59:59.999Z"
+const AN_HOUR_BEFORE = "2026-12-03T11:00:00.000Z"
+
+const ON_CHATGPT = { harness: "codex", model: MODELS.codex, auth: "subscription" } as const
+
+const withLoginFile = (path: string): string => `${SOURCES.openrouter}[openai]\nkey_env="${OPENAI_VARIABLE}"\nauth_file=${JSON.stringify(path)}\n`
+
+interface LoginOnTheHost {
+  readonly text?: string
+  readonly isDirectory?: true
+  readonly named?: (path: string) => string
+  readonly sources?: (path: string) => string
+  readonly defaults?: string
+}
+
+const hostWithLogin = Effect.fn("hostWithLogin")(function*(login: LoginOnTheHost) {
+  const fs = yield* FileSystem.FileSystem
+  yield* systemTimeFrom(NOW)
+  const directory = yield* temporaryDirectory
+  const path = join(directory, "codex", "auth.json")
+  yield* fs.makeDirectory(join(directory, "codex"))
+  if (login.text !== undefined) yield* fs.writeFileString(path, login.text, { mode: 0o600 })
+  if (login.isDirectory) yield* fs.makeDirectory(path)
+  const world = yield* engineOnCloud({
+    results: "none",
+    sources: (login.sources ?? withLoginFile)(login.named?.(path) ?? path),
+    ...(login.defaults === undefined ? {} : { defaults: login.defaults })
+  })
+  const launch = (request: Partial<LaunchOptions> = {}, environment: Readonly<Record<string, string>> = hostEnvironment) =>
+    Effect.provideService(world.engine.launch({ repository: "example", label: "chatgpt", ...ON_CHATGPT, ...request }), HostEnvironment, environment)
+  return { ...world, directory, path, launch }
+})
+
+const TELLS_TO_LOG_IN = "Run codex login on this machine first."
+
+const notALogin = (path: string): string => `The file ${path} is not a ChatGPT login of the Codex CLI. ${TELLS_TO_LOG_IN}`
+
+const apiKeyLoginRefused = (path: string): string =>
+  `The Codex login at ${path} is an API-key login, and the auth mode subscription needs a ChatGPT login. Run codex login on this machine first, or launch with --auth api-key.`
+
+const staleLoginRefused = (path: string, refreshedAt: string): string =>
+  `The ChatGPT login at ${path} was last refreshed at ${refreshedAt}, more than 6 days ago. Run codex login or any Codex command on this machine first: a run that has to refresh the login ends the login of this machine.`
+
+interface LoginRefusal {
+  readonly title: string
+  readonly login: LoginOnTheHost
+  readonly sentence: (path: string) => string
+  readonly request?: Partial<LaunchOptions>
+}
+
+const withoutAKey = (login: string, key: string): string => JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(login)).filter(([name]) => name !== key)))
+
+const withTokens = (tokens: unknown): string => JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens, last_refresh: AN_HOUR_BEFORE })
+
+const loginRefusals: ReadonlyArray<LoginRefusal> = [
+  { title: "there is no file at the path", login: {}, sentence: (path) => `No Codex login at ${path}. ${TELLS_TO_LOG_IN}` },
+  {
+    title: "the path is a directory",
+    login: { isDirectory: true },
+    sentence: (path) => `The path ${path} is not a file, so it is not read as a Codex login. Set auth_file under [openai] in ultrafuzz.toml to the auth.json of the Codex CLI.`
+  },
+  { title: "the file is the login of an API key", login: { text: apiKeyLogin("sk-made-up-key-of-a-codex-login") }, sentence: apiKeyLoginRefused },
+  {
+    title: "the file holds an API key and no tokens, without an auth mode",
+    login: { text: JSON.stringify({ OPENAI_API_KEY: "sk-made-up-key-of-a-codex-login", tokens: null, last_refresh: null }) },
+    sentence: apiKeyLoginRefused
+  },
+  {
+    title: "the last refresh is one millisecond more than 6 days ago",
+    login: { text: chatGptLogin({ refreshedAt: A_MOMENT_MORE_THAN_SIX_DAYS_BEFORE }) },
+    sentence: (path) => staleLoginRefused(path, A_MOMENT_MORE_THAN_SIX_DAYS_BEFORE)
+  },
+  {
+    title: "the last refresh is weeks ago, written with nanoseconds as Codex writes it",
+    login: { text: chatGptLogin({ refreshedAt: "2026-11-01T08:30:00.123456789Z" }) },
+    sentence: (path) => staleLoginRefused(path, "2026-11-01T08:30:00.123Z")
+  },
+  { title: "the file is not JSON", login: { text: "not a login\n" }, sentence: notALogin },
+  { title: "the file is empty", login: { text: "" }, sentence: notALogin },
+  { title: "the login has no refresh token", login: { text: withTokens({ access_token: LOGIN_TOKENS.access_token }) }, sentence: notALogin },
+  { title: "the refresh token of the login is empty", login: { text: withTokens({ ...LOGIN_TOKENS, refresh_token: "" }) }, sentence: notALogin },
+  { title: "the login has no tokens and no API key", login: { text: withTokens(null) }, sentence: notALogin },
+  { title: "the last refresh of the login is not a date", login: { text: chatGptLogin({ refreshedAt: "yesterday" }) }, sentence: notALogin },
+  { title: "the login has no last refresh", login: { text: withoutAKey(chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }), "last_refresh") }, sentence: notALogin },
+  { title: "the login has no auth mode", login: { text: withoutAKey(chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }), "auth_mode") }, sentence: notALogin },
+  {
+    title: "the login has another auth mode",
+    login: { text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }).replace('"chatgpt"', '"chatgptAuthTokens"') },
+    sentence: notALogin
+  },
+  {
+    title: "the file is larger than 64 KiB",
+    login: { text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE, tokens: { ...LOGIN_TOKENS, id_token: "t".repeat(64 * 1024) } }) },
+    sentence: (path) => `The file ${path} is larger than 64 KiB, so it is not handed to a run as a Codex login.`
+  },
+  {
+    title: "the openai table names only the API key",
+    login: { text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }), sources: () => SOURCES.openrouter + SOURCES.openai },
+    sentence: () => "Credential source openai.auth_file is not configured. Add an [openai] table with auth_file to ultrafuzz.toml."
+  },
+  {
+    title: "the configuration has no openai table",
+    login: { text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }), sources: () => SOURCES.openrouter },
+    sentence: () => "Credential source openai.auth_file is not configured. Add an [openai] table with auth_file to ultrafuzz.toml."
+  },
+  {
+    title: "the launch names a key variable, also one that is set",
+    login: { text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) },
+    sentence: () =>
+      "--key-env names an environment variable, and a ChatGPT subscription is read from a file. Set auth_file under [openai] in ultrafuzz.toml and launch without --key-env.",
+    request: { key_env: OPENAI_VARIABLE }
+  },
+  {
+    title: "the login is fresh and the model is an OpenRouter model ID",
+    login: { text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) },
+    sentence: () => OPENROUTER_ID_REFUSED.codex,
+    request: { model: "openai/gpt-example" }
+  }
+]
+
+for (const refusal of loginRefusals) {
+  timed(`a codex launch with a subscription is refused before a run is recorded and before an executor is asked: ${refusal.title}`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const { cloud, modal, engine, requested, path, launch } = yield* hostWithLogin(refusal.login)
+      const prepared: Array<string> = []
+      cloud.onPrepare = (record) =>
+        Effect.sync(() => {
+          prepared.push(record.id)
+        })
+      const refused = yield* Effect.flip(launch(refusal.request))
+      expect(refused.message).toBe(refusal.sentence(path))
+      expect([prepared, requested, cloud.launches + modal.launches]).toEqual([[], [], 0])
+      expect(yield* engine.list).toEqual([])
+      if (refusal.login.text !== undefined) expect(yield* fs.readFileString(path)).toBe(refusal.login.text)
+    }))
+}
+
+const unlessRoot = process.getuid?.() === 0 ? timed.skip : timed
+
+unlessRoot("a codex launch with a subscription is refused before a run is recorded and before an executor is asked: this user may not read the file, and the sentence names the file and the key of the configuration", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { cloud, modal, engine, requested, path, launch } = yield* hostWithLogin({ text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) })
+    yield* fs.chmod(path, 0)
+    const refused = yield* Effect.flip(launch())
+    expect(refused.message).toBe(
+      `The Codex login at ${path} could not be read: EACCES: permission denied, open '${path}'. Set auth_file under [openai] in ultrafuzz.toml to a file that this user can read.`
+    )
+    expect([requested, cloud.launches + modal.launches]).toEqual([[], 0])
+    expect(yield* engine.list).toEqual([])
+  }))
+
+unlessRoot("a codex launch with a subscription refuses a file above 64 KiB by its size, before it opens the file: a file that this user may not read is refused for its size", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { requested, path, launch } = yield* hostWithLogin({ text: "t".repeat(64 * 1024 + 1) })
+    yield* fs.chmod(path, 0)
+    const refused = yield* Effect.flip(launch())
+    expect(refused.message).toBe(`The file ${path} is larger than 64 KiB, so it is not handed to a run as a Codex login.`)
+    expect(requested).toEqual([])
+  }))
+
+timed("a codex launch with a subscription and a login that was refreshed exactly 6 days ago records the provider openai and the auth mode subscription, and hands over the text of the file as ULTRAFUZZ_CODEX_AUTH_JSON", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const text = chatGptLogin({ refreshedAt: SIX_DAYS_BEFORE })
+    const { home, cloud, registry, path, launch } = yield* hostWithLogin({ text })
+    const before = yield* fs.stat(path)
+    const run = yield* launch({ effort: "high" })
+    expect(run.harness).toEqual({ name: "codex", model: MODELS.codex, effort: "high", provider: "openai", auth: "subscription" })
+    expect((yield* registry.read(run.id)).harness).toEqual(run.harness)
+    expect(cloud.submissions.map((submission) => submission.credential)).toEqual([{ variable: "ULTRAFUZZ_CODEX_AUTH_JSON", value: text }])
+    expect(cloud.submissions.map((submission) => submission.record.harness)).toEqual([run.harness])
+    expect(JSON.parse(yield* storedJob(home, run.id)).record.harness).toEqual(run.harness)
+    const written = yield* everyFileBelow(join(home, "runs", run.id))
+    expect([...Object.values(LOGIN_TOKENS), OPENAI_KEY, path].filter((secret) => written.includes(secret))).toEqual([])
+    const after = yield* fs.stat(path)
+    expect(yield* fs.readFileString(path)).toBe(text)
+    expect([after.mode, after.mtime, after.size]).toEqual([before.mode, before.mtime, before.size])
+  }))
+
+timed("a path of auth_file that starts with ~/ is read below the home directory of the host, and a login with a last refresh in the future is taken", () =>
+  Effect.gen(function*() {
+    const text = chatGptLogin({ refreshedAt: "2026-12-03T12:05:00.000Z" })
+    const { cloud, directory, launch } = yield* hostWithLogin({ text, named: () => "~/codex/auth.json" })
+    yield* launch({}, { ...hostEnvironment, HOME: directory })
+    expect(cloud.submissions.map((submission) => submission.credential)).toEqual([{ variable: "ULTRAFUZZ_CODEX_AUTH_JSON", value: text }])
+    const elsewhere = yield* Effect.flip(launch({}, { ...hostEnvironment, HOME: join(directory, "nobody") }))
+    expect(elsewhere.message).toBe(`No Codex login at ${join(directory, "nobody", "codex", "auth.json")}. ${TELLS_TO_LOG_IN}`)
+  }))
+
+timed("a path of auth_file that starts with ~/ is read below the home directory of this user when HOME is empty, never below the working directory", () =>
+  Effect.gen(function*() {
+    const { launch } = yield* hostWithLogin({ named: () => "~/a-directory-that-ultrafuzz-tests-never-make/auth.json" })
+    const refused = yield* Effect.flip(launch({}, { ...hostEnvironment, HOME: "" }))
+    expect(refused.message).toBe(`No Codex login at ${join(homedir(), "a-directory-that-ultrafuzz-tests-never-make/auth.json")}. ${TELLS_TO_LOG_IN}`)
+  }))
+
+timed("the auth mode subscription of the configuration selects the ChatGPT subscription route for codex, and a launch with api-key over it reads the API key and no file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const text = chatGptLogin({ refreshedAt: AN_HOUR_BEFORE })
+    const { cloud, path, launch } = yield* hostWithLogin({ text, defaults: 'auth="subscription"\n' })
+    const launched = (request: Partial<LaunchOptions>) => Effect.ensuring(launch({ auth: undefined, ...request }), timePasses(1000))
+    expect((yield* launched({})).harness).toMatchObject({ provider: "openai", auth: "subscription" })
+    yield* fs.remove(path)
+    expect((yield* launched({ auth: "api-key" })).harness).toMatchObject({ provider: "openai", auth: "api-key" })
+    expect(cloud.submissions.map((submission) => submission.credential)).toEqual([
+      { variable: "ULTRAFUZZ_CODEX_AUTH_JSON", value: text },
+      { variable: "CODEX_API_KEY", value: OPENAI_KEY }
+    ])
+  }))
+
+timed("a launch on a ChatGPT subscription that the executor refuses records the failure without a token value of the login", () =>
+  Effect.gen(function*() {
+    const { cloud, registry, launch } = yield* hostWithLogin({ text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) })
+    cloud.onPrepare = () => Effect.fail(unanswered(`the platform printed ${LOGIN_TOKENS.refresh_token} and ${LOGIN_TOKENS.access_token}`))
+    const refused = yield* Effect.flip(launch())
+    expect(refused.message).toMatch(/^Run \S+: the platform printed \[REDACTED\] and \[REDACTED\]$/)
+    const [recorded] = yield* registry.list
+    expect(recorded?.error).toBe("the platform printed [REDACTED] and [REDACTED]")
+    expect(recorded?.harness).toMatchObject({ provider: "openai", auth: "subscription" })
+  }))
+
+for (const named of ["an absolute path", "a path below ~/"] as const) {
+  timed(`the collection of a run on a ChatGPT subscription replaces each token value that the login file of the host holds, in the transcript, the error output, the sessions, the report, the record and the package, and status names the route: ${named}`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const login: LoginOnTheHost = { text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) }
+      const { home, directory, cloud, engine, launch } = yield* hostWithLogin(named === "an absolute path" ? login : { ...login, named: () => "~/codex/auth.json" })
+      const run = yield* launch({}, { ...hostEnvironment, HOME: directory })
+      const tokens = Object.values(LOGIN_TOKENS)
+      cloud.outputs.set(run.id, {
+        "raw/transcript.jsonl": `{"text":"${tokens.join(" ")}"}\n`,
+        "raw/stderr.log": `refused: ${LOGIN_TOKENS.refresh_token}\n`,
+        "raw/sessions/rollout.jsonl": `{"token":"${LOGIN_TOKENS.access_token}"}\n`
+      })
+      cloud.finish(run.id, { report: `# Report\n${LOGIN_TOKENS.id_token}\n` })
+      const ended = cloud.records.get(run.id)
+      if (ended !== undefined) ended.error = `The harness printed ${LOGIN_TOKENS.refresh_token}`
+      const collected = yield* Effect.scoped(Effect.andThen(withEnvironment({ HOME: directory }), engine.status(run.id)))
+      expect(collected.collection.state).toBe("collected")
+      const artifacts = join(home, "runs", run.id, "artifacts")
+      expect(yield* fs.readFileString(join(artifacts, "raw/transcript.jsonl"))).toBe('{"text":"[REDACTED] [REDACTED] [REDACTED] [REDACTED]"}\n')
+      expect(yield* fs.readFileString(join(artifacts, "raw/stderr.log"))).toBe("refused: [REDACTED]\n")
+      expect(yield* fs.readFileString(join(artifacts, "raw/sessions/rollout.jsonl"))).toBe('{"token":"[REDACTED]"}\n')
+      expect(yield* fs.readFileString(join(artifacts, "raw/report.md"))).toBe("# Report\n[REDACTED]\n")
+      expect(yield* fs.readFileString(join(artifacts, "run.yml"))).toContain("error: The harness printed [REDACTED]\n")
+      const packaged = yield* everyFileBelow(artifacts)
+      expect(tokens.filter((token) => packaged.includes(token))).toEqual([])
+      expect(statusLines(collected).split("\n").slice(0, 2)).toEqual([`${run.id}  chatgpt  succeeded (completed)`, "Model route: openai, subscription"])
+      expect(statusLines(collected)).not.toContain("Cost:")
+    }))
+}
+
+const mkfifo = (path: string) => Effect.sync(() => expect(Bun.spawnSync(["mkfifo", path]).exitCode).toBe(0))
+
+const HOST_FILES_THAT_ADD_NOTHING: ReadonlyArray<{ readonly title: string; readonly put: (path: string) => Effect.Effect<unknown, PlatformError.PlatformError, FileSystem.FileSystem> }> = [
+  { title: "a file that is gone", put: () => Effect.void },
+  { title: "a file that is no login", put: (path) => Effect.flatMap(FileSystem.FileSystem, (fs) => fs.writeFileString(path, '{"tokens":"login"}')) },
+  {
+    title: "a login above 64 KiB",
+    put: (path) =>
+      Effect.flatMap(FileSystem.FileSystem, (fs) => fs.writeFileString(path, chatGptLogin({ refreshedAt: AN_HOUR_BEFORE, tokens: { ...LOGIN_TOKENS, padding: "p".repeat(64 * 1024) } })))
+  },
+  { title: "a named pipe that nothing writes to", put: mkfifo },
+  { title: "a directory", put: (path) => Effect.flatMap(FileSystem.FileSystem, (fs) => fs.makeDirectory(path)) }
+]
+
+for (const { title, put } of HOST_FILES_THAT_ADD_NOTHING) {
+  timed(`a collection goes on without the login file of the host: ${title} adds no secret value and stops nothing`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const { home, path, cloud, engine, launch } = yield* hostWithLogin({ text: chatGptLogin({ refreshedAt: AN_HOUR_BEFORE }) })
+      const run = yield* launch()
+      const transcript = `{"text":"${LOGIN_TOKENS.account_id} login"}\n`
+      yield* fs.remove(path)
+      yield* put(path)
+      cloud.outputs.set(run.id, { "raw/transcript.jsonl": transcript })
+      cloud.finish(run.id, { report: "# Report\n" })
+      expect((yield* engine.status(run.id)).collection.state).toBe("collected")
+      expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/raw/transcript.jsonl"))).toBe(transcript)
+    }))
+}

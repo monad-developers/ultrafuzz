@@ -3,6 +3,7 @@ import { join, resolve } from "node:path"
 import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema } from "effect"
 import { remembered } from "./automatic-cleanup"
 import { redactText } from "./redaction"
+import { freshLoginText, secretValuesOf } from "./codex-login"
 import { gitHubIdentity, variableNamedBy, Workspace } from "./config"
 import {
   configuredExecutor,
@@ -34,7 +35,7 @@ import {
   type StatusFailure
 } from "./reconciler"
 import { type CleanedRun, Retention } from "./retention"
-import { type Credential, modelRefusal, type Route, routeOf } from "./routes"
+import { type Credential, isLoginFile, modelRefusal, type Route, routeOf } from "./routes"
 import type { StopSignal } from "./runtime"
 import { type InputToStage, stagingOperations } from "./source"
 import { RunRegistry, type RunRegistryFailure } from "./store"
@@ -197,7 +198,10 @@ const oldestFirst = (a: RunRecord, b: RunRecord): number => a.created_at.localeC
 const isLabel = (label: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label)
 
 const sourceNotConfigured = ({ source }: Route): string =>
-  `Credential source ${source.table}.${source.key} is not configured. Add an [${source.table}] table with ${source.key} to ultrafuzz.toml, or pass --key-env at launch.`
+  `Credential source ${source.table}.${source.key} is not configured. Add an [${source.table}] table with ${source.key} to ultrafuzz.toml${source.key === "auth_file" ? "" : ", or pass --key-env at launch"}.`
+
+const KEY_VARIABLE_NAMES_NO_LOGIN_FILE =
+  "--key-env names an environment variable, and a ChatGPT subscription is read from a file. Set auth_file under [openai] in ultrafuzz.toml and launch without --key-env."
 
 const runIdAt = (now: DateTime.Utc, random: Uint8Array): string => {
   const stamp = DateTime.formatIso(now).replace(/[-:]/g, "")
@@ -395,6 +399,23 @@ export class Engine extends Context.Service<Engine, {
         return inputs
       })
 
+      const keyOfTheEnvironment = Effect.fn("Engine.keyOfTheEnvironment")(function*(route: Route, options: LaunchOptions) {
+        const keyName = options.key_env ?? variableNamedBy(config, route.source)
+        if (keyName === undefined) return yield* failed(sourceNotConfigured(route))
+        if (!ENVIRONMENT_VARIABLE_NAME.test(keyName)) return yield* failed("Invalid key environment variable name")
+        const apiKey = (yield* HostEnvironment)[keyName]
+        if (!apiKey) return yield* failed(`Set ${keyName} to ${route.credential}.`)
+        return apiKey
+      })
+
+      const loginOfThisMachine = Effect.fn("Engine.loginOfThisMachine")(function*(route: Route, options: LaunchOptions) {
+        if (options.key_env !== undefined) return yield* failed(KEY_VARIABLE_NAMES_NO_LOGIN_FILE)
+        const named = config.openai?.auth_file
+        if (named === undefined) return yield* failed(sourceNotConfigured(route))
+        const login = freshLoginText({ named, environment: yield* HostEnvironment })
+        return yield* Effect.catchTag(files(login), "LoginRefused", (refusal) => Effect.fail(failed(refusal.message)))
+      })
+
       const launch = Effect.fn("Engine.launch")(function*(options: LaunchOptions, beforeTheRunIsRecorded: Effect.Effect<void> = Effect.void) {
         const repository = config.repositories[options.repository]
         if (!repository) return yield* failed(`Unknown repository ${options.repository}; add it to ultrafuzz.toml.`)
@@ -420,12 +441,8 @@ export class Engine extends Context.Service<Engine, {
         const selected = routeOf({ harness, auth: options.auth ?? config.defaults.auth })
         if (Result.isFailure(selected)) return yield* failed(selected.failure)
         const route = selected.success
-        const keyName = options.key_env ?? variableNamedBy(config, route.source)
-        if (keyName === undefined) return yield* failed(sourceNotConfigured(route))
-        if (!ENVIRONMENT_VARIABLE_NAME.test(keyName)) return yield* failed("Invalid key environment variable name")
-        const apiKey = (yield* HostEnvironment)[keyName]
-        if (!apiKey) return yield* failed(`Set ${keyName} to ${route.credential}.`)
-        const credential: Credential = { variable: route.variable, value: apiKey }
+        const handedOver = isLoginFile(route) ? yield* loginOfThisMachine(route, options) : yield* keyOfTheEnvironment(route, options)
+        const credential: Credential = { variable: route.variable, value: handedOver }
         const model = options.model ?? config.defaults.model
         if (!model.trim()) return yield* failed("A model is required")
         const wrongProvider = modelRefusal(route, model)
@@ -535,7 +552,7 @@ export class Engine extends Context.Service<Engine, {
         }).pipe(failInSystemWords)
 
         const recordFailedLaunch = Effect.fn("Engine.recordFailedLaunch")(function*(failure: unknown) {
-          const detail = redactText(redactedSentence(failure), [credential.value]).text
+          const detail = redactText(redactedSentence(failure), secretValuesOf(route, credential.value)).text
           const platformMayHaveAcceptedRun = handOver.reachedExecutor && !(failure instanceof LaunchNotStarted)
           const at = yield* nowIso
           const storeLeft = failure instanceof LaunchUnconfirmed ? failure.storeId : undefined

@@ -11,6 +11,7 @@ import { type Executor, ExecutorRegistry, type Observation, type RunResource, ty
 import { HARNESSES, type RunRecord, type WorkerJob } from "../src/types"
 import { processOutput } from "./support/capture"
 import { workspaceWithSource } from "./support/cloud"
+import { chatGptLogin, LOGIN_TOKENS } from "./support/codex-login"
 import * as it from "./support/effect"
 import { engineWith } from "./support/engine"
 import {
@@ -245,6 +246,18 @@ test("the token of a Claude Code run on a subscription travels as a secret with 
     const { variable } = routeFor("claude-code", "subscription")
     yield* executor.launch({ ...submission(), credential: { variable, value: KEY } })
     expect(modal.secretEntries).toEqual([{ CLAUDE_CODE_OAUTH_TOKEN: KEY }])
+  }))
+
+test("the login of a Codex run on a ChatGPT subscription travels as a secret with the one variable ULTRAFUZZ_CODEX_AUTH_JSON, and no token of it is in a request, an upload or a stored file", () =>
+  Effect.gen(function*() {
+    const { executor, modal, submission } = yield* modalWorld
+    const { variable } = routeFor("codex", "subscription")
+    const login = chatGptLogin({ refreshedAt: "2026-12-03T11:00:00.000Z" })
+    yield* executor.launch({ ...submission(), credential: { variable, value: login } })
+    expect(modal.secretEntries).toEqual([{ ULTRAFUZZ_CODEX_AUTH_JSON: login }])
+    const requests = JSON.stringify([modal.boxes.map((box) => [box.options, box.mounts, box.execs]), modal.log, modal.volumeRequests, modal.builds])
+    const stored = `${Buffer.concat(modal.uploads).toString("latin1")}\n${contents(modal.directoryOf(ID))}`
+    expect(Object.values(LOGIN_TOKENS).filter((token) => requests.includes(token) || stored.includes(token))).toEqual([])
   }))
 
 test("the API key of a launch travels as a secret and is in no request, no upload, no stored file and no notice", () =>

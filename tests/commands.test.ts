@@ -235,6 +235,16 @@ live("status shows no cost line for a subscription run without a cost, for a run
     expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nModel route: anthropic, subscription\nCost: < $0.01 (subscription estimate)\nReport: ${report}\n`)
   }))
 
+live("status shows a Codex run on a ChatGPT subscription with its route and no cost line, as it shows a Claude subscription run that has no estimate", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const report = reportOf(home)
+    const usage = { input_tokens: 1000, output_tokens: 100, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." }
+    const record = yield* settledRun(home, { harness: { name: "codex", model: "gpt-example", provider: "openai", auth: "subscription" }, usage })
+    expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nModel route: openai, subscription\nReport: ${report}\n` })
+    expect(JSON.parse((yield* cli(home, "status", id, "--json")).out).run.usage).toEqual(record.usage)
+  }))
+
 live("launch takes the auth mode from --auth: a word that is no mode is refused by the command line, and a mode that the harness does not offer by the launch, before a run is recorded", () =>
   Effect.gen(function*() {
     const home = yield* workspace
@@ -246,7 +256,7 @@ live("launch takes the auth mode from --auth: a word that is no mode is refused 
     expect(yield* launch("--auth", "")).toEqual(refusal("--auth must be one of api-key, subscription."))
     expect(yield* launch("--auth", "subscription")).toEqual(refusal("The harness opencode does not offer the auth mode subscription. It offers: api-key."))
     expect(yield* launch("--auth", "subscription", "--harness", "codex", "--model", "gpt-example")).toEqual(
-      refusal("The harness codex does not offer the auth mode subscription. It offers: api-key.")
+      refusal("Credential source openai.auth_file is not configured. Add an [openai] table with auth_file to ultrafuzz.toml.")
     )
     expect(yield* launch("--auth", "subscription", "--harness", "claude-code", "--model", "sonnet")).toEqual(
       refusal("Credential source anthropic.token_env is not configured. Add an [anthropic] table with token_env to ultrafuzz.toml, or pass --key-env at launch.")
