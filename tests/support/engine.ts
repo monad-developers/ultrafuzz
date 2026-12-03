@@ -46,7 +46,7 @@ interface Platforms {
 }
 
 export const engineWith = ({ home, executors, publisher }: Platforms) =>
-  Layer.provideMerge(
+  Layer.fresh(Layer.provideMerge(
     Layer.provideMerge(
       Engine.layerOverReconciler,
       Layer.provideMerge(
@@ -55,4 +55,4 @@ export const engineWith = ({ home, executors, publisher }: Platforms) =>
       )
     ),
     Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home), ProcessConsole)
-  )
+  ))

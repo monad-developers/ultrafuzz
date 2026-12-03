@@ -2,15 +2,16 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { readdirSync } from "node:fs"
 import { basename, join } from "node:path"
-import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from "effect"
+import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, ManagedRuntime, PlatformError } from "effect"
 import lockfile from "proper-lockfile"
+import { Workspace } from "../src/config"
 import { WorkspaceHome } from "../src/home"
 import { RunBusy, RunRegistry } from "../src/store"
 import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
 import { heldByAnotherProcess } from "./support/lock-holder"
-import { registryAt, temporaryDirectory } from "./support/workspace"
+import { registryAt, temporaryDirectory, workspaceAt } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
 const withChildren = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
@@ -105,6 +106,25 @@ live("a record is written as JSON with two spaces, in the key order of the objec
     yield* runs.write(record())
     expect(yield* fs.readFileString(join(runDirectory(home), "run.json"))).toBe(`${JSON.stringify(record(), null, 2)}\n`)
     expect(yield* runs.read(ID)).toEqual(record())
+  }))
+
+live("the helpers for a second workspace work on that workspace inside the runtime of a first workspace", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const first = yield* temporaryDirectory
+    const second = join(yield* temporaryDirectory, "second")
+    const runtimeOfTheFirst = ManagedRuntime.make(
+      Layer.provide(Layer.mergeAll(RunRegistry.layer, Workspace.layer), Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(first)))
+    )
+    yield* Effect.addFinalizer(() => runtimeOfTheFirst.disposeEffect)
+    const inTheSecond = Effect.gen(function*() {
+      yield* (yield* workspaceAt(second)).init
+      yield* (yield* registryAt(second)).write(record())
+    })
+    yield* Effect.flatMap(runtimeOfTheFirst.contextEffect, (context) => Effect.provide(inTheSecond, context))
+    expect(yield* fs.exists(join(second, "ultrafuzz.toml"))).toBe(true)
+    expect(yield* fs.exists(join(runDirectory(second), "run.json"))).toBe(true)
+    expect(yield* fs.exists(join(first, "runs"))).toBe(false)
   }))
 
 live("an update keeps the key order of the file and the keys that this version does not know", () =>
