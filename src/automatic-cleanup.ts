@@ -75,17 +75,17 @@ const write = Effect.fn("AutomaticCleanup.write")(function*(decided: Omit<Automa
   return decision
 }, failInSystemWords)
 
-const accepted = Effect.gen(function*() {
+const accepted = Effect.uninterruptible(Effect.gen(function*() {
   const installed = yield* Effect.result((yield* HostTimer).install(yield* WorkspaceHome))
   return yield* Result.isSuccess(installed)
     ? write({ decision: "accepted", timer: { kind: "systemd-user", unit: installed.success.unit, installed_at: yield* now } })
     : write({ decision: "accepted", timer: null, error: installed.failure.message })
-})
+}))
 
-const declinedWithoutTimer = Effect.gen(function*() {
+const declinedWithoutTimer = Effect.uninterruptible(Effect.gen(function*() {
   const removed = yield* Effect.result((yield* HostTimer).remove(yield* WorkspaceHome))
   return yield* write({ decision: "declined", timer: null, ...(Result.isSuccess(removed) ? {} : { error: removed.failure.message }) })
-})
+}))
 
 const underLockOfDecision = <A, E, R>(work: Effect.Effect<A, E, R>, policy: LockPolicy) =>
   Effect.scoped(Effect.andThen(Effect.flatMap(fileOf, (file) => lock(file, policy)), work)).pipe(

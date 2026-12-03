@@ -9,6 +9,7 @@ import { HostTimerFailure } from "../src/host-timer"
 import { Operator } from "../src/operator"
 import { exitCode, Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
+import { stillRunningAfterAMoment } from "./support/cloud"
 import { commandLineRun, executorThat, hostOfCommandTests, KEY_VARIABLE, refusal, refusalAsJson, timerThat, WITHOUT_TERMINAL, workspace, writeRecord } from "./support/commands"
 import * as it from "./support/effect"
 import { hostWhoseSystemctl, systemctlAnswers, unitOf } from "./support/host-timer"
@@ -383,4 +384,26 @@ live("a no at the question whose timer cannot be removed says so in one line wit
     })
     expect(yield* launchAs({ home, operator, platform })).toEqual({ code: 0, out: LAUNCHED_AS_TEXT, err: OFF })
     expect([seen.questions.length, seen.launches]).toEqual([1, 2])
+  }))
+
+live("an interruption while the timer is installed or removed does not cut the change from the write of the decision: both end before the command does", () =>
+  Effect.gen(function*() {
+    for (const [action, decision] of [["install", "accepted"], ["remove", "declined"]] as const) {
+      const home = yield* workspace
+      const { layer } = host()
+      const entered = yield* Deferred.make<void>()
+      const released = yield* Deferred.make<void>()
+      const changed: Array<string> = []
+      const change = Effect.andThen(Deferred.succeed(entered, undefined), Deferred.await(released)).pipe(Effect.andThen(Effect.sync(() => changed.push(action))))
+      const platform = Layer.merge(layer, timerThat({ install: () => Effect.as(change, { unit: UNIT }), remove: () => Effect.asVoid(change) }))
+      const command = yield* Effect.forkChild(cliAs({ home, operator: WITHOUT_TERMINAL, platform }, "cleanup", "--timer", action))
+      yield* Deferred.await(entered)
+      const interruption = yield* Effect.forkChild(Fiber.interrupt(command))
+      expect(yield* stillRunningAfterAMoment(command)).toBe(true)
+      expect([changed, yield* decisionOf(home)]).toEqual([[], "no decision file"])
+      yield* Deferred.succeed(released, undefined)
+      yield* Fiber.join(interruption)
+      expect(changed).toEqual([action])
+      expect(yield* decisionOf(home)).toMatchObject({ decision, timer: action === "install" ? { kind: "systemd-user", unit: UNIT } : null })
+    }
   }))

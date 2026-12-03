@@ -29,6 +29,7 @@ Automatic cleanup runs the cleanup pass without a command of the operator, after
 
 - `install` installs the timer and writes `accepted`, as a yes does. `remove` removes the timer and writes `declined`. Neither asks, so both work without a terminal, with `--json` and in CI. Neither runs a pass.
 - Both wait for the lock for about one second and then fail with a sentence that says that another command works on the decision.
+- The change of the timer and the write of the decision are one region that cannot be interrupted, at the question and in both changes of `cleanup --timer`. A signal that arrives in between therefore waits: no enabled timer is left without a decision file, and no `accepted` file is left with a timer that was removed. The region is bounded, because each `systemctl` call has a limit of 30 seconds.
 - A timer that cannot be installed or removed does not undo the decision: the file is written with the error, and the command ends with code 1. The decision is what the operator said, and the timer is one of the two things that act on it.
 - The command prints one line, or with `--json` one line with the schema `ultrafuzz.cleanup.v2` and the one field `automatic`. The JSON line of a pass has no such field.
 
