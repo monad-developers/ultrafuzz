@@ -1119,6 +1119,25 @@ timed("an engine warns again about an unknown run when another engine wrote the 
     expect(told.lines).toEqual([warning, warning, warning])
   }))
 
+timed("an engine that recorded a run as lost warns again when another engine revived the run and wrote a new doubt", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, secondEngine } = yield* local
+    const run = yield* launch({ repository: "example", label: "lost-then-doubted" })
+    const second = yield* secondEngine
+    yield* timeIs(NOON)
+    cloud.observation = { _tag: "Unknown" }
+    yield* engine.status(run.id)
+    yield* timeIs(NOON, 31 * MINUTE)
+    expect((yield* engine.status(run.id)).end).toBe("lost")
+    cloud.observation = { _tag: "Alive" }
+    expect((yield* second.status(run.id)).state).toBe("running")
+    yield* timeIs(NOON, 40 * MINUTE)
+    cloud.observation = { _tag: "Unknown" }
+    yield* second.status(run.id)
+    const told = yield* printedBy(engine.status(run.id))
+    expect(told.lines).toEqual([doubt({ id: run.id, since: "2026-11-03T12:40:00.000Z", minutes: 30 })])
+  }))
+
 const NAME_OF_A_HOST_CREDENTIAL = "ULTRAFUZZ_RECONCILER_TEST_HOST_TOKEN"
 
 const HOST_SECRET = "host-secret-of-the-redaction-test"
