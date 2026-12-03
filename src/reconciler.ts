@@ -80,6 +80,8 @@ const isFinalWithoutStore = (record: RunRecord): boolean => record.state === "fi
 
 const transcriptWasOmitted = (omitted: ReadonlyArray<OmittedOutput>): boolean => omitted.some((item) => WORKER_TRANSCRIPT.test(item.path))
 
+const withoutWorkerPromptCount = ({ prompt_redactions: _ofTheWorker, ...record }: RunRecord): RunRecord => record
+
 const mergeCompletionRecord = (merge: { readonly host: RunRecord; readonly worker: RunRecord; readonly runtimeId: string | undefined }): RunRecord => {
   const { host, worker } = merge
   const { unrecorded: _unrecorded, unknown_since: _unknown, cleanup: _cleanup, ...complete } = worker
@@ -251,7 +253,8 @@ export class RunReconciler extends Context.Service<RunReconciler, {
       ) {
         const omitted = yield* downloadIntoFreshDirectory(draft, place.collected)
         const prompt = join(place.collected, "prompt.txt")
-        if (!(yield* files(isFile(prompt))) && (yield* files(isFile(place.stagedPrompt)))) yield* fs.copyFile(place.stagedPrompt, prompt)
+        const promptOfThisMachine = !(yield* files(isFile(prompt))) && (yield* files(isFile(place.stagedPrompt)))
+        if (promptOfThisMachine) yield* fs.copyFile(place.stagedPrompt, prompt)
         draft.status = (yield* files(isNonemptyFile(join(place.collected, "raw/report.md")))) ? "succeeded" : "failed"
         draft.omitted = [...draft.omitted.filter((item) => !omitted.some((next) => next.path === item.path)), ...omitted]
         if (transcriptWasOmitted(omitted)) {
@@ -259,7 +262,8 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         }
         const tokensOfLogin = loginFile === undefined ? [] : yield* files(tokenValuesOnHost({ named: loginFile, environment: process.env }))
         const secrets = [...environmentSecrets(process.env, credentialVariables), ...tokensOfLogin]
-        const packaged = yield* files(packageOutputs({ collected: place.collected, artifacts: place.artifacts, record: draft, secrets }))
+        const record = promptOfThisMachine ? withoutWorkerPromptCount(draft) : draft
+        const packaged = yield* files(packageOutputs({ collected: place.collected, artifacts: place.artifacts, record, secrets }))
         draft.omitted = packaged.omitted
         const report = join(place.artifacts, "raw/report.md")
         draft.collection = { state: "collected", path: place.artifacts, report: (yield* files(isNonemptyFile(report))) ? report : null }
