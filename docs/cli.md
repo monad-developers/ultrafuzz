@@ -21,7 +21,7 @@ Run `bun dist/cli.js --help` for the same list. Run `bun dist/cli.js <command> -
 | `cleanup` | Remove the stores of old runs at the executor. The local report stays. See [Cleanup](executors.md#cleanup). |
 | `profiles` | List profiles and their supported harnesses. |
 
-`list` prints every run of the workspace, whatever its repository, one line for each run, the newest first. A line holds the run ID, the label, the repository as the run record has it, and the state. Then comes the path of the local report, or the reason why there is none (`collection failed` or `no report`); a run that is not collected yet has nothing there. The pull request comes last, if there is one. With `--json`, the field `runs` holds the run records. The lines of `recover` have the same parts without the repository.
+`list` prints every run of the workspace whose record it can read, whatever its repository, one line for each run, the newest first. A line holds the run ID, the label, the repository as the run record has it, and the state. Then comes the path of the local report, or the reason why there is none (`collection failed` or `no report`); a run that is not collected yet has nothing there. The pull request comes last, if there is one. With `--json`, the field `runs` holds the run records. The lines of `recover` have the same parts without the repository.
 
 ## Options
 
