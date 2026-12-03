@@ -12,7 +12,7 @@ Ultrafuzz starts one security audit from one prompt and brings the agent's `repo
 
 > **Security note**
 >
-> The worker runs the agent with one credential: the OpenRouter, OpenAI or Anthropic API key of the harness of the run, or the token of a Claude subscription. Its network is not restricted. On Docker, anyone who can use Docker on the machine can read the credential until you remove the container. Ultrafuzz enforces timeouts. It does not enforce a spending limit, so use a key that has a spending limit at the provider. A profile is trusted: read it before you install it. See [Security](docs/security.md).
+> The worker runs the agent with one credential: the OpenRouter, OpenAI or Anthropic API key of the harness of the run, or the token of a Claude subscription, or a copy of the ChatGPT login of the Codex CLI. Its network is not restricted. On Docker, anyone who can use Docker on the machine can read the credential until you remove the container. Ultrafuzz enforces timeouts. It does not enforce a spending limit, so use a key that has a spending limit at the provider. A profile is trusted: read it before you install it. See [Security](docs/security.md).
 
 ## Getting started
 
