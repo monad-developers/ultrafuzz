@@ -5,7 +5,7 @@ import { DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Result } fr
 import { Engine } from "../src/engine"
 import type { ExecutorFailure, Observation } from "../src/executor"
 import { PublicationFailed, Publisher, ResultsMerged } from "../src/publish"
-import { endedWithNothingOnExecutor, reconcile, RunReconciler, settled } from "../src/reconciler"
+import { endedWithNothingOnExecutor, RunReconciler, settled } from "../src/reconciler"
 import { RunRegistry } from "../src/store"
 import type { RunRecord } from "../src/types"
 import { processOutput } from "./support/capture"
@@ -46,10 +46,6 @@ const ID = "20261103-120000-aabbccdd"
 
 const STARTED = "2026-11-03T12:00:01.000Z"
 
-const at = (iso: string): DateTime.Utc => DateTime.makeUnsafe(iso)
-
-const later = (millis: number): DateTime.Utc => DateTime.makeUnsafe(Date.parse(STARTED) + millis)
-
 const running: RunRecord = {
   schema: "ultrafuzz.run.v2",
   id: ID,
@@ -75,134 +71,6 @@ const running: RunRecord = {
   collection: { state: "pending", path: null, report: null },
   publication: { state: "pending", repository: "owner/results", branch: `ultrafuzz/${ID}`, path: `attempts/test/runs/${ID}`, pr_url: null }
 }
-
-const UNKNOWN: Observation = { _tag: "Unknown" }
-
-const keys = (record: RunRecord): ReadonlyArray<string> => Object.keys(record)
-
-test("a completion record gives the execution data, and the host keeps what it decided at launch, in the key order of the worker's record", () => {
-  const worker: RunRecord = {
-    ...running,
-    label: "forged",
-    harness: { name: "codex", model: "other/model", version: "9.9.9" },
-    state: "finished",
-    status: "succeeded",
-    end: "completed",
-    exit_code: 0,
-    finished_at: "2026-11-03T13:00:00.000Z",
-    session_id: "s-1",
-    publication: { ...running.publication, state: "disabled", repository: "attacker/results" },
-    collection: { state: "failed", path: null, report: null, error: "Output redaction failed" },
-    unrecorded: true,
-    unknown_since: STARTED
-  }
-  const { record, notices, unknownWarning } = reconcile({ record: { ...running, unknown_since: STARTED }, observation: { _tag: "Completed", record: worker, runtimeId: "c-2" }, now: later(60_000), warnedBefore: true })
-  expect(record).toEqual({
-    ...running,
-    harness: { name: "opencode", model: "example/model", version: "9.9.9" },
-    state: "finished",
-    status: "succeeded",
-    end: "completed",
-    exit_code: 0,
-    finished_at: "2026-11-03T13:00:00.000Z",
-    last_observed_at: "2026-11-03T12:01:01.000Z",
-    session_id: "s-1",
-    executor: { ...running.executor, runtime_id: "c-2" }
-  })
-  expect(keys(record)).toEqual(Object.keys(worker).filter((key) => key !== "unrecorded" && key !== "unknown_since"))
-  expect([notices, unknownWarning]).toEqual([[], "forgotten"])
-})
-
-test("an unknown answer for a running run is a doubt for 30 minutes, with one warning for each process, and then the end as lost", () => {
-  const first = reconcile({ record: running, observation: UNKNOWN, now: later(60_000), warnedBefore: false })
-  expect(first.record).toEqual({ ...running, last_observed_at: "2026-11-03T12:01:01.000Z", unknown_since: "2026-11-03T12:01:01.000Z" })
-  expect(keys(first.record).at(-1)).toBe("unknown_since")
-  expect(first.unknownWarning).toBe("written")
-  expect(first.notices).toEqual([
-    `Run ${ID}: the docker executor does not know this run. Check the credentials and the environment of this command. The run is recorded as lost if the answer stays the same for 30 minutes. The first such answer was at 2026-11-03T12:01:01.000Z; 30 minutes are left.`
-  ])
-  const again = reconcile({ record: first.record, observation: UNKNOWN, now: later(29 * 60_000 + 30_000), warnedBefore: true })
-  expect([again.record.state, again.notices, again.unknownWarning]).toEqual(["running", [], "unchanged"])
-  const otherProcess = reconcile({ record: first.record, observation: UNKNOWN, now: later(30 * 60_000 + 30_000), warnedBefore: false })
-  expect(otherProcess.notices[0]).toEndWith("The first such answer was at 2026-11-03T12:01:01.000Z; 1 minute is left.")
-  const lastMoment = reconcile({ record: first.record, observation: UNKNOWN, now: later(60_000 + LOST_AFTER_UNKNOWN_MS - 1), warnedBefore: true })
-  expect(lastMoment.record.state).toBe("running")
-  const lost = reconcile({ record: first.record, observation: UNKNOWN, now: later(60_000 + LOST_AFTER_UNKNOWN_MS), warnedBefore: true })
-  expect(lost.record).toEqual({
-    ...first.record,
-    state: "finished",
-    status: "failed",
-    end: "lost",
-    finished_at: "2026-11-03T12:31:01.000Z",
-    last_observed_at: "2026-11-03T12:31:01.000Z",
-    error: "Worker exited without a completion record; retained outputs will be collected.",
-    unrecorded: true
-  })
-  expect(keys(lost.record).slice(-3)).toEqual(["unknown_since", "error", "unrecorded"])
-  expect([lost.notices, lost.unknownWarning]).toEqual([
-    [`Run ${ID}: the docker executor has not known this run since 2026-11-03T12:01:01.000Z. The run is recorded as lost.`],
-    "forgotten"
-  ])
-})
-
-test("a launching run that the executor does not know is ended only when the hand-over is more than 30 minutes old", () => {
-  const launching: RunRecord = { ...running, state: "launching", executor: { ...running.executor, runtime_id: null } }
-  const young = reconcile({ record: launching, observation: UNKNOWN, now: later(LOST_AFTER_UNKNOWN_MS), warnedBefore: false })
-  expect(young).toEqual({ record: { ...launching, last_observed_at: "2026-11-03T12:30:01.000Z" }, notices: [], unknownWarning: "unchanged" })
-  const old = reconcile({ record: launching, observation: UNKNOWN, now: later(LOST_AFTER_UNKNOWN_MS + 1), warnedBefore: false })
-  expect(old.record).toMatchObject({ state: "finished", end: "lost", exit_code: null, unrecorded: true, collection: { state: "pending" } })
-  expect(old.record.unknown_since).toBeUndefined()
-  expect(old.notices).toEqual([`Run ${ID}: the docker executor has not known this run since ${STARTED}. The run is recorded as lost.`])
-  const neverStarted = reconcile({ record: { ...launching, started_at: null }, observation: UNKNOWN, now: at("2026-11-03T12:30:00.001Z"), warnedBefore: false })
-  expect(neverStarted.notices).toEqual([`Run ${ID}: the docker executor has not known this run since 2026-11-03T12:00:00.000Z. The run is recorded as lost.`])
-})
-
-test("an exit code without a completion record ends the run as an error, and a cancelled run stays cancelled in each such end", () => {
-  const exited = reconcile({ record: { ...running, unknown_since: STARTED }, observation: { _tag: "Exited", code: 137, runtimeId: "c-9" }, now: later(1000), warnedBefore: true })
-  expect(exited.record).toEqual({
-    ...running,
-    state: "finished",
-    status: "failed",
-    end: "error",
-    exit_code: 137,
-    finished_at: "2026-11-03T12:00:02.000Z",
-    last_observed_at: "2026-11-03T12:00:02.000Z",
-    error: "Worker exited without a completion record; retained outputs will be collected.",
-    unrecorded: true
-  })
-  expect([exited.notices, exited.unknownWarning]).toEqual([[], "forgotten"])
-  const cancelled: RunRecord = { ...running, end: "cancelled", error: "an earlier cause" }
-  expect(reconcile({ record: cancelled, observation: { _tag: "Exited", code: 143 }, now: later(1000), warnedBefore: false }).record).toMatchObject({ end: "cancelled", exit_code: 143, error: "an earlier cause" })
-  const stopped = reconcile({ record: { ...cancelled, unknown_since: STARTED }, observation: UNKNOWN, now: later(LOST_AFTER_UNKNOWN_MS), warnedBefore: true })
-  expect(stopped.record).toMatchObject({ state: "finished", end: "cancelled", exit_code: null })
-  expect(stopped.notices).toEqual([`Run ${ID}: the docker executor has not known this run since ${STARTED}. The run is recorded as cancelled.`])
-})
-
-test("a runtime that is alive makes a launching run running and drops the end of a run that was ended without a record", () => {
-  const launching: RunRecord = { ...running, state: "launching", executor: { ...running.executor, runtime_id: null }, unknown_since: STARTED }
-  const alive = reconcile({ record: launching, observation: { _tag: "Alive", runtimeId: "c-3" }, now: later(1000), warnedBefore: true })
-  expect(alive.record).toEqual({ ...running, last_observed_at: "2026-11-03T12:00:02.000Z", executor: { ...running.executor, runtime_id: "c-3" } })
-  expect(alive.unknownWarning).toBe("forgotten")
-  expect(reconcile({ record: running, observation: { _tag: "Alive" }, now: later(1000), warnedBefore: false }).record.executor.runtime_id).toBe("c-1")
-  const lost: RunRecord = {
-    ...running,
-    state: "finished",
-    status: "failed",
-    end: "lost",
-    finished_at: "2026-11-03T12:31:01.000Z",
-    collection: { state: "failed", path: null, report: null, error: "Docker volume was not found" },
-    unknown_since: STARTED,
-    error: "Worker exited without a completion record; retained outputs will be collected.",
-    unrecorded: true
-  }
-  const revived = reconcile({ record: lost, observation: { _tag: "Alive", runtimeId: "c-1" }, now: later(40 * 60_000), warnedBefore: false })
-  expect(revived.record).toEqual({ ...running, last_observed_at: "2026-11-03T12:40:01.000Z" })
-  expect(revived.notices).toEqual([`Run ${ID}: the docker executor knows this run again, and it runs. The record of its end (lost) is dropped.`])
-  const late = reconcile({ record: lost, observation: { _tag: "Completed", record: { ...running, state: "finished", status: "succeeded", end: "completed", exit_code: 0 } }, now: later(40 * 60_000), warnedBefore: false })
-  expect(late.record).toMatchObject({ state: "finished", end: "completed", collection: { state: "pending", path: null, report: null }, executor: { runtime_id: "c-1" } })
-  expect([late.record.unrecorded, late.record.unknown_since, late.record.error]).toEqual([undefined, undefined, undefined])
-  expect(late.notices).toEqual([`Run ${ID}: the completion record is there now. The run is collected again.`])
-})
 
 test("a run with nothing on the executor ends with nothing to collect and nothing to publish, and without the marks of a poll", () => {
   const polled: RunRecord = { ...running, state: "launching", end: "lost", unknown_since: STARTED, unrecorded: true, error: "upload failed" }
@@ -412,10 +280,23 @@ timed("a runtime that exits without a completion record ends the run at once as 
     const { cloud, engine, launch } = yield* local
     const killed = yield* launch({ repository: "example", label: "killed" })
     cloud.observation = { _tag: "Exited", code: 137, runtimeId: "sb-killed" }
+    const now = DateTime.formatIso(yield* DateTime.now)
     const ended = yield* engine.status(killed.id)
-    expect(ended).toMatchObject({ state: "finished", status: "failed", end: "error", exit_code: 137, collection: { state: "collected", report: null } })
-    expect(ended.error).toContain("Worker exited without a completion record")
-    expect(ended.finished_at).not.toBeNull()
+    expect(ended).toEqual({
+      ...killed,
+      state: "finished",
+      status: "failed",
+      end: "error",
+      exit_code: 137,
+      finished_at: now,
+      last_observed_at: now,
+      collection: ended.collection,
+      publication: ended.publication,
+      error: "Worker exited without a completion record; retained outputs will be collected.",
+      unrecorded: true
+    })
+    expect(ended.collection).toMatchObject({ state: "collected", report: null })
+    expect(Object.keys(ended).slice(-2)).toEqual(["error", "unrecorded"])
     expect(cloud.downloads).toBe(1)
   }))
 
@@ -426,6 +307,15 @@ timed("a cancelled run whose runtime exits without a completion record ends as c
     yield* engine.cancel(stopped.id)
     cloud.observation = { _tag: "Exited", code: 143 }
     expect(yield* engine.status(stopped.id)).toMatchObject({ state: "finished", end: "cancelled", exit_code: 143 })
+  }))
+
+timed("a run that has an error from before keeps that error when its runtime exits without a completion record", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const run = yield* launch({ repository: "example", label: "earlier" })
+    yield* registry.update(run.id, (draft) => ({ ...draft, error: "an earlier cause" }))
+    cloud.observation = { _tag: "Exited", code: 1 }
+    expect(yield* engine.status(run.id)).toMatchObject({ state: "finished", end: "error", exit_code: 1, error: "an earlier cause", unrecorded: true })
   }))
 
 timed("a status call during the launch of a run that the executor does not know leaves the run launching, and nothing is downloaded", () =>
@@ -440,6 +330,50 @@ timed("a status call during the launch of a run that the executor does not know 
     expect(lost.state).toBe("running")
   }))
 
+timed("a launching run that the executor does not know is ended as lost only when the hand-over is more than 30 minutes old, and the line names the time of the hand-over", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    cloud.observation = { _tag: "Unknown" }
+    const during: Array<{ readonly value: RunRecord; readonly lines: ReadonlyArray<string> }> = []
+    const handedOver = { at: "" }
+    cloud.onLaunch = (record) =>
+      Effect.orDie(Effect.gen(function*() {
+        handedOver.at = record.started_at ?? ""
+        yield* timeIs(handedOver.at, LOST_AFTER_UNKNOWN_MS)
+        during.push(yield* printedBy(engine.status(record.id)))
+        yield* timeIs(handedOver.at, LOST_AFTER_UNKNOWN_MS + 1)
+        during.push(yield* printedBy(engine.status(record.id)))
+      }))
+    const run = yield* launch({ repository: "example", label: "slow" })
+    const [young, old] = during
+    expect(young?.value).toMatchObject({ state: "launching", status: "pending", end: null, started_at: handedOver.at })
+    expect([young?.value.unknown_since, young?.lines]).toEqual([undefined, []])
+    expect(old?.value).toMatchObject({ state: "finished", status: "failed", end: "lost", exit_code: null, unrecorded: true })
+    expect(old?.value.unknown_since).toBeUndefined()
+    expect(old?.lines).toEqual([`Run ${run.id}: the docker executor has not known this run since ${handedOver.at}. The run is recorded as lost.`])
+  }))
+
+timed("a launching run is ended as lost by the time of its hand-over and not by the time of its creation, and by the time of its creation when its record has no hand-over", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const run = yield* launch({ repository: "example", label: "old-record" })
+    const later = yield* launch({ repository: "example", label: "handed-over" })
+    const handedOver = DateTime.formatIso(DateTime.add(DateTime.makeUnsafe(later.created_at), { seconds: 5 }))
+    yield* registry.update(run.id, (draft) => ({ ...draft, state: "launching", started_at: null }))
+    yield* registry.update(later.id, (draft) => ({ ...draft, state: "launching", started_at: handedOver }))
+    cloud.observation = { _tag: "Unknown" }
+    yield* timeIs(run.created_at, LOST_AFTER_UNKNOWN_MS)
+    expect((yield* printedBy(engine.status(run.id))).lines).toEqual([])
+    yield* timeIs(run.created_at, LOST_AFTER_UNKNOWN_MS + 1)
+    const lost = yield* printedBy(engine.status(run.id))
+    expect(lost.value).toMatchObject({ state: "finished", end: "lost" })
+    expect(lost.lines).toEqual([`Run ${run.id}: the docker executor has not known this run since ${run.created_at}. The run is recorded as lost.`])
+    yield* timeIs(handedOver, LOST_AFTER_UNKNOWN_MS)
+    expect(yield* printedBy(engine.status(later.id))).toMatchObject({ value: { state: "launching" }, lines: [] })
+    yield* timeIs(handedOver, LOST_AFTER_UNKNOWN_MS + 1)
+    expect((yield* printedBy(engine.status(later.id))).lines).toEqual([`Run ${later.id}: the docker executor has not known this run since ${handedOver}. The run is recorded as lost.`])
+  }))
+
 timed("a running run that the executor does not know is in doubt for 30 minutes: it stays running with the time of the first such answer, and one warning", () =>
   Effect.gen(function*() {
     const { cloud, engine, launch } = yield* local
@@ -447,7 +381,8 @@ timed("a running run that the executor does not know is in doubt for 30 minutes:
     cloud.observation = { _tag: "Unknown" }
     const since = DateTime.formatIso(yield* DateTime.now)
     const first = yield* printedBy(engine.status(run.id))
-    expect(first.value).toMatchObject({ state: "running", status: "pending", end: null, finished_at: null, unknown_since: since })
+    expect(first.value).toEqual({ ...run, last_observed_at: since, unknown_since: since })
+    expect(Object.keys(first.value).at(-1)).toBe("unknown_since")
     expect(first.lines).toEqual([doubt({ id: run.id, since, minutes: 30 })])
     yield* timePasses(MINUTE)
     const second = yield* printedBy(engine.status(run.id))
@@ -464,18 +399,35 @@ timed("a doubt ends when the executor knows the run again, and a new doubt is to
     yield* engine.status(run.id)
     yield* timePasses(20 * MINUTE)
     cloud.observation = { _tag: "Alive", runtimeId: "sb-back" }
-    expect((yield* engine.status(run.id)).unknown_since).toBeUndefined()
+    const back = yield* engine.status(run.id)
+    expect([back.unknown_since, back.executor.runtime_id]).toEqual([undefined, "sb-back"])
+    cloud.observation = { _tag: "Alive" }
+    expect((yield* engine.status(run.id)).executor.runtime_id).toBe("sb-back")
     cloud.observation = { _tag: "Unknown" }
     const since = DateTime.formatIso(yield* DateTime.now)
     const again = yield* printedBy(engine.status(run.id))
     expect(again.value).toMatchObject({ state: "running", unknown_since: since })
     expect(again.lines).toEqual([doubt({ id: run.id, since, minutes: 30 })])
-    yield* timeIs(since, LOST_AFTER_UNKNOWN_MS - 1000)
+    yield* timeIs(since, LOST_AFTER_UNKNOWN_MS - 1)
     expect((yield* engine.status(run.id)).state).toBe("running")
-    yield* timeIs(since, LOST_AFTER_UNKNOWN_MS + 1000)
+    yield* timeIs(since, LOST_AFTER_UNKNOWN_MS)
+    const lostAt = DateTime.formatIso(yield* DateTime.now)
     const gone = yield* printedBy(engine.status(run.id))
     expect(gone.lines).toEqual([`Run ${run.id}: the docker executor has not known this run since ${since}. The run is recorded as lost.`])
-    expect(gone.value).toMatchObject({ state: "finished", status: "failed", end: "lost", exit_code: null, unknown_since: since, collection: { state: "collected" } })
+    expect(gone.value).toEqual({
+      ...again.value,
+      state: "finished",
+      status: "failed",
+      end: "lost",
+      finished_at: lostAt,
+      last_observed_at: lostAt,
+      collection: gone.value.collection,
+      publication: gone.value.publication,
+      error: "Worker exited without a completion record; retained outputs will be collected.",
+      unrecorded: true
+    })
+    expect(gone.value.collection.state).toBe("collected")
+    expect(Object.keys(gone.value).slice(-3)).toEqual(["unknown_since", "error", "unrecorded"])
     expect(cloud.downloads).toBe(1)
   }))
 
@@ -490,6 +442,9 @@ timed("each engine warns once about an executor that does not know a run, with t
     yield* timeIs(since, 10 * MINUTE)
     const second = yield* secondEngine
     expect((yield* printedBy(Effect.all([second.status(run.id), second.status(run.id)], { concurrency: 1 }))).lines).toEqual([doubt({ id: run.id, since, minutes: 20 })])
+    yield* timeIs(since, 29 * MINUTE + 30_000)
+    const inTheLastMinute = yield* printedBy((yield* secondEngine).status(run.id))
+    expect(inTheLastMinute.lines).toEqual([doubt({ id: run.id, since, minutes: 20 }).replace("20 minutes are left.", "1 minute is left.")])
     yield* timeIs(since, 31 * MINUTE)
     const third = yield* secondEngine
     const lost = yield* printedBy(third.status(run.id))
@@ -829,6 +784,30 @@ timed("a completion record cannot change what the host decided at launch: the la
     expect(done.collection.state).toBe("collected")
     expect(done.collection.error).toBeUndefined()
     expect(done.publication).toEqual({ ...run.publication, state: "published", pr_url: pullRequestOf(run.id) })
+  }))
+
+timed("a completion record gives the execution data and the runtime ID of the observation, without the marks of a poll, in the key order of the worker's record", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "merged" })
+    cloud.observation = { _tag: "Unknown" }
+    const doubted = yield* engine.status(run.id)
+    cloud.finish(run.id, { report: "# Report" })
+    const worker: RunRecord = { ...(cloud.records.get(run.id) ?? run), session_id: "s-1", unrecorded: true, unknown_since: doubted.unknown_since ?? "" }
+    cloud.observation = { _tag: "Completed", record: worker, runtimeId: "c-2" }
+    const now = DateTime.formatIso(yield* DateTime.now)
+    const done = yield* printedBy(engine.status(run.id))
+    const { unrecorded: _unrecorded, unknown_since: _unknown, ...complete } = worker
+    expect(done.value).toEqual({
+      ...complete,
+      state: "finished",
+      last_observed_at: now,
+      executor: { ...run.executor, runtime_id: "c-2" },
+      collection: done.value.collection,
+      publication: done.value.publication
+    })
+    expect(Object.keys(done.value)).toEqual(Object.keys(complete))
+    expect([doubted.unknown_since === undefined, done.value.session_id, done.lines]).toEqual([false, "s-1", []])
   }))
 
 timed("a cancellation that comes after the worker ended does not change what the worker recorded", () =>

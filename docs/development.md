@@ -102,13 +102,13 @@ The tree has 22 such exports:
 | Tagged error (6) | `ConfigError` in `src/config.ts`; `DockerCliFailure` in `src/docker-cli.ts`; `LockBusy` in `src/lock.ts`; `ModalFailure` in `src/modal.ts`; `SpawnError`, `WriteError` in `src/subprocess.ts` |
 | Type (6) | `WaitLimitValues`, `WatchLimitValues` in `src/engine.ts`; `PullRequestCreation` in `src/github.ts`; `ModalSettings` in `src/modal.ts`; `OutputFormat` in `src/output.ts`; `RunOptions` in `src/subprocess.ts` |
 
-Five other exports are excepted by name, in `scripts/lint-exports.ts`:
+Four other exports are excepted by name, in `scripts/lint-exports.ts`. Two are entries of the program, and two are rules of the worker whose test through the entry would be weaker:
 
 | Export | Reason |
 |---|---|
 | `runWorker`, `workerEntry` in `src/worker.ts` | They are the entries of the program of the sandbox. No module of `src/` may import the entry module, so only tests start them: `runWorker` in the test process, `workerEntry` in a child process. |
-| `reconcile` in `src/reconciler.ts` | The step from a record and an observation to the next record, without input or output. The tests give it each pair of a state and an observation. `status` reaches it only through a registry and an executor. |
-| `deadlines`, `splitAtSafeCut` in `src/worker.ts` | Rules of the worker that a run reaches only at a limit: the shares of a time limit of hours, a secret that is cut by the end of a block of output. The tests give them the limit case. |
+| `deadlines` in `src/worker.ts` | The cutoffs of a run: the first call, the continuation and the export, as shares of the configured time. The worker runs its harness as a real process in real time, so a test through `runWorker` sees a cutoff only as a moment that it measures, with a tolerance, and it cannot run for an hour. The test of the function pins the three cutoffs of a run of an hour and of a run of a minute to the millisecond. |
+| `splitAtSafeCut` in `src/worker.ts` | The part of the output of a harness that is held back because its end could be the start of the key. Through `runWorker` the held part shows only in the output file while the harness still runs, at a moment that a test must wait for in real time, and the file is the same at the end whatever was held. A text that is shorter than the key leaves nothing in the file to wait for, and the worker refuses a run without a key, so the row of the function for an empty key cannot be reached at all. |
 
 An entry that the tree does not need any more fails the lint.
 

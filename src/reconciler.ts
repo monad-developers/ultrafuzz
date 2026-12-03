@@ -179,7 +179,7 @@ const reconcileKnown = (state: {
   }
 }
 
-export const reconcile = (state: {
+const reconcile = (state: {
   readonly record: RunRecord
   readonly observation: Observation
   readonly now: DateTime.Utc
