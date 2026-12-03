@@ -167,7 +167,7 @@ live("status shows the provider and the auth mode of a run whose record holds th
     for (const command of ["wait", "collect"]) {
       expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${report}\n` })
     }
-    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  succeeded (completed)  ${report}\n`)
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  ${report}\n`)
     for (const command of ["status", "wait", "collect"]) {
       const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
       expect(Object.keys(json)).toEqual(["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"])
