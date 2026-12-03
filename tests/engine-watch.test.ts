@@ -29,6 +29,7 @@ import {
   workspaceWithSource
 } from "./support/cloud"
 import { dockerRun } from "./support/docker"
+import { TestConsole } from "effect/testing"
 import * as it from "./support/effect"
 import { withWaitLimits, withWatchLimits } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
@@ -1127,6 +1128,33 @@ unlessRoot(timed)("a cleanup pass that fails as a whole is told once and does no
     expect(events).toEqual(["watched Ended", "watched Collected"])
     expect(lines.map(withoutDetail)).toEqual(["The cleanup pass of this watch failed (...). The watch goes on.", progress("1. Not settled: 1.")])
     expect([cycles, runsOf(rows).map(settled), asked]).toEqual([2, [true], []])
+  }))
+
+unlessRoot(timed)("a cleanup pass that fails again after a pass that worked is told again", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, engine, launch } = yield* local
+    yield* decided(home, "accepted")
+    const run = yield* launch({ repository: "example", label: "watched" })
+    const runs = join(home, "runs")
+    const listable = (mode: number) => Effect.orDie(fs.chmod(runs, mode))
+    yield* Effect.addFinalizer(() => Effect.ignore(fs.chmod(runs, 0o700)))
+    yield* listable(0o300)
+    const PASS_FAILED = "The cleanup pass of this watch failed (...). The watch goes on."
+    const toldAfterCycle: Array<number> = []
+    const { events, lines, cycles } = yield* watched(engine, {
+      selection: { _tag: "Ids", ids: [run.id] },
+      between: (cycle) =>
+        Effect.gen(function*() {
+          toldAfterCycle.push((yield* TestConsole.errorLines).map((line) => withoutDetail(String(line))).filter((line) => line === PASS_FAILED).length)
+          if (cycle === 2) yield* listable(0o700)
+          if (cycle === 3) yield* listable(0o300)
+          if (cycle === 4) cloud.finish(run.id, { report: "# Report" })
+        })
+    })
+    expect(toldAfterCycle).toEqual([1, 1, 1, 2])
+    expect(lines.map(withoutDetail)).toEqual([PASS_FAILED, progress("1. Not settled: 1."), PASS_FAILED])
+    expect([events, cycles]).toEqual([["watched Ended", "watched Collected"], 4])
   }))
 
 timed("a stop request that came before the cleanup pass of a cycle leaves the pass out", () =>
