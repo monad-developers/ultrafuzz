@@ -330,6 +330,8 @@ interface KeptLine {
 
 const NO_LINE: KeptLine = { text: "", cut: false }
 
+const isLine = (kept: KeptLine): boolean => kept.cut || kept.text !== ""
+
 const ROW_OF_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]+/g
 
 const withoutControlCharacters = (line: string): string => line.replace(ROW_OF_CONTROL_CHARACTERS, " ").trim()
@@ -347,8 +349,8 @@ const lastNonemptyLine = () => {
     line.open = whole.slice(0, LAST_LINE_KEPT_CHARACTERS)
   }
   const close = (): void => {
-    const text = withoutControlCharacters(line.open)
-    if (text) line.last = { text, cut: line.cut }
+    const kept = { text: withoutControlCharacters(line.open), cut: line.cut }
+    if (isLine(kept)) line.last = kept
     line.open = ""
     line.cut = false
   }
@@ -562,7 +564,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* Fiber.join(endGroupAfterLeadExit)
     lines.end()
     const lastOfErrors = said.errors.end()
-    return { code: exitCode(ending), timedOut: watched.timedOut, lastLine: lastOfErrors.text ? lastOfErrors : said.output.end() } satisfies InvocationResult
+    return { code: exitCode(ending), timedOut: watched.timedOut, lastLine: isLine(lastOfErrors) ? lastOfErrors : said.output.end() } satisfies InvocationResult
   }, Effect.scoped)
 
   const firstCallAndOneContinuation = Effect.gen(function*() {

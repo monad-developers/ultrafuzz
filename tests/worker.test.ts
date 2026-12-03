@@ -1873,6 +1873,14 @@ live("the output of a version check that fails has each row of control character
     expect(yield* completionOf(staged)).toEqual(record)
   }), 20_000)
 
+live("a last line longer than the kept characters whose kept part has control characters only adds the exit code only: not the line before it, and not the last line of standard output", () =>
+  Effect.gen(function*() {
+    const staged = yield* runWithoutSession(() =>
+      `printf 'on standard output\\n'\nprintf 'earlier\\n' >&2\nhead -c 17000 /dev/zero | tr '\\0' '\\001' >&2\nprintf 'tail\\n' >&2\nexit 1`
+    )
+    expect((yield* workerOn(staged)).error).toBe(missingReportAfter(1))
+  }), 20_000)
+
 live("the last line of a Codex run on a ChatGPT subscription that fails without a report has each token value of the login replaced before it is cut, so no part of a token is in the stored sentence", () =>
   Effect.gen(function*() {
     const staged = yield* codexOnChatGpt(() => [`printf '%s%s\\n' "$(head -c 495 /dev/zero | tr '\\0' 'e')" '${LOGIN_TOKENS.refresh_token}' >&2`, "exit 3"])
