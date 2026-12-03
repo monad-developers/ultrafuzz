@@ -409,6 +409,55 @@ live("after a removal that failed at systemctl the unit files are gone and clean
     expect(units.calls).toEqual([])
   }))
 
+live("the decision is written to a temporary file that is renamed onto the decision file, and a rename that fails leaves neither file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    const { layer: platform } = host()
+    const renames: Array<readonly [string, string]> = []
+    const refusing = { renames: true }
+    const noting = FileSystem.FileSystem.of({
+      ...fs,
+      rename: (from, to) =>
+        Effect.suspend(() => {
+          renames.push([from, to])
+          return refusing.renames ? fs.rename(join(home, "no-such-directory", "file"), to) : fs.rename(from, to)
+        })
+    })
+    const install = cliAs({ home, operator: WITHOUT_TERMINAL, platform }, "cleanup", "--timer", "install").pipe(Effect.provideService(FileSystem.FileSystem, noting))
+    const aboutTheDecision = Effect.map(fs.readDirectory(home), (names) => names.filter((name) => name.startsWith("automatic-cleanup")))
+    const refused = yield* install
+    expect([refused.code, refused.out]).toEqual([1, ""])
+    expect(refused.err).toStartWith("Error: ")
+    expect(yield* aboutTheDecision).toEqual([])
+    refusing.renames = false
+    expect(yield* install).toEqual({ code: 0, out: ON, err: "" })
+    expect(renames.map(([, to]) => to)).toEqual([decisionFile(home), decisionFile(home)])
+    for (const [from] of renames) expect(from).toMatch(/\/automatic-cleanup\.json\.[0-9a-f-]{36}\.tmp$/)
+    expect(yield* aboutTheDecision).toEqual(["automatic-cleanup.json"])
+    expect((yield* fs.stat(decisionFile(home))).mode & 0o777).toBe(0o600)
+  }))
+
+live("a line with words in brackets has one period after the bracket when the words end with a period: after a no whose removal failed and when the question could not be asked", () =>
+  Effect.gen(function*() {
+    const home = yield* workspaceWithSource
+    const { answering, layer } = host()
+    const silent = new HostTimerFailure({ message: "systemctl --user daemon-reload failed (1)." })
+    const platform = Layer.merge(layer, timerThat({ remove: () => Effect.fail(silent) }))
+    const gone = answering(Effect.die(new Error("The terminal is gone.")))
+    expect(yield* launchAs({ home, operator: gone, platform })).toEqual({
+      code: 0,
+      out: LAUNCHED_AS_TEXT,
+      err: `Automatic cleanup was not set up (The terminal is gone). ${OFF}`
+    })
+    const timer = `${unitOf(home)}.timer`
+    expect(yield* launchAs({ home, operator: answering(Effect.succeed("n")), platform })).toEqual({
+      code: 0,
+      out: LAUNCHED_AS_TEXT,
+      err: `Automatic cleanup is off, but the timer ${timer} could not be removed (systemctl --user daemon-reload failed (1)). Disable it with systemctl --user disable --now ${timer}.\n`
+    })
+  }))
+
 live("an interruption while the timer is installed or removed does not cut the change from the write of the decision: both end before the command does", () =>
   Effect.gen(function*() {
     for (const [action, decision] of [["install", "accepted"], ["remove", "declined"]] as const) {
