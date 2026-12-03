@@ -45,7 +45,7 @@ A model route is a harness with the provider of its models and an auth mode. `sr
 - The credential is a token that `claude setup-token` prints. Claude Code reads it from `CLAUDE_CODE_OAUTH_TOKEN`. The token is long-lived, and nothing in ultrafuzz makes, renews or refreshes it. The file of an interactive login, `~/.claude/.credentials.json`, is not a source: that login expires and is refreshed by Claude Code, and a copy would put a credential file into the run store.
 - In Claude Code, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` rank above `CLAUDE_CODE_OAUTH_TOKEN`. The harness gets only the variable of the row, so both are absent on this route ([Worker](worker.md)).
 - The bare mode of Claude Code does not read `CLAUDE_CODE_OAUTH_TOKEN`. The arguments of the adapter do not have `--bare`. Anthropic states that the bare mode becomes the default of `--print` in a later release, so a newer pin of Claude Code can need a change of the arguments.
-- The usage of a run on this row keeps the figure of Claude Code in `cost_usd`, and its provenance starts with the sentence that it is a token-price estimate and no charge. A figure of zero is recorded as `null` ([Worker](worker.md#sessions-and-usage)).
+- The usage of a run on this row keeps the figure of Claude Code in `cost_usd`, and when Claude Code printed a result line, its provenance starts with the sentence that it is a token-price estimate and no charge. A figure of zero is recorded as `null`. A run without a result line has the cost `null` and the provenance `unavailable` ([Worker](worker.md#sessions-and-usage)).
 - No real run has used this row ([Status](../status.md)).
 
 ## Outside the table
