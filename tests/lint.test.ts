@@ -358,7 +358,7 @@ const EXPORTS: Files = {
     "export const usedBySource = Limits.usedThroughANamespace",
     "export const usedByATest = 1",
     "export const usedByNothing = 2",
-    "export const afterStatus = 3",
+    "export const deadlines = 3",
     "export function calledByATest(): number { return 4 }",
     "export class HandledByItsTag extends Schema.TaggedError<HandledByItsTag>()(\"HandledByItsTag\", {}) {}",
     "export class ReplacedByATest extends Context.Service<ReplacedByATest, { readonly value: number }>()(\"ReplacedByATest\") {}",
@@ -370,31 +370,48 @@ const EXPORTS: Files = {
     "const local = 8",
     "export { listed, local as renamed }"
   ],
-  "src/limits.ts": ["export const usedThroughANamespace = 1", "export const loadedLater = 2", "export const afterFailedPoll = 3"],
-  "src/cli.ts": ["import { usedBySource } from \"./engine\"", "void import(\"./limits\").then((limits) => limits.loadedLater + usedBySource)"],
+  "src/limits.ts": ["export const usedThroughANamespace = 1", "export const loadedLater = 2", "export const passedOnToATest = 3", "export const passedOnToSource = 4"],
+  "src/stars.ts": ["export const behindAStar = 1", "export const passedOnByAStar = 2", "export const behindTwoStars = 3"],
+  "src/barrel.ts": ["export { loadedLater as passedOnToNothing, passedOnToATest, passedOnToSource } from \"./limits\"", "export * from \"./stars\""],
+  "src/second-barrel.ts": ["export * from \"./barrel\""],
+  "src/unused-barrel.ts": ["export * from \"./stars\""],
+  "src/cli.ts": [
+    "import { passedOnByAStar, passedOnToSource } from \"./barrel\"",
+    "import { usedBySource } from \"./engine\"",
+    "void import(\"./limits\").then((limits) => limits.loadedLater + usedBySource + passedOnByAStar + passedOnToSource)"
+  ],
   "src/worker.ts": ["export const runWorker = 1", "export const helperOfTheWorker = 2"],
   "tests/engine.test.ts": [
-    "import { afterStatus, calledByATest, HandledByItsTag, listed, ReplacedByATest, SetByATest, type ShapeForATest, usedByATest } from \"../src/engine\"",
+    "import { behindAStar, passedOnToATest } from \"../src/barrel\"",
+    "import { calledByATest, deadlines, HandledByItsTag, listed, ReplacedByATest, SetByATest, type ShapeForATest, usedByATest } from \"../src/engine\"",
+    "import { behindTwoStars } from \"../src/second-barrel\"",
     "import * as Worker from \"../src/worker\"",
-    "import { afterFailedPoll } from \"../src/limits\"",
-    "export const all = [afterStatus, afterFailedPoll, calledByATest, HandledByItsTag, listed, ReplacedByATest, SetByATest, usedByATest, Worker.runWorker, Worker.helperOfTheWorker]",
+    "export const all = [behindAStar, behindTwoStars, calledByATest, deadlines, HandledByItsTag, listed, passedOnToATest, ReplacedByATest, SetByATest, usedByATest, Worker.runWorker, Worker.helperOfTheWorker]",
     "export type Shape = ShapeForATest"
   ]
 }
 
-live("an export of src that only tests import is reported, and so is one that nothing imports and an exception that is not needed; a service, a reference, a tagged error and a type are for tests too", () =>
+live("an export of src that only tests import is reported, also when another file of src passes it on, and so is one that nothing imports and an exception that is not needed; a service, a reference, a tagged error and a type are for tests too", () =>
   Effect.gen(function*() {
     const checked = yield* lintIn(yield* gitWorkTreeWith(EXPORTS), [])
     expect(checked.stderr.split("\n")).toEqual([
+      "src/barrel.ts:1:10 no-unused-export loadedLater as passedOnToNothing",
+      "src/barrel.ts:1:44 no-test-only-export passedOnToATest",
       "src/engine.ts:4:14 no-test-only-export usedByATest",
       "src/engine.ts:5:14 no-unused-export usedByNothing",
+      "src/engine.ts:6:14 no-test-only-export deadlines",
       "src/engine.ts:7:17 no-test-only-export calledByATest",
       "src/engine.ts:11:14 no-unused-export SetByNothing",
       "src/engine.ts:13:13 no-unused-export ShapeForNothing",
       "src/engine.ts:16:10 no-test-only-export listed",
       "src/engine.ts:16:18 no-unused-export local as renamed",
       "src/engine.ts:1:1 no-stale-exception afterFailedPoll is on the list of exceptions and needs none",
-      "src/limits.ts:3:14 no-test-only-export afterFailedPoll",
+      "src/engine.ts:1:1 no-stale-exception afterStatus is on the list of exceptions and needs none",
+      "src/limits.ts:3:14 no-test-only-export passedOnToATest",
+      "src/second-barrel.ts:1:1 no-test-only-export export * from \"./barrel\"",
+      "src/stars.ts:1:14 no-test-only-export behindAStar",
+      "src/stars.ts:3:14 no-test-only-export behindTwoStars",
+      "src/unused-barrel.ts:1:1 no-unused-export export * from \"./stars\"",
       "src/worker.ts:2:14 no-test-only-export helperOfTheWorker",
       "src/worker.ts:1:1 no-stale-exception boundRecord is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception deadlines is on the list of exceptions and needs none",
@@ -402,11 +419,11 @@ live("an export of src that only tests import is reported, and so is one that no
       "src/worker.ts:1:1 no-stale-exception removeHarnessAutoDiscoveryInputs is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception splitAtSafeCut is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception workerEntry is on the list of exceptions and needs none",
-      "lint: 5 files, 16 violations no-test-only-export=5 no-unused-export=4 no-stale-exception=7",
+      "lint: 9 files, 24 violations no-unused-export=6 no-test-only-export=10 no-stale-exception=8",
       ""
     ])
     const named = yield* lint(EXPORTS, ["src", "tests"])
-    expect(named.stderr).toBe("lint: 5 files, 0 violations\n")
+    expect(named.stderr).toBe("lint: 9 files, 0 violations\n")
   }))
 
 live("the global console is reported in src in every form, and nowhere else", () =>

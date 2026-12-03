@@ -50,7 +50,7 @@ This table holds every rule that `bun run check` and the CI workflows apply. The
 | `no-boolean-parameter` | Lint | A parameter of a named function whose written type is `boolean`, `true`, `false` or a union with one of them, or whose default is `true` or `false`. | `src/`, `scripts/`, `tests/support/`. | `stop(run, true)` does not say what is true. A field of an object argument, or a union of two words, does. |
 | `no-focused-test` | Lint | `.only`. | `tests/`. | A focused test turns every other test of its file off, and the suite stays green. Bun refuses it only when `CI` is set. |
 | `no-unconditional-skip` | Lint | `.skip` and `.todo`, except as one side of a `condition ? a : b` whose condition reads `process`; `.skipIf` and `.todoIf`; `.if` of `test`, `it` and `describe`. | `tests/`. | A skipped test proves nothing and looks like a test. Only a property of the host may skip one: the switch of a live test, the user, the platform. |
-| `no-test-only-export` | Lint | A constant, a function or a class that only files outside `src/` import. | `src/`. | Nothing in the source exists for a test. A test goes through the entry that the program uses, so it still passes when the inside changes. |
+| `no-test-only-export` | Lint | A constant, a function or a class that only files outside `src/` import, also when another file of `src/` passes it on with `export ... from`. | `src/`. | Nothing in the source exists for a test. A test goes through the entry that the program uses, so it still passes when the inside changes. |
 | `no-unused-export` | Lint | An export that no other file imports. | `src/`. | It is dead code, or a name that is public for no reader. |
 | `no-stale-exception` | Lint | An entry of the list of excepted exports that needs no exception any more. | `src/`. | The list must not grow old. |
 | `outdatedApi` | Effect diagnostics | A function of Effect 3 that Effect 4 removed or renamed. | `src/`, `scripts/`, `tests/`. | The source is Effect 4 code, and much written knowledge is about Effect 3. |
@@ -86,11 +86,21 @@ The `Check` workflow also runs the Docker integration test, and the `Worker imag
 
 **Skipped tests.** A test may be skipped only by a property of the host, and only in this form: `const integration = process.env["ULTRAFUZZ_DOCKER_TEST"] === "1" ? it.live : it.live.skip`. The condition reads `process` itself, or it is a constant of the same file whose value does. The tree has five such switches: the two live tests, two tests that cannot fail as root, and one test that needs `/dev/full` of Linux. One file is excepted by name: `tests/support/effect.ts` makes the skipped form of each test function, so it must name `test.skip` of Bun without a condition.
 
-**Exports.** The three export rules need the whole tree, so they run only when no path is named. A file imports a name with an `import` or an `export ... from` line, through a namespace (`Module.name`), or through a dynamic `import()`; for a dynamic import, each member name that the importing file mentions counts. Three kinds of export may have importers in the tests only, because a test or the composition must name them:
+**Exports.** The three export rules need the whole tree, so they run only when no path is named. A file imports a name with an `import` line, through a namespace (`Module.name`), or through a dynamic `import()`; for a dynamic import, each member name that the importing file mentions counts. An `export ... from` line imports nothing: the name that it passes on is judged like an export of its own file, and the importers of that name count for the file that declares it. The rules count an import, not a use: a file of `src/` that imports a name and does nothing with it, or an exported object that holds a helper as a member, hides a helper for tests from them.
+
+Three kinds of export may have importers in the tests only, because a test or the composition must name them:
 
 - a service or a reference (`Context.Service`, `Context.Reference`): it is the place where a test, or the program, puts another implementation or another limit;
 - a tagged error class (`Schema.TaggedError`, `Data.TaggedError`): the source handles it by its tag, without an import, and a fake must fail in the same way as the real part;
 - a type or an interface: it is erased, and a fake needs it to have the shape of the real part.
+
+The tree has 22 such exports:
+
+| Kind | Exports that only tests import |
+|---|---|
+| Service or reference (10) | `BundledProfiles` in `src/config.ts`; `CleanupTimeLimit` in `src/docker.ts`; `FirstRetryDelayMs`, `HostEnvironment`, `WaitLimits`, `WatchLimits` in `src/engine.ts`; `ModalSettings` in `src/modal.ts`; `KillGrace`, `OutputWrite` in `src/subprocess.ts`; `WorkerLimits` in `src/worker.ts` |
+| Tagged error (6) | `ConfigError` in `src/config.ts`; `DockerCliFailure` in `src/docker-cli.ts`; `LockBusy` in `src/lock.ts`; `ModalFailure` in `src/modal.ts`; `SpawnError`, `WriteError` in `src/subprocess.ts` |
+| Type (6) | `WaitLimitValues`, `WatchLimitValues` in `src/engine.ts`; `PullRequestCreation` in `src/github.ts`; `ModalSettings` in `src/modal.ts`; `OutputFormat` in `src/output.ts`; `RunOptions` in `src/subprocess.ts` |
 
 Eleven other exports are excepted by name, in `scripts/lint-exports.ts`:
 

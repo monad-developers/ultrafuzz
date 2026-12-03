@@ -32,6 +32,8 @@ const makersOfATaggedError: ReadonlyArray<string> = ["Schema.TaggedError", "Data
 
 const EVERY_NAME = "*"
 
+const NO_IMPORTER: Importers = { inSource: false, elsewhere: false }
+
 type Kind = "value" | "seam" | "tagged-error" | "type"
 
 interface Exported {
@@ -80,12 +82,20 @@ const declarationsOf = (source: ts.SourceFile): ReadonlyMap<string, ts.Node> => 
   return declared
 }
 
+const passedOn = (statement: ts.ExportDeclaration): ReadonlyArray<Exported> => {
+  const clause = statement.exportClause
+  if (clause === undefined) return [{ name: EVERY_NAME, kind: "value", span: spanOf(statement) }]
+  if (!ts.isNamedExports(clause)) return [{ name: clause.name.text, kind: "value", span: spanOf(clause.name) }]
+  return clause.elements.map((element) => ({ name: element.name.text, kind: statement.isTypeOnly || element.isTypeOnly ? "type" : "value", span: spanOf(element) }))
+}
+
 const exportsOf = (source: ts.SourceFile): ReadonlyArray<Exported> => {
   const declared = declarationsOf(source)
   return source.statements.flatMap((statement): ReadonlyArray<Exported> => {
     if (ts.isExportAssignment(statement)) return [{ name: "default", kind: "value", span: spanOf(statement) }]
     if (ts.isExportDeclaration(statement)) {
-      if (statement.moduleSpecifier !== undefined || statement.exportClause === undefined || !ts.isNamedExports(statement.exportClause)) return []
+      if (statement.moduleSpecifier !== undefined) return passedOn(statement)
+      if (statement.exportClause === undefined || !ts.isNamedExports(statement.exportClause)) return []
       return statement.exportClause.elements.map((element) => {
         const local = declared.get((element.propertyName ?? element.name).text)
         return { name: element.name.text, kind: statement.isTypeOnly || element.isTypeOnly || local === undefined ? "type" : kindOf(local), span: spanOf(element) }
@@ -109,8 +119,18 @@ interface Use {
   readonly name: string
 }
 
-const usesOf = (source: ts.SourceFile, moduleOf: (specifier: string) => string | undefined): ReadonlyArray<Use> => {
+interface PassedOn extends Use {
+  readonly as: string
+}
+
+interface Reads {
+  readonly uses: ReadonlyArray<Use>
+  readonly passedOn: ReadonlyArray<PassedOn>
+}
+
+const readsOf = (source: ts.SourceFile, moduleOf: (specifier: string) => string | undefined): Reads => {
   const uses: Array<Use> = []
+  const passedOn: Array<PassedOn> = []
   const namespaces = new Map<string, string>()
   const loadedLater: Array<string> = []
   const membersNamed = new Set<string>()
@@ -129,10 +149,11 @@ const usesOf = (source: ts.SourceFile, moduleOf: (specifier: string) => string |
     }
     if (ts.isExportDeclaration(node) && node.moduleSpecifier !== undefined && ts.isStringLiteral(node.moduleSpecifier)) {
       const module = moduleOf(node.moduleSpecifier.text)
-      if (module !== undefined) {
-        const named = node.exportClause !== undefined && ts.isNamedExports(node.exportClause) ? node.exportClause.elements.map((element) => (element.propertyName ?? element.name).text) : [EVERY_NAME]
-        for (const name of named) uses.push({ module, name })
-      }
+      const clause = node.exportClause
+      if (module === undefined) return
+      if (clause === undefined) passedOn.push({ module, name: EVERY_NAME, as: EVERY_NAME })
+      else if (!ts.isNamedExports(clause)) passedOn.push({ module, name: EVERY_NAME, as: clause.name.text })
+      else for (const element of clause.elements) passedOn.push({ module, name: (element.propertyName ?? element.name).text, as: element.name.text })
       return
     }
     if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
@@ -160,7 +181,7 @@ const usesOf = (source: ts.SourceFile, moduleOf: (specifier: string) => string |
 
   visit(source)
   for (const module of loadedLater) for (const name of membersNamed) uses.push({ module, name })
-  return uses
+  return { uses, passedOn }
 }
 
 const SOURCE_EXTENSIONS: ReadonlyArray<string> = ["", ".ts", ".tsx", ".js", "/index.ts"]
@@ -169,7 +190,16 @@ export const exportFindings = (files: ReadonlyArray<ReadFile>): ReadonlyArray<Ex
   const known = new Map(files.map((read) => [read.file, read]))
   const sources = files.map((read) => ({ read, source: ts.createSourceFile(read.file, read.text, ts.ScriptTarget.ES2022, true) }))
   const importers = new Map<string, Importers>()
-  const importersOf = (module: string, name: string): Importers => importers.get(`${module}\0${name}`) ?? { inSource: false, elsewhere: false }
+  const importersOf = (module: string, name: string): Importers => importers.get(`${module}\0${name}`) ?? NO_IMPORTER
+  const namesImportedFrom = (module: string): ReadonlyArray<string> =>
+    [...importers.keys()].flatMap((key) => key.startsWith(`${module}\0`) ? [key.slice(module.length + 1)] : [])
+  const add = (to: Use, more: Importers): boolean => {
+    const seen = importersOf(to.module, to.name)
+    const both = { inSource: seen.inSource || more.inSource, elsewhere: seen.elsewhere || more.elsewhere }
+    importers.set(`${to.module}\0${to.name}`, both)
+    return both.inSource !== seen.inSource || both.elsewhere !== seen.elsewhere
+  }
+  const links: Array<PassedOn & { readonly through: string }> = []
 
   for (const { read, source } of sources) {
     const moduleOf = (specifier: string): string | undefined => {
@@ -177,21 +207,30 @@ export const exportFindings = (files: ReadonlyArray<ReadFile>): ReadonlyArray<Ex
       const base = resolve(dirname(read.file), specifier)
       return SOURCE_EXTENSIONS.map((extension) => `${base}${extension}`).find((candidate) => known.has(candidate))
     }
-    for (const use of usesOf(source, moduleOf)) {
-      if (use.module === read.file) continue
-      const seen = importersOf(use.module, use.name)
-      importers.set(`${use.module}\0${use.name}`, read.name.startsWith(SOURCE_ROOT) ? { ...seen, inSource: true } : { ...seen, elsewhere: true })
+    const reads = readsOf(source, moduleOf)
+    for (const use of reads.uses) {
+      if (use.module !== read.file) add(use, read.name.startsWith(SOURCE_ROOT) ? { inSource: true, elsewhere: false } : { inSource: false, elsewhere: true })
     }
+    for (const link of reads.passedOn) links.push({ ...link, through: read.file })
   }
+
+  const followLinksOnce = (): boolean =>
+    links.map((link) => {
+      const everyName = importersOf(link.through, EVERY_NAME)
+      if (link.as !== EVERY_NAME) return [add(link, importersOf(link.through, link.as)), add(link, everyName)].includes(true)
+      return namesImportedFrom(link.through).map((name) => add({ module: link.module, name }, importersOf(link.through, name))).includes(true)
+    }).includes(true)
+  while (followLinksOnce()) continue
 
   return sources.filter(({ read }) => read.name.startsWith(SOURCE_ROOT)).flatMap(({ read, source }) => {
     const exported = exportsOf(source)
     const excepted = exportsThatOnlyTestsCall[read.name] ?? []
     const everyName = importersOf(read.file, EVERY_NAME)
     const judged = exported.map((item) => {
-      const named = importersOf(read.file, item.name)
-      const inSource = named.inSource || everyName.inSource
-      const anywhere = inSource || named.elsewhere || everyName.elsewhere
+      const names = item.name === EVERY_NAME ? namesImportedFrom(read.file) : [item.name]
+      const named = names.map((name) => importersOf(read.file, name))
+      const inSource = everyName.inSource || named.some((one) => one.inSource)
+      const anywhere = inSource || everyName.elsewhere || named.some((one) => one.elsewhere)
       return { item, unused: !anywhere, onlyForTests: anywhere && !inSource && item.kind === "value" }
     })
     const stale = excepted.filter((name) => !judged.some((one) => one.item.name === name && one.onlyForTests))
