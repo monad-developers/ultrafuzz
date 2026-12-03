@@ -47,7 +47,7 @@ interface Platforms {
 }
 
 export const engineWith = ({ home, executors, publisher }: Platforms) =>
-  Layer.provideMerge(
+  Layer.fresh(Layer.provideMerge(
     Layer.provideMerge(
       Engine.layerOverReconciler,
       Layer.provideMerge(
@@ -56,7 +56,7 @@ export const engineWith = ({ home, executors, publisher }: Platforms) =>
       )
     ),
     Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home), ProcessConsole)
-  )
+  ))
 
 interface Stores {
   readonly home: string
@@ -67,8 +67,8 @@ interface Stores {
 export const retentionAt = ({ home, executors, registry }: Stores) =>
   Effect.provide(
     Effect.map(Retention, (retention) => retention),
-    Layer.provide(
+    Layer.fresh(Layer.provide(
       Retention.layer,
       Layer.provideMerge(Layer.mergeAll(registry ?? RunRegistry.layer, Workspace.layer, executors), Layer.mergeAll(BunFileSystem.layer, WorkspaceHome.at(home)))
-    )
+    ))
   )
