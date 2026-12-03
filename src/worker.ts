@@ -335,6 +335,10 @@ interface KeptLine {
 
 const NO_LINE: KeptLine = { text: "", cut: false }
 
+const ROW_OF_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]+/g
+
+const withoutControlCharacters = (line: string): string => line.replace(ROW_OF_CONTROL_CHARACTERS, " ").trim()
+
 const lastNonemptyLine = () => {
   const decoder = new StringDecoder("utf8")
   const line = { open: "", cut: false, last: NO_LINE }
@@ -344,7 +348,7 @@ const lastNonemptyLine = () => {
     line.open = whole.slice(0, LAST_LINE_KEPT_CHARACTERS)
   }
   const close = (): void => {
-    const text = line.open.trim()
+    const text = withoutControlCharacters(line.open)
     if (text) line.last = { text, cut: line.cut }
     line.open = ""
     line.cut = false

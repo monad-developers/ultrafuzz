@@ -1810,6 +1810,21 @@ live("the added line is redacted first and then cut to 500 characters, and never
     expect((yield* workerOn(pairAtTheCut)).error).toBe(missingReportAfter(1, "e".repeat(499)))
   }), 20_000)
 
+const HEX_KEY = "0123456789abcdef".repeat(4)
+
+live("the added line has each row of control characters replaced by one space before it is redacted, a line of control characters only is no line with text, and the log keeps the bytes of the harness", () =>
+  Effect.gen(function*() {
+    const moved = yield* runWithoutSession(() =>
+      `printf 'model refused\\n' >&2\nprintf '\\r\\033[2Kauthentication\\tfailed\\033[1A\\302\\233K\\177at\\000once\\n\\007\\033\\n' >&2\nexit 1`
+    )
+    const record = yield* workerOn(moved)
+    expect(record.error).toBe(missingReportAfter(1, "[2Kauthentication failed [1A K at once"))
+    expect(yield* textOf(join(moved.raw, "stderr.log"))).toBe("model refused\n\r\u001b[2Kauthentication\tfailed\u001b[1A\u009bK\u007fat\u0000once\n\u0007\u001b\n")
+    expect(yield* completionOf(moved)).toEqual(record)
+    const divided = yield* runWithoutSession(() => `printf 'private_key\\001=\\001${HEX_KEY}\\n' >&2\nexit 1`)
+    expect((yield* workerOn(divided)).error).toBe(missingReportAfter(1, "private_key = [REDACTED PRIVATE KEY]"))
+  }), 20_000)
+
 live("the last line of a Codex run on a ChatGPT subscription that fails without a report has each token value of the login replaced before it is cut, so no part of a token is in the stored sentence", () =>
   Effect.gen(function*() {
     const staged = yield* codexOnChatGpt(() => [`printf '%s%s\\n' "$(head -c 495 /dev/zero | tr '\\0' 'e')" '${LOGIN_TOKENS.refresh_token}' >&2`, "exit 3"])
