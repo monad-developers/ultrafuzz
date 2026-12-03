@@ -30,6 +30,8 @@ const UNIT_FILE_REMOVAL_LIMIT: Duration.Input = "10 seconds"
 
 const unitNameOf = (home: string): string => `ultrafuzz-cleanup-${createHash("sha256").update(home).digest("hex").slice(0, 8)}`
 
+export const timerUnitOf = (home: string): string => `${unitNameOf(home)}.timer`
+
 const insideQuotesOfExecStart = (path: string): string =>
   path.replaceAll("\\", () => "\\\\").replaceAll("%", () => "%%").replaceAll("$", () => "$$")
 
@@ -70,8 +72,8 @@ export class HostTimer extends Context.Service<HostTimer, {
       const place = yield* TimerPlace
 
       const filesOf = (home: string) => {
-        const name = unitNameOf(home)
-        return { timer: `${name}.timer`, paths: [join(place.unitDirectory, `${name}.service`), join(place.unitDirectory, `${name}.timer`)] as const }
+        const timer = timerUnitOf(home)
+        return { timer, paths: [join(place.unitDirectory, `${unitNameOf(home)}.service`), join(place.unitDirectory, timer)] as const }
       }
 
       const systemctl = Effect.fn("HostTimer.systemctl")(function*(...args: ReadonlyArray<string>) {

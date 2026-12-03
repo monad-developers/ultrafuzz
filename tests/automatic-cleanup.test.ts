@@ -1,3 +1,4 @@
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
 import { Deferred, Effect, Fiber, FileSystem, Layer, Option } from "effect"
@@ -10,6 +11,7 @@ import { exitCode, Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import { commandLineRun, executorThat, hostOfCommandTests, KEY_VARIABLE, refusal, refusalAsJson, timerThat, WITHOUT_TERMINAL, workspace, writeRecord } from "./support/commands"
 import * as it from "./support/effect"
+import { hostWhoseSystemctl, systemctlAnswers, unitOf } from "./support/host-timer"
 
 const live = it.liveLayer(Layer.merge(hostOfCommandTests, Subprocess.layer))
 
@@ -334,4 +336,51 @@ live("the line for a timer that could not be installed or removed has one period
       out: "Automatic cleanup is off, but the timer could not be removed (systemctl --user daemon-reload failed (1)).\n",
       err: ""
     })
+  }))
+
+live("a no at the question takes away the timer that an earlier install left for the workspace, and runs no systemctl when the workspace has no unit", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspaceWithSource
+    const units = yield* hostWhoseSystemctl(systemctlAnswers)
+    const { answering, layer, seen } = host()
+    const platform = Layer.merge(layer, Layer.provide(units.layer, BunFileSystem.layer))
+    const operator = answering(Effect.succeed("no"))
+    const declined = { schema: "ultrafuzz.automatic-cleanup.v2", decision: "declined", decided_at: expect.stringMatching(ISO_TIME), timer: null }
+    expect(yield* launchAs({ home, operator, platform })).toEqual({ code: 0, out: LAUNCHED_AS_TEXT, err: OFF })
+    expect([units.calls, yield* units.unitFiles, yield* decisionOf(home)]).toEqual([[], [], declined])
+    const timer = `${unitOf(home)}.timer`
+    expect((yield* cliAs({ home, operator: WITHOUT_TERMINAL, platform }, "cleanup", "--timer", "install")).code).toBe(0)
+    expect(yield* units.unitFiles).toEqual([`${unitOf(home)}.service`, timer])
+    yield* fs.remove(decisionFile(home))
+    units.calls.length = 0
+    expect(yield* launchAs({ home, operator, platform })).toEqual({ code: 0, out: LAUNCHED_AS_TEXT, err: OFF })
+    expect([units.calls, yield* units.unitFiles, yield* decisionOf(home)]).toEqual([
+      [`systemctl --user disable --now ${timer}`, "systemctl --user daemon-reload"],
+      [],
+      declined
+    ])
+    expect(seen.questions.length).toBe(2)
+  }))
+
+live("a no at the question whose timer cannot be removed says so in one line with the name of the unit and the way to remove it, and the error is remembered", () =>
+  Effect.gen(function*() {
+    const home = yield* workspaceWithSource
+    const { answering, layer, seen } = host()
+    const platform = Layer.merge(layer, timerThat({ remove: () => Effect.fail(new HostTimerFailure({ message: NO_SESSION })) }))
+    const operator = answering(Effect.succeed("n"))
+    expect(yield* launchAs({ home, operator, platform })).toEqual({
+      code: 0,
+      out: LAUNCHED_AS_TEXT,
+      err: `Automatic cleanup is off, but the timer ${unitOf(home)}.timer could not be removed (${NO_SESSION}). Remove it with ultrafuzz cleanup --timer remove.\n`
+    })
+    expect(yield* decisionOf(home)).toEqual({
+      schema: "ultrafuzz.automatic-cleanup.v2",
+      decision: "declined",
+      decided_at: expect.stringMatching(ISO_TIME),
+      timer: null,
+      error: NO_SESSION
+    })
+    expect(yield* launchAs({ home, operator, platform })).toEqual({ code: 0, out: LAUNCHED_AS_TEXT, err: OFF })
+    expect([seen.questions.length, seen.launches]).toEqual([1, 2])
   }))

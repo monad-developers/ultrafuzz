@@ -3,7 +3,7 @@ import { join } from "node:path"
 import { Console, DateTime, Effect, FileSystem, Option, Ref, Result, Schema } from "effect"
 import { failInSystemWords, ifPresent, OWNER_ONLY_FILE, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 import { WorkspaceHome } from "./home"
-import { HostTimer } from "./host-timer"
+import { HostTimer, timerUnitOf } from "./host-timer"
 import { lock, type LockPolicy, registryPolicy } from "./lock"
 import { Operator } from "./operator"
 import { OutputFormatInUse } from "./output"
@@ -104,8 +104,10 @@ const askedUnderLock = Effect.gen(function*() {
   if (meanwhile.present) return yield* saidUnlessAccepted(meanwhile.decision)
   const answer = yield* (yield* Operator).answer(QUESTION)
   if (!YES.test(answer.trim())) {
-    yield* write({ decision: "declined", timer: null })
-    return yield* Console.error(OFF)
+    const declined = yield* declinedWithoutTimer
+    if (declined.error === undefined) return yield* Console.error(OFF)
+    const unit = timerUnitOf(yield* WorkspaceHome)
+    return yield* Console.error(`Automatic cleanup is off, but the timer ${unit} could not be removed ${inBrackets(declined.error)}. Remove it with ultrafuzz cleanup --timer remove.`)
   }
   yield* Console.error(automaticCleanupLine(yield* accepted))
 })
