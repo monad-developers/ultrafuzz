@@ -334,6 +334,10 @@ const ROW_OF_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]+/g
 
 const withoutControlCharacters = (line: string): string => line.replace(ROW_OF_CONTROL_CHARACTERS, " ").trim()
 
+const ROW_OF_CONTROLS_BUT_LINE_END = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]+/g
+
+const withLineEndsAsItsOnlyControls = (text: string): string => text.replace(ROW_OF_CONTROLS_BUT_LINE_END, " ")
+
 const lastNonemptyLine = () => {
   const decoder = new StringDecoder("utf8")
   const line = { open: "", cut: false, last: NO_LINE }
@@ -389,7 +393,8 @@ const asTheSystemPrintsIt = (failure: unknown): string => String(asThrownByTheSy
 
 const errorOutputOf = (captured: Captured): string => captured._tag === "NotRun" ? captured.reason : captured.stderr
 
-const saidInsteadOfAVersion = (captured: Captured): string => captured._tag === "NotRun" ? captured.reason : captured.stderr || captured.stdout
+const saidInsteadOfAVersion = (captured: Captured): string =>
+  withLineEndsAsItsOnlyControls(captured._tag === "NotRun" ? captured.reason : captured.stderr || captured.stdout)
 
 export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const fs = yield* FileSystem.FileSystem

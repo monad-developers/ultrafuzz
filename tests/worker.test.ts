@@ -1860,6 +1860,19 @@ live("the added line has each row of control characters replaced by one space be
     expect((yield* workerOn(divided)).error).toBe(missingReportAfter(1, "private_key = [REDACTED PRIVATE KEY]"))
   }), 20_000)
 
+live("the output of a version check that fails has each row of control characters replaced by one space in the stored sentence, and its line ends stay", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({ afterVersion: () => "exit 0" })
+    yield* fs.writeFileString(
+      join(staged.bin, "opencode"),
+      "#!/usr/bin/env bash\nprintf 'bad\\r\\033[2K\\033[1Aoverwritten\\tnow\\302\\233K\\177at\\000once\\nsecond line\\n' >&2\nexit 2\n"
+    )
+    const record = yield* workerOn(staged)
+    expect(record.error).toBe("Harness unavailable: bad [2K [1Aoverwritten now K at once\nsecond line\n")
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
 live("the last line of a Codex run on a ChatGPT subscription that fails without a report has each token value of the login replaced before it is cut, so no part of a token is in the stored sentence", () =>
   Effect.gen(function*() {
     const staged = yield* codexOnChatGpt(() => [`printf '%s%s\\n' "$(head -c 495 /dev/zero | tr '\\0' 'e')" '${LOGIN_TOKENS.refresh_token}' >&2`, "exit 3"])
