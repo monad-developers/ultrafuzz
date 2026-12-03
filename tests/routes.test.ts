@@ -1,5 +1,6 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import { Effect, FileSystem, type PlatformError, Result } from "effect"
 import { statusLines } from "../src/commands/render"
@@ -649,6 +650,13 @@ timed("a path of auth_file that starts with ~/ is read below the home directory 
     expect(cloud.submissions.map((submission) => submission.credential)).toEqual([{ variable: "ULTRAFUZZ_CODEX_AUTH_JSON", value: text }])
     const elsewhere = yield* Effect.flip(launch({}, { ...hostEnvironment, HOME: join(directory, "nobody") }))
     expect(elsewhere.message).toBe(`No Codex login at ${join(directory, "nobody", "codex", "auth.json")}. ${TELLS_TO_LOG_IN}`)
+  }))
+
+timed("a path of auth_file that starts with ~/ is read below the home directory of this user when HOME is empty, never below the working directory", () =>
+  Effect.gen(function*() {
+    const { launch } = yield* hostWithLogin({ named: () => "~/a-directory-that-ultrafuzz-tests-never-make/auth.json" })
+    const refused = yield* Effect.flip(launch({}, { ...hostEnvironment, HOME: "" }))
+    expect(refused.message).toBe(`No Codex login at ${join(homedir(), "a-directory-that-ultrafuzz-tests-never-make/auth.json")}. ${TELLS_TO_LOG_IN}`)
   }))
 
 timed("the auth mode subscription of the configuration selects the ChatGPT subscription route for codex, and a launch with api-key over it reads the API key and no file", () =>

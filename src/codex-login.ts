@@ -54,7 +54,7 @@ export const secretValuesOf = (route: Route, credential: string): Array<string> 
 type Environment = Readonly<Record<string, string | undefined>>
 
 const pathOnHost = (named: string, environment: Environment): string =>
-  named.startsWith("~/") ? join(environment["HOME"] ?? homedir(), named.slice(2)) : named
+  named.startsWith("~/") ? join(environment["HOME"] || homedir(), named.slice(2)) : named
 
 type FileOnHost =
   | { readonly _tag: "Text"; readonly text: string }
