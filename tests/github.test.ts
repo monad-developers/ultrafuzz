@@ -24,23 +24,23 @@ const pull = (number: number, more: Record<string, unknown> = {}) => ({
   ...more
 })
 
-live("the view of a repository asks gh for two fields and tells whether it is private and which branch is its default", () =>
+live("the view of a repository asks gh for three fields and tells whether it is private, which branch is its default and which name GitHub has for it", () =>
   Effect.gen(function*() {
     const fake = yield* fakeGh
     const gh = yield* GitHubCli
     yield* withEnvironment({ ULTRAFUZZ_GH_TEST_VALUE: "from the process" })
-    yield* fake.behaves(prints({ isPrivate: true, defaultBranchRef: { name: "main" } }))
-    expect(yield* gh.viewRepository("owner/results")).toEqual({ isPrivate: true, defaultBranch: "main" })
+    yield* fake.behaves(prints({ isPrivate: true, defaultBranchRef: { name: "main" }, nameWithOwner: "Owner/Results" }))
+    expect(yield* gh.viewRepository("owner/results")).toEqual({ isPrivate: true, defaultBranch: "main", nameWithOwner: "Owner/Results" })
     expect(yield* fake.calls).toEqual([{
-      args: ["repo", "view", "owner/results", "--json", "isPrivate,defaultBranchRef"],
+      args: ["repo", "view", "owner/results", "--json", "isPrivate,defaultBranchRef,nameWithOwner"],
       cwd: process.cwd(),
       input: "",
       environment: { ULTRAFUZZ_GH_TEST_VALUE: "from the process" }
     }])
-    yield* fake.behaves(prints({ isPrivate: false, defaultBranchRef: null }))
-    expect(yield* gh.viewRepository("owner/results")).toEqual({ isPrivate: false, defaultBranch: undefined })
-    yield* fake.behaves(prints({ isPrivate: true, defaultBranchRef: { name: "" } }))
-    expect(yield* gh.viewRepository("owner/results")).toEqual({ isPrivate: true, defaultBranch: undefined })
+    yield* fake.behaves(prints({ isPrivate: false, defaultBranchRef: null, nameWithOwner: "owner/renamed" }))
+    expect(yield* gh.viewRepository("owner/results")).toEqual({ isPrivate: false, defaultBranch: undefined, nameWithOwner: "owner/renamed" })
+    yield* fake.behaves(prints({ isPrivate: true, defaultBranchRef: { name: "" }, nameWithOwner: "owner/results" }))
+    expect(yield* gh.viewRepository("owner/results")).toEqual({ isPrivate: true, defaultBranch: undefined, nameWithOwner: "owner/results" })
   }))
 
 live("an answer of gh that is not JSON fails in the words of the JSON parser, and an answer without the fields names the fields", () =>
@@ -57,7 +57,7 @@ live("an answer of gh that is not JSON fails in the words of the JSON parser, an
       yield* fake.behaves(prints(answer))
       expect(yield* failureOf(gh.viewRepository("owner/results"))).toEqual([
         "GitHubAnswerUnusable",
-        "gh repo view did not return the fields that were asked for (isPrivate,defaultBranchRef)."
+        "gh repo view did not return the fields that were asked for (isPrivate,defaultBranchRef,nameWithOwner)."
       ])
     }
     for (const answer of [null, {}, [null], [{ number: 1 }], [pull(1, { number: "1" })], [pull(1, { url: undefined })]]) {
@@ -65,6 +65,20 @@ live("an answer of gh that is not JSON fails in the words of the JSON parser, an
       expect(yield* failureOf(gh.pullRequestsNewestFirst({ repository: "owner/results", head: "ultrafuzz/run" }))).toEqual([
         "GitHubAnswerUnusable",
         "gh pr list did not return the fields that were asked for (number,state,url,mergedAt,baseRefName)."
+      ])
+    }
+  }))
+
+live("a view of a repository without the name that GitHub has for it, or with a name that is no text, is no answer", () =>
+  Effect.gen(function*() {
+    const fake = yield* fakeGh
+    const gh = yield* GitHubCli
+    const view = { isPrivate: true, defaultBranchRef: { name: "main" } }
+    for (const answer of [view, { ...view, nameWithOwner: null }, { ...view, nameWithOwner: 5 }]) {
+      yield* fake.behaves(prints(answer))
+      expect([answer, yield* failureOf(gh.viewRepository("owner/results"))]).toEqual([
+        answer,
+        ["GitHubAnswerUnusable", "gh repo view did not return the fields that were asked for (isPrivate,defaultBranchRef,nameWithOwner)."]
       ])
     }
   }))

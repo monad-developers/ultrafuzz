@@ -4,6 +4,9 @@ import { join } from "node:path"
 import { Clock, Context, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema } from "effect"
 import { Engine, HostEnvironment } from "../src/engine"
 import { type CancelAnswer, ExecutorFailure, ExecutorRefused, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
+import { GitHubCli } from "../src/github"
+import { CommandFailed } from "../src/host-command"
+import { Publisher } from "../src/publish"
 import { settled, type StatusFailure } from "../src/reconciler"
 import { RunBusy, RunRegistry } from "../src/store"
 import { checked, type RunRecord, WorkerJob } from "../src/types"
@@ -29,7 +32,7 @@ import {
   workspaceWithSource
 } from "./support/cloud"
 import * as it from "./support/effect"
-import { engineWith, withWaitLimits } from "./support/engine"
+import { engineWith, gitOfThisMachine, withWaitLimits } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
 import { TestTime } from "./support/time"
 
@@ -614,6 +617,48 @@ timed("recover writes the record of a run whose local record is gone, with a pen
     const again = yield* engine.status(run.id)
     expect(again.publication.state).toBe("published")
     expect(again.collection.state).toBe("collected")
+  }))
+
+const publisherOverGhThatRecords = (asked: Array<string>): Layer.Layer<Publisher> => {
+  const refusing = (operation: string) => () =>
+    Effect.suspend(() => {
+      asked.push(operation)
+      return Effect.fail(new CommandFailed({ message: `The test did not expect gh to ${operation}.` }))
+    })
+  const gh = Layer.succeed(
+    GitHubCli,
+    GitHubCli.of({
+      viewRepository: refusing("view"),
+      cloneWithoutCheckout: refusing("clone"),
+      pullRequestsNewestFirst: refusing("list"),
+      reopenPullRequest: refusing("reopen"),
+      createPullRequest: refusing("create")
+    })
+  )
+  return Layer.provide(Publisher.layer, Layer.mergeAll(gh, gitOfThisMachine, BunFileSystem.layer))
+}
+
+timed("a recovered run whose stored record names one repository as its source and as its results repository, in two spellings, is collected and not published, and GitHub is asked nothing", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const asked: Array<string> = []
+    const { home, cloud, engine, launch } = yield* engineOnCloud({ publisher: publisherOverGhThatRecords(asked) })
+    const run = yield* launch({ repository: "example", label: "baseline", publish: true })
+    cloud.finish(run.id, { report: "# Report" })
+    const stored = cloud.records.get(run.id) ?? run
+    const source = "https://github.com/Owner/Private-Results.git"
+    cloud.records.set(run.id, { ...stored, source: { ...stored.source, repository: source } })
+    yield* fs.remove(join(home, "runs", run.id), { recursive: true })
+    const recovered = yield* engine.recover({ id: run.id })
+    expect(recovered.runs.map((record) => [record.source.repository, record.publication.repository, record.publication.state])).toEqual([[source, "owner/private-results", "pending"]])
+    const sentence =
+      `Results repository owner/private-results is the audited repository of this run (${source}). Nothing was published. Set results_repository in ultrafuzz.toml to another private repository and launch again.`
+    for (const attempt of ["first", "retry"]) {
+      const settledRecord = yield* engine.status(run.id)
+      expect([attempt, settledRecord.collection.state, settledRecord.publication.state, settledRecord.publication.error]).toEqual([attempt, "collected", "failed", sentence])
+      expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/raw/report.md"))).toBe("# Report")
+    }
+    expect(asked).toEqual([])
   }))
 
 timed("recover of one run ID asks the executor for that run only", () =>

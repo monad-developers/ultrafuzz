@@ -21,8 +21,21 @@ const REAL_GIT = Bun.which("git") ?? "git"
 
 const live = it.liveLayer(Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), Subprocess.layer, BunFileSystem.layer, TestConsole.layer))
 
-const recordOfRun = (repository: string | null): RunRecord => {
-  const record = { id: ID, label: "baseline", publication: { state: "pending", repository, branch: BRANCH, path: RUN_DIRECTORY, pr_url: null } }
+const SOURCE = "https://github.com/owner/source"
+
+const recordOfRun = (script: Script): RunRecord => {
+  const record = {
+    id: ID,
+    label: "baseline",
+    source: { repository: script.source ?? SOURCE, commit: "a".repeat(40) },
+    publication: {
+      state: "pending",
+      repository: script.repository === undefined ? "owner/results" : script.repository,
+      branch: script.branch ?? BRANCH,
+      path: RUN_DIRECTORY,
+      pr_url: null
+    }
+  }
   if (!isTrustedAsRecordToPublish(record)) throw new TypeError("The record of the test lacks what the publisher reads.")
   return record
 }
@@ -43,6 +56,9 @@ const pull = (number: number, status: PullRequest["status"] = "open", baseBranch
 
 interface Script {
   readonly repository?: string | null
+  readonly source?: string
+  readonly branch?: string
+  readonly nameOnGitHub?: string
   readonly isPrivate?: boolean
   readonly defaultBranch?: string
   readonly view?: Effect.Effect<void, CommandFailed>
@@ -95,7 +111,10 @@ const resultsRepository = Effect.gen(function*() {
       GitHubCli,
       GitHubCli.of({
         viewRepository: () =>
-          called("view").pipe(Effect.andThen(script.view ?? Effect.void), Effect.as({ isPrivate: script.isPrivate ?? true, defaultBranch: script.defaultBranch ?? "main" })),
+          called("view").pipe(
+            Effect.andThen(script.view ?? Effect.void),
+            Effect.as({ isPrivate: script.isPrivate ?? true, defaultBranch: script.defaultBranch ?? "main", nameWithOwner: script.nameOnGitHub ?? "owner/results" })
+          ),
         cloneWithoutCheckout: ({ destination }) =>
           called("clone").pipe(
             Effect.andThen(script.clone ?? Effect.void),
@@ -115,7 +134,7 @@ const resultsRepository = Effect.gen(function*() {
           })
       })
     )
-    const record = recordOfRun(script.repository === undefined ? "owner/results" : script.repository)
+    const record = recordOfRun(script)
     return Effect.flatMap(Publisher, (publisher) => publisher.publish({ record, packageDirectory })).pipe(
       Effect.provide(Layer.provide(
         Publisher.layer,
@@ -357,6 +376,90 @@ live("a record without a results repository is refused before GitHub is asked an
       "PublicationFailed: No results repository is recorded for this run. Set results_repository in ultrafuzz.toml and launch with --publish.",
       []
     ])
+  }))
+
+const NOTHING_PUBLISHED = "Nothing was published. Set results_repository in ultrafuzz.toml to another private repository and launch again."
+
+const auditedSources: ReadonlyArray<readonly [source: string, printed?: string]> = [
+  ["owner/results"],
+  ["Owner/Results"],
+  ["https://github.com/Owner/Results.git"],
+  ["https://github.com/owner/results/"],
+  ["git@github.com:owner/results.git"],
+  ["ssh://git@ssh.github.com:443/OWNER/results.git/"],
+  ["https://someone:a-token-of-the-test@github.com/owner/results", "https://github.com/owner/results"],
+  ["https://someone@else:a-token-of-the-test@github.com/owner/results", "https://github.com/owner/results"],
+  [" https://git@someone:a-token-of-the-test@github.com/owner/results.git", "https://github.com/owner/results.git"]
+]
+
+live("a record whose results repository is the audited repository of its run, in any spelling, is refused before GitHub is asked anything, at each attempt", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    for (const [source, printed] of auditedSources) {
+      const refused = yield* results.publishWith({ source })
+      expect([source, refused.answer, refused.calls]).toEqual([
+        source,
+        `PublicationFailed: Results repository owner/results is the audited repository of this run (${printed ?? source}). ${NOTHING_PUBLISHED}`,
+        []
+      ])
+    }
+    expect(yield* fixtureGit(["ls-remote", "--heads", results.remote], results.root)).not.toContain(BRANCH)
+    expect(yield* results.leftInTemporary).toEqual([])
+  }))
+
+live("a record of the audited repository that fails a check of the record itself is refused with the sentence of that check, before GitHub is asked anything", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const rows: ReadonlyArray<readonly [script: Script, sentence: string]> = [
+      [{ source: "owner/results", repository: null }, "No results repository is recorded for this run. Set results_repository in ultrafuzz.toml and launch with --publish."],
+      [{ source: "owner/results", repository: "https://github.com/owner/results" }, "Results repository must be owner/name"],
+      [{ source: "owner/results", branch: "ultrafuzz/another-run" }, "Publication branch or directory does not match the run identity"]
+    ]
+    for (const [script, sentence] of rows) {
+      const refused = yield* results.publishWith(script)
+      expect([refused.answer, refused.calls]).toEqual([`PublicationFailed: ${sentence}`, []])
+    }
+  }))
+
+live("a results repository that GitHub answers under the name of the audited repository of the run is refused after the view, before the privacy check and the clone", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    for (const source of ["owner/source", "https://github.com/owner/source.git", "git@github.com:owner/source"]) {
+      const refused = yield* results.publishWith({ source, nameOnGitHub: "Owner/Source", isPrivate: false })
+      expect([source, refused.answer, refused.calls]).toEqual([
+        source,
+        `PublicationFailed: Results repository owner/results is Owner/Source on GitHub, the audited repository of this run (${source}). ${NOTHING_PUBLISHED}`,
+        ["view"]
+      ])
+    }
+    expect(yield* fixtureGit(["ls-remote", "--heads", results.remote], results.root)).not.toContain(BRANCH)
+  }))
+
+live("the refusal after the view shows no user information of the source of the run, in a spelling that only the address parser reads", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const refused = yield* results.publishWith({ source: " https:/someone@else:a-token-of-the-test@github.com/owner/source", nameOnGitHub: "owner/source" })
+    expect([refused.answer, refused.calls]).toEqual([
+      `PublicationFailed: Results repository owner/results is owner/source on GitHub, the audited repository of this run (https://github.com/owner/source). ${NOTHING_PUBLISHED}`,
+      ["view"]
+    ])
+  }))
+
+live("a run whose source is a local path, a file address or an address on another host is published, also when the path ends in the owner and the name of the results repository", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    for (const source of ["/srv/owner/results", "./owner/results", "../owner/results", "file:///owner/results", "file://github.com/owner/results", "https://gitlab.com/owner/results.git", "git@example.org:owner/results"]) {
+      const published = yield* results.publishWith({ source })
+      expect([source, published.answer]).toEqual([source, pull(1).url])
+    }
+    expect(yield* results.onBranch("report.md")).toBe("Report one\n")
+  }))
+
+live("a run whose source is another GitHub repository than the one that GitHub answers is published", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const published = yield* results.publishWith({ source: "https://github.com/owner/source.git", nameOnGitHub: "owner/renamed-results" })
+    expect([published.answer, verbs(published.calls)]).toEqual([pull(1).url, ["view", "clone", "list", "list", "create", "list"]])
   }))
 
 const gitOnPathThat = Effect.fn("gitOnPathThat")(function*(behaviour: string) {
