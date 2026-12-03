@@ -731,7 +731,7 @@ export class Engine extends Context.Service<Engine, {
           const pass = yield* retention.cleanup({ dryRun: false, attempted: attemptedByThisWatch, stopRequested })
           yield* Effect.forEach(pass.selected, storeEvents, { concurrency: 1, discard: true })
           cycle.passFailureReported = false
-          return pass.selected.flatMap((cleaned) => cleaned.outcome === "deleted" ? [cleaned.id] : [])
+          return pass.selected.flatMap((cleaned) => cleaned.outcome === "deleted" && cleaned.report_lost ? [cleaned.id] : [])
         })
 
         const removedByThePass = Effect.catch(defectAsFailure(automaticCleanup), (failure) =>

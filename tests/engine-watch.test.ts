@@ -1171,6 +1171,45 @@ timed("a watch that gave a run up and then removes its store records the failed 
     expect(cloud.downloads).toBe(1)
   }))
 
+const OPEN_PUBLICATION = { state: "pending", repository: "owner/private-results", branch: `ultrafuzz/${OLD_ON_DOCKER}`, path: `attempts/baseline/runs/${OLD_ON_DOCKER}`, pr_url: null } as const
+
+timed("a watch that removes the store of a watched run that is collected makes no status call for it: the next publication attempt waits for its pause", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, registry, publications } = yield* publishing
+    yield* decided(home, "accepted")
+    yield* registry.write(endedBefore(8 * DAY, { id: OLD_ON_DOCKER, label: "collected", publication: OPEN_PUBLICATION }))
+    publications.failure = unpublished
+    storesOn(cloud)
+    const attemptsAfterCycle: Array<number> = []
+    const { rows, events, cycles } = yield* watched(engine, {
+      selection: { _tag: "Ids", ids: [OLD_ON_DOCKER] },
+      limits: { firstRetryDelayMs: 2 * MINUTE },
+      between: () =>
+        Effect.suspend(() => {
+          attemptsAfterCycle.push(publications.attempts)
+          publications.failure = undefined
+          return timePasses(MINUTE)
+        })
+    })
+    expect(events).toEqual(["collected PublicationFailed 1", "collected StoreRemoved", "collected Published"])
+    expect([attemptsAfterCycle, cycles, publications.attempts]).toEqual([[1, 1], 2, 2])
+    expect(rows).toMatchObject([{ _tag: "Watched", gaveUp: false, run: { collection: { state: "collected" }, publication: { state: "published" }, cleanup: { state: "deleted" } } }])
+  }))
+
+timed("a watch that gave up the publication of a collected run and then removes its store makes no further attempt and still holds the run as given up", () =>
+  Effect.gen(function*() {
+    const { home, cloud, engine, registry, publications } = yield* publishing
+    yield* decided(home, "accepted")
+    yield* registry.write(endedBefore(8 * DAY, { id: OLD_ON_DOCKER, label: "collected", publication: OPEN_PUBLICATION }))
+    publications.failure = unpublished
+    storesOn(cloud)
+    const { rows, events, cycles } = yield* watched(engine, { selection: { _tag: "Ids", ids: [OLD_ON_DOCKER] }, limits: { firstRetryDelayMs: 0, maxFailedAttemptsInARow: 1 } })
+    expect([events, cycles]).toEqual([["collected PublicationFailed 1", "collected GaveUpAfterFailedAttempts 1", "collected StoreRemoved"], 0])
+    expect(publications.attempts).toBe(1)
+    expect(rows).toMatchObject([{ _tag: "Watched", gaveUp: true, run: { collection: { state: "collected" }, publication: { state: "failed" } } }])
+    expect(yield* registry.read(OLD_ON_DOCKER)).toMatchObject({ publication: { state: "failed" }, cleanup: { state: "deleted" } })
+  }))
+
 unlessRoot(timed)("a cleanup pass that fails as a whole is told once and does not end the watch: the run in work is collected in a later cycle", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
