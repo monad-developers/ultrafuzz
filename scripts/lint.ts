@@ -4,7 +4,7 @@ import * as ts from "typescript"
 import { commentsIn, type Span, type TextSyntax } from "./lint-comments"
 import { exportFindings, type ExportRule } from "./lint-exports"
 
-type Rule = ExportRule | "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name" | "no-third-parameter" | "no-boolean-parameter" | "no-focused-test" | "no-unconditional-skip"
+type Rule = ExportRule | "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name" | "no-third-parameter" | "no-boolean-parameter" | "no-focused-test" | "no-unconditional-skip" | "no-open-record"
 
 interface Violation {
   readonly rule: Rule
@@ -41,6 +41,12 @@ const MEMBER_THAT_FOCUSES_A_TEST = "only"
 const skippedTestFunctionsOfBun: ReadonlyArray<string> = ["xit", "xtest", "xdescribe"]
 
 const filesThatMakeATestFunction: ReadonlyArray<string> = ["tests/support/effect.ts"]
+
+const rootsWithoutAnOpenRecord: ReadonlyArray<string> = ["src"]
+
+const filesAtABoundaryOfFreeJson: ReadonlyArray<string> = ["src/commands/arguments.ts", "src/harness-adapters.ts"]
+
+const recordTypes: ReadonlyArray<string> = ["Record", "ReadonlyRecord"]
 
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
 
@@ -241,6 +247,12 @@ const skipsATest = (member: NamedMember): boolean =>
 const isALongNameInQuotes = (node: ts.Node): boolean =>
   ts.isStringLiteralLike(node) && isTheNameOfADeclaredMember(node) && IDENTIFIER.test(node.text) && node.text.length > LONGEST_NAME
 
+const isAnOpenRecord = (node: ts.Node): boolean => {
+  if (ts.isIndexSignatureDeclaration(node)) return node.type.kind === ts.SyntaxKind.UnknownKeyword
+  return ts.isTypeReferenceNode(node) && ts.isIdentifier(node.typeName) && recordTypes.includes(node.typeName.text) &&
+    node.typeArguments?.[1]?.kind === ts.SyntaxKind.UnknownKeyword
+}
+
 const startsAnHtmlComment = (token: ts.Node, text: string): boolean => {
   const start = token.getStart()
   if (token.kind === ts.SyntaxKind.LessThanToken) return text.startsWith("<!--", start)
@@ -256,6 +268,7 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
   const holdsTests = rootsOfTests.some(inRoot)
   const mayNameTheSkippedRunner = filesThatMakeTheSkippedRunner.includes(name)
   const mayReturnAFunctionOfThree = filesThatMakeATestFunction.includes(name)
+  const openRecordsAreRefused = rootsWithoutAnOpenRecord.some(inRoot) && !filesAtABoundaryOfFreeJson.includes(name)
   const mayHoldHtmlComments = javaScriptExtensions.includes(extname(file))
   const found: Array<Violation> = []
   const seenComments = new Set<number>()
@@ -311,6 +324,7 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
     const taken = holdsTests ? takenOutOfAnObject(node) : undefined
     if (taken === MEMBER_THAT_FOCUSES_A_TEST) report("no-focused-test", span(node))
     if (taken !== undefined && membersThatSkipATest.includes(taken)) report("no-unconditional-skip", span(node))
+    if (openRecordsAreRefused && isAnOpenRecord(node)) report("no-open-record", span(node))
     if (parametersAreChecked && isNamedFunction(node)) {
       const parameters = positionalParameters(node)
       const mirrorsBun = mayReturnAFunctionOfThree && (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && isReturnedByANamedFunction(node)

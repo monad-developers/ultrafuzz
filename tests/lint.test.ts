@@ -465,6 +465,28 @@ live("an export of src that only tests import is reported, also when another fil
     expect(named.stderr).toBe("lint: 9 files, 0 violations\n")
   }))
 
+const OPEN_RECORDS = [
+  "export type Free = Record<string, unknown>",
+  "export const read = (value: ReadonlyRecord<string, unknown>): number => Object.keys(value).length",
+  "export type Closed = Record<string, string>",
+  "export type Checked = Record<\"a\" | \"b\", number>",
+  "export const text = \"Record<string, unknown>\"",
+  "declare type ReadonlyRecord<K extends string, V> = Readonly<Record<K, V>>",
+  "export interface Json { readonly [key: string]: unknown }",
+  "export interface Texts { readonly [key: string]: string }"
+]
+
+live("a record of unknown values is reported in src in each of its three forms, except in the two files at a boundary of free JSON, and nowhere else", () =>
+  Effect.gen(function*() {
+    const files = ["src/engine.ts", "src/commands/arguments.ts", "src/harness-adapters.ts", "scripts/tool.ts", "tests/engine.test.ts", "tests/support/fake.ts"]
+    const violations = yield* found(Object.fromEntries(files.map((file) => [file, OPEN_RECORDS])), ["."])
+    expect(violations).toEqual([
+      at({ rule: "no-open-record", file: "src/engine.ts", line: 1, text: "Record<string, unknown>" }),
+      at({ rule: "no-open-record", file: "src/engine.ts", line: 2, text: "ReadonlyRecord<string, unknown>" }),
+      at({ rule: "no-open-record", file: "src/engine.ts", line: 7, text: "readonly [key: string]: unknown" })
+    ])
+  }))
+
 live("the global console is reported in src in every form, and nowhere else", () =>
   Effect.gen(function*() {
     const lines = [

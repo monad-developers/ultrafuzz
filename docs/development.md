@@ -53,6 +53,7 @@ This table holds every rule that `bun run check` and the CI workflows apply. The
 | `no-test-only-export` | Lint | A constant, a function or a class that only files outside `src/` import, also when another file of `src/` passes it on with `export ... from`. | `src/`. | Nothing in the source exists for a test. A test goes through the entry that the program uses, so it still passes when the inside changes. |
 | `no-unused-export` | Lint | An export that no other file imports. | `src/`. | It is dead code, or a name that is public for no reader. |
 | `no-stale-exception` | Lint | An entry of the list of excepted exports that needs no exception any more. | `src/`. | The list must not grow old. |
+| `no-open-record` | Lint | A record of unknown values: `Record<string, unknown>`, `ReadonlyRecord<string, unknown>` and an index signature whose value type is `unknown`. | `src/`, except the two files at a boundary of free JSON. | Past the boundary a value has a type that says what it holds. |
 | `outdatedApi` | Effect diagnostics | A function of Effect 3 that Effect 4 removed or renamed. | `src/`, `scripts/`, `tests/`. | The source is Effect 4 code, and much written knowledge is about Effect 3. |
 | `tryCatchInEffectGen` | Effect diagnostics | `try` and `catch` inside an Effect generator. | `src/`, `scripts/`, `tests/`. | The failure of an effect is a value and is not thrown, so the `catch` would not see it. |
 | `runEffectInsideEffect` | Effect diagnostics | `Effect.runPromise`, `Effect.runSync` and their kin inside Effect code. | `src/`, `scripts/`, `tests/`. | The inner run loses the services, the interruption and the scope of the outer one. |
@@ -73,12 +74,13 @@ The title check is a shell script in `.github/workflows/pull-request.yml`, with 
 
 The `Check` workflow also runs the Docker integration test, and the `Worker image` workflow builds the worker image and starts its tools. They are tests against real systems and not rules; see [Live tests](#live-tests) and [CI](#ci).
 
-**What the lint does not check.** Four rules of the kind that `dmmulroy/anti-slop` has were measured on this source and left out. Each would make the code worse, or no program can decide it.
+**What the lint does not check.** Three rules of the kind that `dmmulroy/anti-slop` has were measured on this source and left out. Each would make the code worse, or no program can decide it.
 
 - A `_tag` compared by hand. `src/` has about 60 such comparisons. Nearly all choose between the two or three members of a union of this repository, and TypeScript narrows the type on each side. A `Match` in each place is longer and says the same.
 - A tagged object built by hand. `src/` has about 60 such objects. They are the unions with one discriminant name that the source uses for an outcome (`{ _tag: "Alive", runtimeId }`), and TypeScript checks each one against its union. A constructor for each union adds a declaration and no check. An expected failure is never built by hand: it is a tagged error class.
 - A type guard on external data. `src/` has 9 functions with a type predicate. Six are the checks of a stored record or of a staged job, which keep the parsed object so that unknown keys and the key order survive. A program cannot tell these from a guard that should be a Schema.
-- `Record<string, unknown>` past a boundary. No program can decide where a boundary ends. The type is written once in `src/`, at the boundary of the `--inputs` file, and the configuration of a harness is free JSON by its nature.
+
+**Records of unknown values.** Two files of `src/` may write the type of a record of unknown values, because each reads JSON whose keys the program does not choose: `src/commands/arguments.ts` checks the entries of the `--inputs` file, and `src/harness-adapters.ts` declares `JsonObject`, the type of the configuration and of the events of a harness. The rule reads the type where it is written. It does not follow a name, so a file that imports `JsonObject` is not checked for where it passes the value.
 
 **Comments.** Two kinds of comment are allowed. One is `// @ts-expect-error: <reason>` in `tests/`. The other is a block of comments in `plugins/` that holds a link to a GitHub issue or pull request; the header of `plugins/ultrafuzz-task-guard.js` is the only one. Such a block is refused in every other directory. A shebang line and a parser directive at the top of a Dockerfile (`# syntax=`, `# escape=`, `# check=`) are not comments. The lint does not read the text after `@ts-expect-error:`, and it does not read what follows the `=` of a parser directive, so a sentence in one of these two places is not found.
 
