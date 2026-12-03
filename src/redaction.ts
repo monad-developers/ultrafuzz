@@ -66,7 +66,7 @@ const isSignedTokenHeader = (head: string, body: string): boolean => {
   }
 }
 
-const exactSecretsReplaced = (text: string, secrets: ReadonlyArray<string>): Redaction => {
+export const exactSecretsReplaced = (text: string, secrets: ReadonlyArray<string>): Redaction => {
   const longestFirst = [...new Set(secrets.filter(Boolean))].sort((a, b) => b.length - a.length)
   return longestFirst.reduce<Redaction>((redacted, secret) => {
     const pieces = redacted.text.split(secret)

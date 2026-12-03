@@ -42,7 +42,7 @@ import {
   regularFilesBelow,
   WorkerEnvironment
 } from "./harnesses"
-import { redactDirectory, redactText, type WalkStep } from "./redaction"
+import { exactSecretsReplaced, redactDirectory, redactText, type WalkStep } from "./redaction"
 import { routeOf } from "./routes"
 import { FAILURE_EXIT_CODE, ProcessExit, runMain, Stop } from "./runtime"
 import { extractSourceArchive } from "./source-archive"
@@ -141,7 +141,7 @@ const stagedJob = Effect.fn("Worker.stagedJob")(function*(root: string) {
   return staged
 })
 
-const redactedCopy = (record: RunRecord, key: string): unknown => JSON.parse(redactText(JSON.stringify(record), [key]).text)
+const redactedCopy = (record: RunRecord, secrets: ReadonlyArray<string>): unknown => JSON.parse(redactText(JSON.stringify(record), [...secrets]).text)
 
 const workerIsRoot = (): boolean => process.getuid?.() === 0
 
@@ -252,20 +252,20 @@ interface SafeCut {
   readonly redactions: Option.Option<number>
 }
 
-export const splitAtSafeCut = (pending: string, cut: { readonly key: string; readonly last: boolean }): SafeCut => {
-  const pieces = cut.key ? pending.split(cut.key) : [pending]
-  const text = pieces.join("[REDACTED]")
-  const redactions = cut.key ? Option.some(pieces.length - 1) : Option.none()
+export const splitAtSafeCut = (pending: string, cut: { readonly secrets: ReadonlyArray<string>; readonly last: boolean }): SafeCut => {
+  const secrets = cut.secrets.filter(Boolean)
+  const { text, count } = exactSecretsReplaced(pending, secrets)
+  const redactions = secrets.length > 0 ? Option.some(count) : Option.none()
   if (cut.last) return { ready: text, held: "", redactions }
-  const couldStartTheKey = Math.max(0, cut.key.length - 1)
-  const length = Math.max(0, text.length - couldStartTheKey)
+  const couldStartASecret = Math.max(0, ...secrets.map((secret) => secret.length - 1))
+  const length = Math.max(0, text.length - couldStartASecret)
   const whole = endsWithHighSurrogate(text, length) ? length - 1 : length
   return { ready: text.slice(0, whole), held: text.slice(whole), redactions }
 }
 
 interface RedactingSink {
   readonly file: FileSystem.File
-  readonly key: string
+  readonly secrets: ReadonlyArray<string>
   readonly onRedaction: (count: number) => void
   readonly onChunk: (chunk: Uint8Array) => void
 }
@@ -280,11 +280,11 @@ const redactedInto = Effect.fn("Worker.redactedInto")(function*(output: Stream.S
   }
   yield* Stream.runForEach(output, (chunk) =>
     Effect.suspend(() => {
-      const arrived = write(splitAtSafeCut(pending.text + decoder.write(chunk), { key: sink.key, last: false }))
+      const arrived = write(splitAtSafeCut(pending.text + decoder.write(chunk), { secrets: sink.secrets, last: false }))
       sink.onChunk(chunk)
       return arrived
     }))
-  yield* write(splitAtSafeCut(pending.text + decoder.end(), { key: sink.key, last: true }))
+  yield* write(splitAtSafeCut(pending.text + decoder.end(), { secrets: sink.secrets, last: true }))
 })
 
 const eventsByLine = (onEvent: (event: HarnessEvent) => void) => {
@@ -387,6 +387,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const record = job.record
   const route = routeOf({ harness: record.harness.name, auth: record.harness.auth })
   const key = Result.isSuccess(route) ? environment[route.success.variable] ?? "" : ""
+  const secrets = [key]
   const raw = join(job.output_dir, "raw")
   const report = join(raw, "report.md")
   yield* failInSystemWords(fs.makeDirectory(raw, { recursive: true }))
@@ -401,7 +402,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const logBestEffort = Effect.fn("Worker.logBestEffort")(
     function*(message: string) {
       const log = yield* openAppendRefusingLinks(join(raw, "worker.log"))
-      yield* log.writeAll(Buffer.from(`${yield* nowIso} ${redactText(message, [key]).text}\n`))
+      yield* log.writeAll(Buffer.from(`${yield* nowIso} ${redactText(message, secrets).text}\n`))
     },
     Effect.scoped,
     (appended) => Effect.ignore(defectAsFailure(appended)),
@@ -426,7 +427,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     failInSystemWords
   )
 
-  const saveRecord = replaceJsonFile(join(root, "run.json"), () => redactedCopy(record, key))
+  const saveRecord = replaceJsonFile(join(root, "run.json"), () => redactedCopy(record, secrets))
 
   const selfExitAfterGrace = Effect.sleep(limits.stopGrace).pipe(
     Effect.andThen(logBestEffort("The grace period ended before the worker finished. The worker exits now.")),
@@ -517,8 +518,8 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     }
     yield* Effect.all(
       [
-        redactedInto(harness.stdout, { file: logsOpenedBeforeSpawn.transcript, key: context.key, onRedaction, onChunk: eventsAndLastLine }),
-        redactedInto(harness.stderr, { file: logsOpenedBeforeSpawn.errors, key: context.key, onRedaction, onChunk: said.errors.chunk })
+        redactedInto(harness.stdout, { file: logsOpenedBeforeSpawn.transcript, secrets, onRedaction, onChunk: eventsAndLastLine }),
+        redactedInto(harness.stderr, { file: logsOpenedBeforeSpawn.errors, secrets, onRedaction, onChunk: said.errors.chunk })
       ],
       { concurrency: "unbounded" }
     ).pipe(Effect.mapError((failure) => failure._tag === "PipeError" ? failed(failure.reason) : failure))
@@ -710,7 +711,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     })
     const startsInTime = (yield* Clock.currentTimeMillis) < stopAt
     const finished = startsInTime
-      ? yield* Effect.result(resultUnlessPast(stopAt, defectAsFailure(redactDirectory({ root: job.output_dir, secrets: [key], stopBeforeNextFile }))))
+      ? yield* Effect.result(resultUnlessPast(stopAt, defectAsFailure(redactDirectory({ root: job.output_dir, secrets, stopBeforeNextFile }))))
       : Result.succeed(Option.none<number>())
     if (Result.isFailure(finished)) {
       record.error = `Output redaction failed: ${asTheSystemPrintsIt(finished.failure)}`
@@ -763,7 +764,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     record.last_observed_at = yield* nowIso
     if (!(yield* nonemptyReport(report)) && !record.error) record.error = missingReport(reached.lastCall, key)
     yield* redactOutputs(currentExportDeadline)
-    const sanitized = redactedCopy(record, key)
+    const sanitized = redactedCopy(record, secrets)
     if (!isTrustedAsRunRecord(sanitized)) return yield* Effect.die(new Error("The redacted run record is not a run record."))
     Object.assign(record, sanitized)
     boundRecord(record)

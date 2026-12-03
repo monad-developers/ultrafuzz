@@ -59,18 +59,30 @@ live("the limits of the worker are five minutes of grace, twenty seconds for eac
 live("the text that is written is all but the end that could start the key, and never half a character", () =>
   Effect.sync(() => {
     const key = "0123456789"
-    expect(splitAtSafeCut("abc", { key, last: false })).toEqual({ ready: "", held: "abc", redactions: Option.some(0) })
-    expect(splitAtSafeCut("a line of output 01234", { key, last: false })).toEqual({ ready: "a line of out", held: "put 01234", redactions: Option.some(0) })
-    expect(splitAtSafeCut("put 0123456789 and 0123456789 more", { key, last: false })).toEqual({
+    expect(splitAtSafeCut("abc", { secrets: [key], last: false })).toEqual({ ready: "", held: "abc", redactions: Option.some(0) })
+    expect(splitAtSafeCut("a line of output 01234", { secrets: [key], last: false })).toEqual({ ready: "a line of out", held: "put 01234", redactions: Option.some(0) })
+    expect(splitAtSafeCut("put 0123456789 and 0123456789 more", { secrets: [key], last: false })).toEqual({
       ready: "put [REDACTED] and [REDAC",
       held: "TED] more",
       redactions: Option.some(2)
     })
-    expect(splitAtSafeCut("TED] more", { key, last: true })).toEqual({ ready: "TED] more", held: "", redactions: Option.some(0) })
+    expect(splitAtSafeCut("TED] more", { secrets: [key], last: true })).toEqual({ ready: "TED] more", held: "", redactions: Option.some(0) })
     const rocket = "\u{1F680}"
-    expect(splitAtSafeCut(`ab${rocket}123456789`, { key, last: false })).toEqual({ ready: `ab${rocket}`, held: "123456789", redactions: Option.some(0) })
-    expect(splitAtSafeCut(`ab${rocket}12345678`, { key, last: false })).toEqual({ ready: "ab", held: `${rocket}12345678`, redactions: Option.some(0) })
-    expect(splitAtSafeCut("no key, so nothing waits", { key: "", last: false })).toEqual({ ready: "no key, so nothing waits", held: "", redactions: Option.none() })
+    expect(splitAtSafeCut(`ab${rocket}123456789`, { secrets: [key], last: false })).toEqual({ ready: `ab${rocket}`, held: "123456789", redactions: Option.some(0) })
+    expect(splitAtSafeCut(`ab${rocket}12345678`, { secrets: [key], last: false })).toEqual({ ready: "ab", held: `${rocket}12345678`, redactions: Option.some(0) })
+    expect(splitAtSafeCut("no key, so nothing waits", { secrets: [""], last: false })).toEqual({ ready: "no key, so nothing waits", held: "", redactions: Option.none() })
+  }))
+
+live("with several secrets each one is replaced, and the end that is held back is as long as the longest of them could need", () =>
+  Effect.sync(() => {
+    const secrets = ["0123456789", "abc"]
+    expect(splitAtSafeCut("one abc two 0123456789 three 0123", { secrets, last: false })).toEqual({
+      ready: "one [REDACTED] two [REDACTED] t",
+      held: "hree 0123",
+      redactions: Option.some(2)
+    })
+    expect(splitAtSafeCut("hree 0123456789 ab", { secrets, last: true })).toEqual({ ready: "hree [REDACTED] ab", held: "", redactions: Option.some(1) })
+    expect(splitAtSafeCut("nothing is known", { secrets: [], last: false })).toEqual({ ready: "nothing is known", held: "", redactions: Option.none() })
   }))
 
 live("a job that is not JSON or lacks what a completion record needs ends the worker before it writes anything but its process ID", () =>
