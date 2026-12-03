@@ -28,7 +28,7 @@ const toEndOfLine = (line: Line, column: number): Span => ({ start: line.start +
 
 const WORD_BREAK_OF_SHELL = /[\s;|&(]/
 
-const HEREDOC = /(?<!<)<<(?!<)-?\s*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1/g
+const HEREDOC = /(?<!<)<<(?!<)-?\s*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1(?=$|[\s;&|<>()])/g
 
 interface Place {
   readonly text: string

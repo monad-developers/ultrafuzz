@@ -890,6 +890,38 @@ live("a here-document on the line of a here-string, of arithmetic or of a quoted
     ])
   }))
 
+const END_WORD_OF_MORE_THAN_A_NAME = [
+  "cat <<END-TEXT",
+  "# 1 in a body whose end word has a hyphen",
+  "END-TEXT",
+  "# 2 after an end word with a hyphen",
+  "cat <<EOF'more'",
+  "# 3 in a body whose end word goes on in quotes",
+  "EOFmore",
+  "# 4 after an end word that goes on in quotes"
+]
+
+live("a here-document whose end word is more than a name is read as code: a comment line in its body and a comment after its end are reported in a shell script, in a run block and in a Dockerfile", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      [WORKFLOW]: ["jobs:", "  build:", "    steps:", "      - run: |", ...END_WORD_OF_MORE_THAN_A_NAME.map((line) => `          ${line}`)],
+      "Dockerfile": [
+        "FROM scratch",
+        "COPY <<END-TEXT /etc/motd",
+        "# 1 in a body whose end word has a hyphen",
+        "END-TEXT",
+        "# 2 after an end word with a hyphen",
+        "RUN cat <<EOF'more'",
+        "# 3 in a body whose end word goes on in quotes",
+        "EOFmore",
+        "# 4 after an end word that goes on in quotes"
+      ],
+      [SHELL_SCRIPT]: ["#!/usr/bin/env bash", ...END_WORD_OF_MORE_THAN_A_NAME]
+    }, ["."])
+    const comments = END_WORD_OF_MORE_THAN_A_NAME.flatMap((text, index) => text.startsWith("#") ? [{ text, index }] : [])
+    expect(violations).toEqual(SHELL_PLACES.flatMap(({ file, linesBefore }) => comments.map(({ text, index }) => at({ rule: "no-comment", file, line: linesBefore + index + 1, text }))))
+  }))
+
 live("a here-document in a run block ends at its end word behind the indentation of the block, and a comment after its end is reported", () =>
   Effect.gen(function*() {
     const violations = yield* found({
