@@ -30,10 +30,21 @@ const asChatGptLogin = Schema.decodeUnknownOption(ChatGptLogin)
 const isApiKeyLogin = (text: string): boolean => Option.isSome(Schema.decodeUnknownOption(ApiKeyLogin)(text))
 const asLoginTokens = Schema.decodeUnknownOption(LoginTokens)
 
+const stringsAtAnyDepth = (value: unknown): ReadonlyArray<string> => {
+  const found: Array<string> = []
+  const pending: Array<unknown> = [value]
+  while (pending.length > 0) {
+    const next = pending.pop()
+    if (Predicate.isString(next)) found.push(next)
+    else if (Predicate.isObjectOrArray(next)) pending.push(...Object.values(next))
+  }
+  return found
+}
+
 export const tokenValuesOf = (login: string): ReadonlyArray<string> =>
   Option.match(asLoginTokens(login), {
     onNone: () => [],
-    onSome: ({ tokens }) => Object.values(tokens).filter(Predicate.isString).filter((token) => token.length >= SHORTEST_TOKEN_REPLACED)
+    onSome: ({ tokens }) => stringsAtAnyDepth(tokens).filter((token) => token.length >= SHORTEST_TOKEN_REPLACED)
   })
 
 export const secretValuesOf = (route: Route, credential: string): Array<string> =>

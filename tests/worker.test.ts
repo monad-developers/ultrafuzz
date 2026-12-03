@@ -1026,6 +1026,21 @@ live("a worker on a ChatGPT subscription that is killed while the harness runs d
     expect(yield* isThere(join(staged.root, "complete.json"))).toBe(false)
   }), 20_000)
 
+live("a string at any depth of the tokens object that the harness wrote is replaced, in an object and in a list, and a number and a string of fewer than 8 characters are left at any depth", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const tokens = { ...LOGIN_TOKENS, inner: { token: "token-in-an-object", short: "seven77", count: 12345678 }, list: ["token-in-a-list", { deeper: ["token-two-levels-down"] }, null] }
+    const written = JSON.stringify({ auth_mode: "chatgpt", tokens, last_refresh: "2026-12-03T12:30:00.000Z", beside: "string-beside-the-tokens" })
+    const staged = yield* codexOnChatGpt(({ root }) => [
+      `cat '${root}/written.json' > "$CODEX_HOME/auth.json"`,
+      "echo 'token-in-an-object seven77 12345678 token-in-a-list token-two-levels-down string-beside-the-tokens'"
+    ])
+    yield* fs.writeFileString(join(staged.root, "written.json"), written)
+    const record = yield* workerOn(staged, withLogin)
+    expect(record).toMatchObject({ status: "succeeded", omitted: [] })
+    expect((yield* fs.readFileString(join(staged.raw, "transcript.jsonl"))).split("\n")[1]).toBe("[REDACTED] seven77 12345678 [REDACTED] [REDACTED] string-beside-the-tokens")
+  }), 20_000)
+
 live("a worker on a ChatGPT subscription that ends on a refused heartbeat write, without a completion record, has removed the login file all the same", () =>
   Effect.gen(function*() {
     const staged = yield* codexOnChatGpt(({ root }) => [`until mkdir '${root}/run.json' 2>/dev/null; do rm -f '${root}/run.json'; done`, "sleep 30"])
