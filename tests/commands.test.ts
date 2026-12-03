@@ -248,7 +248,7 @@ live("recover prints each run that the executor holds without its repository: th
     const home = yield* workspace
     const known = yield* settledRun(home, { publication: publicationTo("published", { pr_url: pullRequest }) })
     const onlyOnTheExecutor = { ...known, id: second, label: "nightly" }
-    const found = yield* cli(home, "recover").pipe(Effect.provide(executorThat({ recoverRecords: () => Effect.succeed([known, onlyOnTheExecutor]) })))
+    const found = yield* cli(home, "recover").pipe(Effect.provide(executorThat({ recoverRecords: () => Effect.succeed({ records: [known, onlyOnTheExecutor], failures: [] }) })))
     expect(found).toEqual({
       code: 0,
       err: "",
