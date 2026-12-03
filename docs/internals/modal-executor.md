@@ -135,7 +135,7 @@ The code depends on these facts about the Modal service. The source of the SDK c
 - `sync` on the mount point of a version 2 Volume commits it, and a sandbox that mounts the Volume later sees the files. Observed in the six runs of 2026-11-26 and 2026-11-27 under `runs/` of the live workspace, each of which started a worker from a store that a helper had filled; not re-verified.
 - Modal commits a Volume again when a sandbox with a writable mount ends, and another mount does not always show that commit at once. The code assumes it. No observation with a date is on record; not re-verified.
 - A new call to build an image with the same definition joins the build that already runs. The code assumes it. No observation with a date is on record; not re-verified.
-- A Volume that is made under the name of a deleted Volume gets another ID. The removal of a store relies on it. The fake client of the tests models it; it is not verified against Modal.
+- A Volume that is made under the name of a deleted Volume gets another ID. The removal of a store relies on it. The fake client of the tests does not model it: it gives a Volume the same ID each time the name is the same. A test of a Volume that was made again sets the second ID by hand. The fact is not verified against Modal.
 - Whether Modal refuses to delete a Volume that a running sandbox mounts is not known. The removal does not depend on it: it asks for the sandbox first and deletes nothing while one runs.
 - A page of `volumeList` holds at most 100 Volumes, newest first. The code assumes it. No observation with a date is on record; not re-verified.
 - Modal copies one file of at most 5 GiB out of a sandbox. [Results](../results.md) calls this measured, without a date; not re-verified.

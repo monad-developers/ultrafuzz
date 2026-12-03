@@ -2,6 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
 import { Clock, Context, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, Schema } from "effect"
+import { parse } from "yaml"
 import { Engine, HostEnvironment } from "../src/engine"
 import { type CancelAnswer, ExecutorFailure, ExecutorRefused, ExecutorRegistry, type Launched, LaunchNotStarted, LaunchUnconfirmed, type Observation, type Submission } from "../src/executor"
 import { GitHubCli } from "../src/github"
@@ -1466,6 +1467,42 @@ const HOST_SECRET = "host-secret-of-the-redaction-test"
 const NAME_THAT_SHOWS_NO_CREDENTIAL = "ULTRAFUZZ_ENGINE_TEST_MODEL_ACCESS"
 
 const MODEL_SECRET = "model-secret-of-the-redaction-test"
+
+const collectedWithWorkerCount = Effect.fn("collectedWithWorkerCount")(function*(outputs: Readonly<Record<string, string>>) {
+  const fs = yield* FileSystem.FileSystem
+  const { home } = yield* workspaceWithSource({ tables: DOCKER_TABLE, results: "none" })
+  yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+  const executor = executorWith({
+    launch: () => Effect.succeed({ runtimeId: "runtime-1" }),
+    observe: (record) => Effect.succeed<Observation>({ _tag: "Completed", record: { ...completionRecordOf(record), prompt_redactions: 2 }, runtimeId: "runtime-1" }),
+    downloadOutputs: ({ destination }) =>
+      Effect.gen(function*() {
+        yield* fs.makeDirectory(join(destination, "raw"), { recursive: true })
+        for (const [path, text] of Object.entries(outputs)) yield* fs.writeFileString(join(destination, path), text)
+        return []
+      }).pipe(Effect.mapError((cause) => new ExecutorFailure({ cause })))
+  })
+  return yield* Effect.gen(function*() {
+    const engine = yield* Engine
+    const run = yield* engine.launch({ repository: "example", label: "counted" })
+    yield* fs.writeFileString(join(home, "runs", run.id, "staging/prompt.txt"), `Use ${HOST_SECRET} to read the fork.\n`)
+    const record = yield* engine.status(run.id)
+    const packaged = parse(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/run.yml")))
+    return { record, prompt: packaged.prompt, counted: packaged.prompt_redactions }
+  }).pipe(onExecutor({ home, executor }))
+})
+
+const OUTPUTS_WITHOUT_PROMPT = { "raw/transcript.jsonl": '{"text":"work"}\n', "raw/report.md": "# Report\n" }
+
+live("the count of the worker for the prompt reaches run.yml through a collection, and it is left out when the outputs have no prompt and the collection takes the prompt of this machine", () =>
+  Effect.gen(function*() {
+    const ofTheWorker = yield* collectedWithWorkerCount({ ...OUTPUTS_WITHOUT_PROMPT, "prompt.txt": "Use [REDACTED] and forget [REDACTED].\n" })
+    expect(ofTheWorker.record).toMatchObject({ collection: { state: "collected" }, prompt_redactions: 2 })
+    expect([ofTheWorker.prompt, ofTheWorker.counted]).toEqual(["Use [REDACTED] and forget [REDACTED].\n", 2])
+    const ofThisMachine = yield* collectedWithWorkerCount(OUTPUTS_WITHOUT_PROMPT)
+    expect(ofThisMachine.record).toMatchObject({ collection: { state: "collected" }, prompt_redactions: 2 })
+    expect([ofThisMachine.prompt, ofThisMachine.counted]).toEqual(["Use [REDACTED] to read the fork.\n", 1])
+  }))
 
 live("the error of a failed launch is stored and reported without a secret of the host and without the API key, also when the name of its variable does not show a credential", () =>
   Effect.gen(function*() {

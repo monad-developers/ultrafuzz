@@ -22,6 +22,7 @@ import {
   writeRecord
 } from "./support/commands"
 import * as it from "./support/effect"
+import { withEnvironment } from "./support/host-tools"
 import { heldByAnotherProcess } from "./support/lock-holder"
 import { mergedResultsDiffer } from "./support/publication"
 import { stopOn } from "./support/stop"
@@ -1198,6 +1199,23 @@ live("recover without a run, a failure or a conflict prints one line, and its JS
     expect(yield* cli(home, "recover", "--json")).toEqual({ code: 0, err: "", out: '{"schema":"ultrafuzz.recover.v2","runs":[],"failures":[],"conflicts":[]}\n' })
   }).pipe(Effect.provide(executorThat({ recoverRecords: () => Effect.succeed({ records: [], failures: [] }) }))))
 
+const NAME_OF_A_HOST_CREDENTIAL = "ULTRAFUZZ_COMMANDS_TEST_HOST_TOKEN"
+
+const HOST_SECRET = "host-secret-of-the-recover-test"
+
+const refusedStore = { store: `ultrafuzz-${id}`, reason: `Error response from daemon: access denied for ${HOST_SECRET}` }
+
+live("recover replaces a secret of the host in the reason that an executor gives for a store that it could not use, before the reason is in the JSON line", () =>
+  Effect.gen(function*() {
+    yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+    const home = yield* workspace
+    const recovered = yield* cli(home, "recover", "--json")
+    expect([recovered.code, recovered.err]).toEqual([0, ""])
+    expect(recovered.out).toBe(
+      `{"schema":"ultrafuzz.recover.v2","runs":[],"failures":[{"executor":"docker","store":"ultrafuzz-${id}","reason":"Error response from daemon: access denied for [REDACTED]"}],"conflicts":[]}\n`
+    )
+  }).pipe(Effect.provide(executorThat({ recoverRecords: () => Effect.succeed({ records: [], failures: [refusedStore] }) }))))
+
 live("recover in a workspace with one executor fails with the sentence of that executor when it cannot be read, with and without its name, and writes no record", () =>
   Effect.gen(function*() {
     const home = yield* workspace
@@ -1247,6 +1265,34 @@ live("recover in a workspace with two executors writes one line for each when ne
     expect(yield* Effect.provide(cli(home, "recover"), bothAway)).toEqual({ code: 1, err: `${lines}Error: ${awaySentence("docker")}\n`, out: "" })
     expect(yield* Effect.provide(cli(home, "recover", "--json"), bothAway)).toEqual({ ...refusalAsJson(awaySentence("docker")), err: lines })
     expect((yield* cli(home, "list")).out).toBe("No runs yet.\n")
+  }))
+
+const LOGIN_REFUSED = "docker volume ls failed (exit 1): login with [REDACTED] was refused"
+
+const loginRefusedOn = (name: string) => Effect.fail(new ExecutorFailure({ cause: new Error(`${name}: ${LOGIN_REFUSED.replace("[REDACTED]", HOST_SECRET)}`) }))
+
+live("recover that fails as a whole command replaces a secret of the host in the sentence of the executor, in the error line and in the JSON error line, with one executor, with its name and with a run ID", () =>
+  Effect.gen(function*() {
+    yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+    const home = yield* workspace
+    const sentence = `only: ${LOGIN_REFUSED}`
+    expect(yield* cli(home, "recover")).toEqual(refusal(sentence))
+    expect(yield* cli(home, "recover", "--json")).toEqual(refusalAsJson(sentence))
+    expect(yield* cli(home, "recover", "--executor", "docker")).toEqual(refusal(sentence))
+    expect(yield* cli(home, "recover", id)).toEqual(refusal(sentence))
+    expect(yield* cli(home, "recover", id, "--json")).toEqual(refusalAsJson(sentence))
+    expect((yield* cli(home, "list")).out).toBe("No runs yet.\n")
+  }).pipe(Effect.provide(executorThat({ recoverRecords: () => loginRefusedOn("only") }))))
+
+live("recover with two executors that both cannot be read replaces a secret of the host in the line of each and in the sentence of the command", () =>
+  Effect.gen(function*() {
+    yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+    const home = yield* workspace
+    yield* changedConfig(home, (config) => config + MODAL_TABLE)
+    const bothRefuse = ExecutorRegistry.loadedOnceBy((name) => Effect.succeed(executorWith({ recoverRecords: () => loginRefusedOn(name) })))
+    const lines = `The docker executor could not be read: docker: ${LOGIN_REFUSED}\nThe modal executor could not be read: modal: ${LOGIN_REFUSED}\n`
+    expect(yield* Effect.provide(cli(home, "recover"), bothRefuse)).toEqual({ code: 1, err: `${lines}Error: docker: ${LOGIN_REFUSED}\n`, out: "" })
+    expect(yield* Effect.provide(cli(home, "recover", "--json"), bothRefuse)).toEqual({ ...refusalAsJson(`docker: ${LOGIN_REFUSED}`), err: lines })
   }))
 
 live("wait on a run whose launch ended long ago, before the run reached the executor, returns with code 0 and says why the run did not start", () =>
@@ -1627,6 +1673,55 @@ live("watch removes nothing without an accepted decision, and with one it prints
       ""
     ].join("\n"))
   }))
+
+timed("a watch whose cleanup pass removes the store of a run that it did not collect records the failed collection in the same cycle: the summary counts the run as settled and as a watch failure, no count is negative, and the code is 1", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const home = yield* workspace
+    yield* decided(home, "accepted")
+    yield* writeRecord(home, oldRun(home, { id, collection: NOT_COLLECTED }))
+    const stores = storesThat()
+    const pauses = { taken: 0 }
+    const watch = (...args: ReadonlyArray<string>) =>
+      time.intercept(Effect.provide(cli(home, "watch", ...args), stores.layer), { every: 60_000, between: () => Effect.sync(() => pauses.taken++) })
+    const row = `${id}  baseline  ${repository}`
+    const summary = ["Summary. Runs: 1. With a report: 0. Settled: 1. Watch failures: 1. Not settled: 0.", `${row}  succeeded (completed)  collection failed  no report`, ""]
+    expect(yield* watch(id)).toEqual({
+      code: 1,
+      err: "",
+      out: [
+        `${row}  collection failed (attempt 1 of 5): ${STORE_FAILURE}`,
+        `${row}  store removed: docker-volume ultrafuzz-${id}  NOT COLLECTED: the report is lost`,
+        ...summary
+      ].join("\n")
+    })
+    expect(pauses.taken).toBe(0)
+    const registry = yield* registryAt(home)
+    const removedAt = (yield* registry.read(id)).cleanup?.deleted_at ?? ""
+    expect(removedAt).toMatch(ISO_TIME)
+    expect((yield* registry.read(id)).collection).toEqual({
+      state: "failed",
+      path: null,
+      report: null,
+      error: `The store of this run was removed by cleanup at ${removedAt}. Nothing can be collected.`
+    })
+    expect(yield* watch(id, "--once")).toEqual({ code: 1, err: "", out: summary.join("\n") })
+    yield* writeRecord(home, oldRun(home, { id: second, label: "nightly", collection: NOT_COLLECTED }))
+    const once = yield* watch(second, "--once", "--json")
+    expect([once.code, once.err]).toEqual([1, ""])
+    expect(linesOf(once.out).map((line) => line.type)).toEqual(["collection_failed", "store_removed", "summary"])
+    expect(linesOf(once.out).at(-1)).toMatchObject({
+      type: "summary",
+      total: 1,
+      reports: 0,
+      settled: 1,
+      failed: 1,
+      not_settled: 0,
+      runs: [{ id: second, collection: "failed", settled: true, gave_up: false }],
+      unknown: []
+    })
+    expect(stores.asked).toEqual([`inspect ${id}`, `remove ${id}`, `inspect ${second}`, `remove ${second}`])
+  }).pipe(Effect.provideService(FirstRetryDelayMs, 0)))
 
 live("watch without Modal credentials leaves the old Modal runs with one line on stderr, removes the Docker store and ends with code 0", () =>
   Effect.gen(function*() {

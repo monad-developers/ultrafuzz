@@ -4,6 +4,7 @@ import { validateMnemonic } from "@scure/bip39"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
 import { Effect, FileSystem, Option, Predicate } from "effect"
 import { byName, failInSystemWords, type FileSystemFailure, ifPresent, isText, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
+import { sentenceOf } from "./thrown"
 
 const bip39Words = new Set(wordlist)
 
@@ -160,6 +161,8 @@ export function redactText(text: string, secrets: string[] = []): { text: string
   return { text: mnemonics.text, count: exact.count + patterns.count + mnemonics.count }
 }
 
+export const redactedSentence = (failure: unknown): string => redactText(sentenceOf(failure), environmentSecrets()).text
+
 const REDACTION_TEMPORARY = /\.ultrafuzz-redact-\d+\.tmp$/
 
 export const isRedactionTemporary = (path: string): boolean => REDACTION_TEMPORARY.test(path)
@@ -258,6 +261,7 @@ export const redactDirectory = Effect.fn("Redaction.redactDirectory")(function*(
   readonly root: string
   readonly secrets: ReadonlyArray<string>
   readonly stopBeforeNextFile: Effect.Effect<boolean>
+  readonly onReplaced?: (path: string, count: number) => void
 }) {
   const fs = yield* FileSystem.FileSystem
   const found = { count: 0 }
@@ -271,6 +275,7 @@ export const redactDirectory = Effect.fn("Redaction.redactDirectory")(function*(
       if (redacted.count === 0) return "continue"
       found.count += redacted.count
       yield* replacedWhole(path, encodedAsBefore(redacted.text, decoded))
+      pass.onReplaced?.(entry.path, redacted.count)
       return "continue"
     }))
   return found.count

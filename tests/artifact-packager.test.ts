@@ -292,6 +292,26 @@ live("a second package of a record that lists the files that the first one left 
     expect(again.omitted).toEqual(result.omitted)
   }), 30_000)
 
+const TOKENS_MAY_REMAIN = "Token values that the harness wrote into its login file may remain: the time limit was reached"
+
+const LOGS_WITH_A_WARNING = ["raw/stderr.log", "raw/transcript.jsonl", "raw/worker.log"].map((path) => ({ path, reason: TOKENS_MAY_REMAIN }))
+
+const LEFT_OUT_EARLIER = { path: "raw/report.md", reason: "non-regular file excluded; the original stays in the Modal Volume" }
+
+live("the entry of the worker that says that token values may remain in a log stays in the list when the log is packaged or left out, also in a second package, and the entry of an earlier collection for a file that is now packaged goes", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "raw/stderr.log"), "error output\n")
+    yield* put(join(source, "raw/worker.log"), Uint8Array.from([0, 255, 1]))
+    const result = yield* packaged({ source, destination, record: { ...finishedRecord(), omitted: [LEFT_OUT_EARLIER, ...LOGS_WITH_A_WARNING] } })
+    expect(result.omitted).toEqual([...LOGS_WITH_A_WARNING, { path: "raw/worker.log", reason: "binary artifact excluded" }])
+    expect(parse(yield* fs.readFileString(join(destination, "run.yml"))).omitted).toEqual(result.omitted)
+    expect(yield* filesBelow(destination)).toEqual(["prompt.txt", "raw/report.md", "raw/stderr.log", "raw/transcript.jsonl", "run.yml", "usage.yml"])
+    const again = yield* packaged({ source, destination, record: { ...finishedRecord(), omitted: result.omitted } })
+    expect(again.omitted).toEqual(result.omitted)
+  }))
+
 live("a package that is refused for a mandatory artifact leaves the earlier package and the collected outputs as they are", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
@@ -415,6 +435,26 @@ live("a secret in the prompt is redacted in run.yml as in prompt.txt, and run.ym
     expect([run.prompt_redactions, run.redactions, result.redactions]).toEqual([2, 2, 2])
     expect(Object.keys(run).slice(-3)).toEqual(["prompt", "prompt_redactions", "redactions"])
     expect(yield* fs.readFileString(join(source, "prompt.txt"))).toContain("known-secret")
+  }))
+
+live("run.yml counts the replacements that the worker made in the prompt together with those of the packager, as one key after the prompt", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "prompt.txt"), "Use [REDACTED] to read the fork.\nThen forget known-secret.\n")
+    const replacedByWorker = { ...finishedRecord(), redactions: 1, prompt_redactions: 1 }
+    yield* packaged({ source, destination, record: replacedByWorker })
+    const workerOnly = yield* runYmlOf(destination)
+    expect([workerOnly.prompt, workerOnly.prompt_redactions, workerOnly.redactions]).toEqual(["Use [REDACTED] to read the fork.\nThen forget known-secret.\n", 1, 1])
+    expect(Object.keys(workerOnly).slice(-2)).toEqual(["prompt", "prompt_redactions"])
+    yield* packaged({ source, destination, record: replacedByWorker, secrets: ["known-secret"] })
+    const both = yield* runYmlOf(destination)
+    expect([both.prompt, both.prompt_redactions, both.redactions]).toEqual(["Use [REDACTED] to read the fork.\nThen forget [REDACTED].\n", 2, 2])
+    expect(Object.keys(both).slice(-2)).toEqual(["prompt", "prompt_redactions"])
+    yield* fs.remove(join(source, "prompt.txt"))
+    yield* packaged({ source, destination, record: replacedByWorker })
+    const withoutPrompt = yield* runYmlOf(destination)
+    expect(["prompt" in withoutPrompt, "prompt_redactions" in withoutPrompt]).toEqual([false, false])
   }))
 
 live("a package without prompt.txt has no prompt in run.yml, and the continuation message is never part of the prompt", () =>

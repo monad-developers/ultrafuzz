@@ -2,6 +2,8 @@ import { dirname, join, resolve } from "node:path"
 import { gzipSync } from "node:zlib"
 import { Effect, Exit, FileSystem, Option, Schema } from "effect"
 import { Document, isScalar, parse, Scalar, stringify } from "yaml"
+import { TOKENS_MAY_REMAIN } from "./codex-login"
+import type { OmittedOutput } from "./executor"
 import { failInSystemWords, isInside, isText, TREE_REMOVAL_LIMIT } from "./files"
 import { OWNERSHIP_MANIFEST } from "./publish"
 import { asBuffer, eachOutputInNameOrder, gunzipped, isRedactionTemporary, type OutputEntry, redactText } from "./redaction"
@@ -33,11 +35,13 @@ const reasonToExclude = (path: string): string | null => {
 }
 
 const executionFields = (record: RunRecord) => {
-  const { publication: _publication, collection: _collection, last_observed_at: _observed, usage: _usage, cleanup: _cleanup, ...execution } = record
+  const { publication: _publication, collection: _collection, last_observed_at: _observed, usage: _usage, cleanup: _cleanup, prompt_redactions: _prompt, ...execution } = record
   return execution
 }
 
 const PROMPT_FILE = "prompt.txt"
+
+const warnsOfValuesInTheFile = (item: OmittedOutput): boolean => item.reason.startsWith(`${TOKENS_MAY_REMAIN}: `)
 
 const yamlWithExactPrompt = (fields: object): string => {
   const document = new Document(fields)
@@ -75,7 +79,7 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   )
   const omitted = record.omitted.map((item) => ({ ...item, path: redactText(item.path, secrets).text }))
   const forget = (safePath: string): void => {
-    const listed = omitted.findIndex((item) => item.path === safePath)
+    const listed = omitted.findIndex((item) => item.path === safePath && !warnsOfValuesInTheFile(item))
     if (listed >= 0) omitted.splice(listed, 1)
   }
   const omit = (path: string, reason: string): void => {
@@ -117,9 +121,10 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   yield* eachOutputInNameOrder(source, (entry) => Effect.as(stageOne(entry), "continue"))
 
   omitted.sort((a, b) => a.path.localeCompare(b.path))
+  const replacedByWorker = record.prompt_redactions ?? 0
   const promptFields = Option.match(inline.prompt, {
     onNone: () => ({}),
-    onSome: ({ text, count }) => ({ prompt: text, ...(count > 0 ? { prompt_redactions: count } : {}) })
+    onSome: ({ text, count }) => ({ prompt: text, ...(count + replacedByWorker > 0 ? { prompt_redactions: count + replacedByWorker } : {}) })
   })
   const runFields = { ...executionFields(record), ...promptFields, omitted }
   const before = (record.redactions ?? 0) + found.redactions

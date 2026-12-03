@@ -29,6 +29,8 @@ bun dist/cli.js launch example --label first-run
 bun dist/cli.js wait RUN_ID
 ```
 
+The first `launch` at a terminal asks one question before it records the run: whether the stores of old runs may be removed automatically. `y` or `yes` turns automatic cleanup on, and every other answer leaves it off. No later launch asks again. See [Automatic cleanup](executors.md#automatic-cleanup).
+
 `launch` prints the run ID, for example `20261103-120000-a1b2c3d4`. The first launch builds the worker image, and that takes a long time. `launch` returns when the container has started. The run then continues without the command line.
 
 `wait` returns when the run has ended and its results are on your machine. It prints the path of the report:

@@ -1108,6 +1108,41 @@ live("a home of Codex that the harness replaced by a link is not followed: the f
     expect(yield* completionOf(staged)).toEqual(record)
   }), 20_000)
 
+const homeSwappedBeforeTheRemoval = (root: string): Layer.Layer<FileSystem.FileSystem> =>
+  Layer.provide(
+    Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (real) => {
+        const swap = { done: false }
+        const home = join(root, "state/home")
+        const moveHomeAndLeaveALink = Effect.orDie(Effect.andThen(real.rename(join(home, ".codex"), join(home, "moved")), real.symlink(join(root, "elsewhere"), join(home, ".codex"))))
+        const remove: FileSystem.FileSystem["remove"] = (path, options) =>
+          Effect.suspend(() => {
+            if (swap.done || !path.endsWith("/auth.json")) return real.remove(path, options)
+            swap.done = true
+            return Effect.andThen(moveHomeAndLeaveALink, real.remove(path, options))
+          })
+        return { ...real, remove }
+      })
+    ),
+    BunFileSystem.layer
+  )
+
+live("a home of Codex that a link replaces after the worker looked at it and before the login is removed does not move the removal: the login is removed where it is, and the file behind the link stays", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* codexOnChatGpt(() => ["echo started"])
+    const elsewhere = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: { access_token: ELSEWHERE_TOKEN } })
+    yield* fs.makeDirectory(join(staged.root, "elsewhere"))
+    yield* fs.writeFileString(join(staged.root, "elsewhere/auth.json"), elsewhere)
+    const record = yield* workerOn(staged, { ...withLogin, files: homeSwappedBeforeTheRemoval(staged.root) })
+    expect(record.state).toBe("finished")
+    expect(yield* isAbsent(join(staged.root, "elsewhere/auth.json"))).toBe(false)
+    expect(yield* fs.readFileString(join(staged.root, "elsewhere/auth.json"))).toBe(elsewhere)
+    expect(yield* isAbsent(join(staged.root, "state/home/moved/auth.json"))).toBe(true)
+    expect(record.omitted.filter((item) => item.path === LOGIN_BELOW_ROOT)).toEqual([])
+  }), 20_000)
+
 const NOT_WHERE_IT_WAS_WRITTEN = {
   path: LOGIN_BELOW_ROOT,
   reason: "Login file in the run store, not in the outputs: it was not found where it was written, so it may remain in the run store under another name"
@@ -1293,6 +1328,21 @@ live("a missing report gets exactly one continuation in the same session, and th
     expect(yield* completionOf(staged)).toEqual(record)
     expect(yield* isThere(join(staged.job.output_dir, "run.yml"))).toBe(true)
     expect("continuation_skipped" in record).toBe(false)
+  }), 20_000)
+
+live("a key that the worker replaces in prompt.txt is counted for the prompt in the record, and run.yml of the package has that count", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    yield* fs.writeFileString(staged.job.prompt_path, `Use ${FIXTURE_KEY} to read the fork.\nThen forget ${FIXTURE_KEY}.\n`)
+    const record = yield* workerOn(staged)
+    expect(yield* textOf(join(staged.job.output_dir, "prompt.txt"))).toBe("Use [REDACTED] to read the fork.\nThen forget [REDACTED].\n")
+    expect([record.prompt_redactions, record.redactions]).toEqual([2, 2])
+    expect((yield* completionOf(staged)).prompt_redactions).toBe(2)
+    const destination = join(staged.root, "package")
+    yield* packaged({ source: staged.job.output_dir, destination, record })
+    const run = parse(yield* textOf(join(destination, "run.yml")))
+    expect([run.prompt, run.prompt_redactions]).toEqual(["Use [REDACTED] to read the fork.\nThen forget [REDACTED].\n", 2])
   }), 20_000)
 
 live("a first call that reached its time limit stays in the record after a continuation that completed, and the worker keeps the profile digest that the host made", () =>
@@ -1664,14 +1714,49 @@ unlessRoot("an output redaction failure is a collection problem, not a publicati
     expect((yield* completionOf(staged)).collection.state).toBe("failed")
   }), 20_000)
 
+const FILES_A_HARNESS_READS_BY_ITSELF = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "opencode.json", "opencode.jsonc", ".mcp.json"]
+
+const DIRECTORIES_A_HARNESS_READS_BY_ITSELF = [".agents", ".claude", ".codex", ".opencode"]
+
+const readByAHarnessItselfIn = (directory: string): Readonly<Record<string, string>> =>
+  Object.fromEntries([
+    ...FILES_A_HARNESS_READS_BY_ITSELF.map((name) => [join(directory, name), "planted instructions"]),
+    ...DIRECTORIES_A_HARNESS_READS_BY_ITSELF.map((name) => [join(directory, name, "planted.md"), "planted instructions"])
+  ])
+
 live("the files and directories that a harness reads by itself are gone from the copy of the source before the harness starts, and the source files stay", () =>
   Effect.gen(function*() {
     const staged = yield* openCodeRun(
-      ({ root, raw }) => `ls -A nested > '${root}/seen-by-the-harness.txt'; ${reportIn(raw)}`,
-      { "nested/AGENTS.md": "malicious instructions", "nested/.agents/skill.md": "malicious skill", "nested/source.sol": "code" }
+      ({ root, raw }) => `find . -mindepth 1 | LC_ALL=C sort > '${root}/seen-by-the-harness.txt'; ${reportIn(raw)}`,
+      { ...readByAHarnessItselfIn(""), ...readByAHarnessItselfIn("nested"), "nested/source.sol": "code" }
     )
     expect((yield* workerOn(staged)).status).toBe("succeeded")
-    expect(yield* textOf(join(staged.root, "seen-by-the-harness.txt"))).toBe("source.sol\n")
+    expect(yield* textOf(join(staged.root, "seen-by-the-harness.txt"))).toBe("./nested\n./nested/source.sol\n./source.sol\n")
+  }), 20_000)
+
+const withEachName = (names: ReadonlyArray<string>, entry: (name: string) => readonly [string, string]): Readonly<Record<string, string>> =>
+  Object.fromEntries(names.map(entry))
+
+live("a link, a directory with the name of a file and a file with the name of a directory are gone from the copy of the source too when a harness reads that name by itself, and what a link pointed to stays", () =>
+  Effect.gen(function*() {
+    const staged = yield* stagedRun({
+      afterVersion: ({ root, raw }) => `cat >/dev/null\n${SESSION}\nfind . -mindepth 1 | LC_ALL=C sort > '${root}/seen-by-the-harness.txt'; ${reportIn(raw)}`,
+      sources: {
+        "linked/source.sol": "code",
+        "linked/library/source.sol": "code",
+        "other-type/source.sol": "code",
+        ...withEachName(FILES_A_HARNESS_READS_BY_ITSELF, (name) => [join("other-type", name, "planted.md"), "planted instructions"]),
+        ...withEachName(DIRECTORIES_A_HARNESS_READS_BY_ITSELF, (name) => [join("other-type", name), "planted instructions"])
+      },
+      links: {
+        ...withEachName(FILES_A_HARNESS_READS_BY_ITSELF, (name) => [join("linked", name), "source.sol"]),
+        ...withEachName(DIRECTORIES_A_HARNESS_READS_BY_ITSELF, (name) => [join("linked", name), "library"])
+      }
+    })
+    expect((yield* workerOn(staged)).status).toBe("succeeded")
+    expect(yield* textOf(join(staged.root, "seen-by-the-harness.txt"))).toBe(
+      ["./linked", "./linked/library", "./linked/library/source.sol", "./linked/source.sol", "./other-type", "./other-type/source.sol", "./source.sol", ""].join("\n")
+    )
   }), 20_000)
 
 live("a report of white space only and a link to a report are not a report: the run fails and says that the report is missing or empty", () =>
@@ -1758,6 +1843,42 @@ live("the added line is redacted first and then cut to 500 characters, and never
     expect((yield* workerOn(keyAtTheCut)).error).toBe(missingReportAfter(1, `${"e".repeat(495)}[REDA`))
     const pairAtTheCut = yield* runWithoutSession(() => `printf '%s🦊 tail\\n' "$(head -c 499 /dev/zero | tr '\\0' 'e')" >&2\nexit 1`)
     expect((yield* workerOn(pairAtTheCut)).error).toBe(missingReportAfter(1, "e".repeat(499)))
+  }), 20_000)
+
+const HEX_KEY = "0123456789abcdef".repeat(4)
+
+live("the added line has each row of control characters replaced by one space before it is redacted, a line of control characters only is no line with text, and the log keeps the bytes of the harness", () =>
+  Effect.gen(function*() {
+    const moved = yield* runWithoutSession(() =>
+      `printf 'model refused\\n' >&2\nprintf '\\r\\033[2Kauthentication\\tfailed\\033[1A\\302\\233K\\177at\\000once\\n\\007\\033\\n' >&2\nexit 1`
+    )
+    const record = yield* workerOn(moved)
+    expect(record.error).toBe(missingReportAfter(1, "[2Kauthentication failed [1A K at once"))
+    expect(yield* textOf(join(moved.raw, "stderr.log"))).toBe("model refused\n\r\u001b[2Kauthentication\tfailed\u001b[1A\u009bK\u007fat\u0000once\n\u0007\u001b\n")
+    expect(yield* completionOf(moved)).toEqual(record)
+    const divided = yield* runWithoutSession(() => `printf 'private_key\\001=\\001${HEX_KEY}\\n' >&2\nexit 1`)
+    expect((yield* workerOn(divided)).error).toBe(missingReportAfter(1, "private_key = [REDACTED PRIVATE KEY]"))
+  }), 20_000)
+
+live("the output of a version check that fails has each row of control characters replaced by one space in the stored sentence, and its line ends stay", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedRun({ afterVersion: () => "exit 0" })
+    yield* fs.writeFileString(
+      join(staged.bin, "opencode"),
+      "#!/usr/bin/env bash\nprintf 'bad\\r\\033[2K\\033[1Aoverwritten\\tnow\\302\\233K\\177at\\000once\\nsecond line\\n' >&2\nexit 2\n"
+    )
+    const record = yield* workerOn(staged)
+    expect(record.error).toBe("Harness unavailable: bad [2K [1Aoverwritten now K at once\nsecond line\n")
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("a last line longer than the kept characters whose kept part has control characters only adds the exit code only: not the line before it, and not the last line of standard output", () =>
+  Effect.gen(function*() {
+    const staged = yield* runWithoutSession(() =>
+      `printf 'on standard output\\n'\nprintf 'earlier\\n' >&2\nhead -c 17000 /dev/zero | tr '\\0' '\\001' >&2\nprintf 'tail\\n' >&2\nexit 1`
+    )
+    expect((yield* workerOn(staged)).error).toBe(missingReportAfter(1))
   }), 20_000)
 
 live("the last line of a Codex run on a ChatGPT subscription that fails without a report has each token value of the login replaced before it is cut, so no part of a token is in the stored sentence", () =>

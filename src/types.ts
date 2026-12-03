@@ -152,6 +152,7 @@ export const RunRecord = Schema.Struct({
   inputs: Schema.Array(InputRecord),
   omitted: Schema.Array(Schema.Struct({ path: Schema.String, reason: Schema.String })),
   redactions: Schema.optional(Schema.Finite),
+  prompt_redactions: Schema.optional(Schema.Finite),
   usage: Usage,
   executor: ExecutorRecord,
   collection: Collection,
