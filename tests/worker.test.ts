@@ -7,7 +7,7 @@ import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, 
 import type { StopSignal } from "../src/runtime"
 import { exitCode, Subprocess } from "../src/subprocess"
 import type { WorkerJob } from "../src/types"
-import { boundRecord, deadlines, nonemptyReport, removeHarnessAutoDiscoveryInputs, splitAtSafeCut, WorkerLimits } from "../src/worker"
+import { boundRecord, deadlines, splitAtSafeCut, WorkerLimits } from "../src/worker"
 import * as it from "./support/effect"
 import { stopOn } from "./support/stop"
 import { TestTime } from "./support/time"
@@ -1039,28 +1039,20 @@ unlessRoot("an output redaction failure is a collection problem, not a publicati
     expect((yield* completionOf(staged)).collection.state).toBe("failed")
   }), 20_000)
 
-live("the files and directories that a harness reads by itself are removed from the copy of the source, and the source files stay", () =>
+live("the files and directories that a harness reads by itself are gone from the copy of the source before the harness starts, and the source files stay", () =>
   Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    const { job } = yield* stagedJob()
-    const nested = join(job.workspace, "nested")
-    yield* fs.makeDirectory(join(nested, ".agents"), { recursive: true })
-    yield* fs.writeFileString(join(nested, "AGENTS.md"), "malicious instructions")
-    yield* fs.writeFileString(join(nested, "source.sol"), "code")
-    yield* removeHarnessAutoDiscoveryInputs(job.workspace)
-    expect(yield* fs.readDirectory(nested)).toEqual(["source.sol"])
-  }))
+    const staged = yield* openCodeRun(
+      ({ root, raw }) => `ls -A nested > '${root}/seen-by-the-harness.txt'; ${reportIn(raw)}`,
+      { "nested/AGENTS.md": "malicious instructions", "nested/.agents/skill.md": "malicious skill", "nested/source.sol": "code" }
+    )
+    expect((yield* workerOn(staged)).status).toBe("succeeded")
+    expect(yield* textOf(join(staged.root, "seen-by-the-harness.txt"))).toBe("source.sol\n")
+  }), 20_000)
 
-live("a report of white space only and a link to a report are not a report", () =>
+live("a report of white space only and a link to a report are not a report: the run fails and says that the report is missing or empty", () =>
   Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
-    const { root } = yield* stagedJob()
-    const report = join(root, "report.md")
-    yield* fs.writeFileString(report, " \n\t")
-    expect(yield* nonemptyReport(report)).toBe(false)
-    yield* fs.writeFileString(join(root, "real.md"), "# Report\n")
-    yield* fs.remove(report)
-    yield* fs.symlink("real.md", report)
-    expect(yield* nonemptyReport(report)).toBe(false)
-    expect(yield* nonemptyReport(join(root, "real.md"))).toBe(true)
-  }))
+    const blank = yield* workerOn(yield* stagedRun({ afterVersion: ({ raw }) => `printf ' \\n\\t' > '${raw}/report.md'` }))
+    expect([blank.status, blank.end, blank.error]).toEqual(["failed", "completed", "report.md is missing or empty"])
+    const linked = yield* workerOn(yield* stagedRun({ afterVersion: ({ raw }) => `echo '# Report' > '${raw}/real.md'; ln -s real.md '${raw}/report.md'` }))
+    expect([linked.status, linked.end, linked.error]).toEqual(["failed", "completed", "report.md is missing or empty"])
+  }), 20_000)

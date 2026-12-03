@@ -146,7 +146,7 @@ const workerIsRoot = (): boolean => process.getuid?.() === 0
 
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 
-export const nonemptyReport = Effect.fn("Worker.nonemptyReport")(function*(path: string) {
+const nonemptyReport = Effect.fn("Worker.nonemptyReport")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem
   const written = Effect.gen(function*() {
     const info = yield* fs.lstat(path)
@@ -159,7 +159,7 @@ const autoDiscoveredDirectoryNames = new Set([".claude", ".codex", ".opencode", 
 const autoDiscoveredFileNames = new Set(["CLAUDE.md", "AGENTS.md", "AGENTS.override.md", "opencode.json", "opencode.jsonc", ".mcp.json"])
 const directoriesThatAreNotSource = new Set([".git", "node_modules"])
 
-export const removeHarnessAutoDiscoveryInputs: (snapshotRoot: string) => Effect.Effect<void, FileSystemFailure, FileSystem.FileSystem> = Effect.fn(
+const removeHarnessAutoDiscoveryInputs: (snapshotRoot: string) => Effect.Effect<void, FileSystemFailure, FileSystem.FileSystem> = Effect.fn(
   "Worker.removeHarnessAutoDiscoveryInputs"
 )(
   function*(snapshotRoot: string) {

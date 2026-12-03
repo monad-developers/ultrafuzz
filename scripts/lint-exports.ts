@@ -23,7 +23,7 @@ const exportsThatOnlyTestsCall: Readonly<Record<string, ReadonlyArray<string>>> 
   "src/engine.ts": ["afterFailedPoll", "afterStatus"],
   "src/modal.ts": ["contextFreeDockerInstructions"],
   "src/reconciler.ts": ["reconcile"],
-  "src/worker.ts": ["boundRecord", "deadlines", "nonemptyReport", "removeHarnessAutoDiscoveryInputs", "runWorker", "splitAtSafeCut", "workerEntry"]
+  "src/worker.ts": ["boundRecord", "deadlines", "runWorker", "splitAtSafeCut", "workerEntry"]
 }
 
 const makersOfASeam: ReadonlyArray<string> = ["Context.Service", "Context.Reference"]

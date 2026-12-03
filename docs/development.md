@@ -102,7 +102,7 @@ The tree has 22 such exports:
 | Tagged error (6) | `ConfigError` in `src/config.ts`; `DockerCliFailure` in `src/docker-cli.ts`; `LockBusy` in `src/lock.ts`; `ModalFailure` in `src/modal.ts`; `SpawnError`, `WriteError` in `src/subprocess.ts` |
 | Type (6) | `WaitLimitValues`, `WatchLimitValues` in `src/engine.ts`; `PullRequestCreation` in `src/github.ts`; `ModalSettings` in `src/modal.ts`; `OutputFormat` in `src/output.ts`; `RunOptions` in `src/subprocess.ts` |
 
-Eleven other exports are excepted by name, in `scripts/lint-exports.ts`:
+Nine other exports are excepted by name, in `scripts/lint-exports.ts`:
 
 | Export | Reason |
 |---|---|
@@ -111,7 +111,6 @@ Eleven other exports are excepted by name, in `scripts/lint-exports.ts`:
 | `reconcile` in `src/reconciler.ts` | The step from a record and an observation to the next record, without input or output. The tests give it each pair of a state and an observation. `status` reaches it only through a registry and an executor. |
 | `contextFreeDockerInstructions` in `src/modal.ts` | The check of the worker Dockerfile for Modal. The tests run it on the real Dockerfile, on the Dockerfile of the Modal test image and on each refused instruction. Through a launch each case needs a package of its own. |
 | `boundRecord`, `deadlines`, `splitAtSafeCut` in `src/worker.ts` | Rules of the worker that a run reaches only at a limit: a completion record over its size limit, the shares of a time limit of hours, a secret that is cut by the end of a block of output. The tests give them the limit case. |
-| `nonemptyReport`, `removeHarnessAutoDiscoveryInputs` in `src/worker.ts` | Two file rules of the worker that a test checks on a directory that it prepares (a report that is a link or holds only spaces; the files that a harness would read as instructions). Through `runWorker` each case needs a staged run with a fake harness. |
 
 An entry that the tree does not need any more fails the lint.
 

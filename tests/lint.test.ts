@@ -415,11 +415,9 @@ live("an export of src that only tests import is reported, also when another fil
       "src/worker.ts:2:14 no-test-only-export helperOfTheWorker",
       "src/worker.ts:1:1 no-stale-exception boundRecord is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception deadlines is on the list of exceptions and needs none",
-      "src/worker.ts:1:1 no-stale-exception nonemptyReport is on the list of exceptions and needs none",
-      "src/worker.ts:1:1 no-stale-exception removeHarnessAutoDiscoveryInputs is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception splitAtSafeCut is on the list of exceptions and needs none",
       "src/worker.ts:1:1 no-stale-exception workerEntry is on the list of exceptions and needs none",
-      "lint: 9 files, 24 violations no-unused-export=6 no-test-only-export=10 no-stale-exception=8",
+      "lint: 9 files, 22 violations no-unused-export=6 no-test-only-export=10 no-stale-exception=6",
       ""
     ])
     const named = yield* lint(EXPORTS, ["src", "tests"])
