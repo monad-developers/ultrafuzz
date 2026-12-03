@@ -41,6 +41,7 @@ import {
   failInSystemWords,
   FileSystemFailure,
   ifPresent,
+  namedByItsPath,
   notRegularFile,
   regularFileHeldOpen,
   TEMPORARY_FILE_REMOVAL_LIMIT
@@ -240,12 +241,6 @@ const makeReadOnlyForHarness: (path: string) => Effect.Effect<void, FileSystemFa
 )
 
 const typesLeftToTheOpen = new Set<FileSystem.File.Type>(["File", "SymbolicLink", "Directory"])
-
-const namedByItsPath = (path: string, below: string) => (failure: FileSystemFailure): FileSystemFailure => {
-  if (!failure.reason.includes(below)) return failure
-  const reason = failure.reason.replaceAll(below, path)
-  return new FileSystemFailure({ reason, code: failure.code, cause: new Error(reason) })
-}
 
 const openAppendRefusingLinks = Effect.fn("Worker.openAppendRefusingLinks")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem

@@ -9,9 +9,11 @@ import type { ExportChildFailure, FileStep } from "./export-child"
 import {
   BYTES_PER_MEBIBYTE,
   copyOneFileOrLink,
+  directoryHeldOpen,
   failInSystemWords,
   FileSystemFailure,
   ifPresent,
+  namedByItsPath,
   notRegularFile,
   OWNER_ONLY_FILE,
   readSmallRegularFile,
@@ -232,25 +234,27 @@ type LoginTakenBack =
 
 export const takeBackLoginFile = Effect.fn("Harnesses.takeBackLoginFile")(function*(root: string) {
   const fs = yield* FileSystem.FileSystem
-  const directory = yield* ifPresent(fs.lstat(join(root, LOGIN_DIRECTORY_BELOW_ROOT)))
+  const home = join(root, LOGIN_DIRECTORY_BELOW_ROOT)
+  const directory = yield* ifPresent(fs.lstat(home))
   if (Option.isNone(directory)) return { _tag: "Absent" } satisfies LoginTakenBack
   if (directory.value.type !== "Directory") {
     return { _tag: "Refused", reason: "its directory was replaced by something that is not a directory, so nothing was read and nothing was removed" } satisfies LoginTakenBack
   }
   const path = join(root, LOGIN_FILE_BELOW_ROOT)
-  const file = yield* readSmallRegularFile(path, LOGIN_FILE_LIMIT_BYTES)
-  yield* fs.remove(path, { recursive: true, force: true })
+  const below = join(yield* directoryHeldOpen(home), LOGIN_FILE)
+  const file = yield* readSmallRegularFile(below, LOGIN_FILE_LIMIT_BYTES)
+  yield* Effect.mapError(failInSystemWords(fs.remove(below, { recursive: true, force: true })), namedByItsPath(path, below))
   switch (file._tag) {
     case "Read":
       return { _tag: "Read", tokens: tokenValuesOf(file.bytes.toString("utf8")) } satisfies LoginTakenBack
     case "Absent":
       return { _tag: "Absent" } satisfies LoginTakenBack
     case "Refused":
-      return { _tag: "Refused", reason: `${file.reason}, so it was removed without being read` } satisfies LoginTakenBack
+      return { _tag: "Refused", reason: `${file.reason.replaceAll(below, path)}, so it was removed without being read` } satisfies LoginTakenBack
     default:
       return absurd<LoginTakenBack>(file)
   }
-}, failInSystemWords)
+}, Effect.scoped, failInSystemWords)
 
 export const harnessCommand = (context: HarnessContext, sessionId?: string): Command => [
   context.executable,

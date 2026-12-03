@@ -1108,6 +1108,41 @@ live("a home of Codex that the harness replaced by a link is not followed: the f
     expect(yield* completionOf(staged)).toEqual(record)
   }), 20_000)
 
+const homeSwappedBeforeTheRemoval = (root: string): Layer.Layer<FileSystem.FileSystem> =>
+  Layer.provide(
+    Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (real) => {
+        const swap = { done: false }
+        const home = join(root, "state/home")
+        const moveHomeAndLeaveALink = Effect.orDie(Effect.andThen(real.rename(join(home, ".codex"), join(home, "moved")), real.symlink(join(root, "elsewhere"), join(home, ".codex"))))
+        const remove: FileSystem.FileSystem["remove"] = (path, options) =>
+          Effect.suspend(() => {
+            if (swap.done || !path.endsWith("/auth.json")) return real.remove(path, options)
+            swap.done = true
+            return Effect.andThen(moveHomeAndLeaveALink, real.remove(path, options))
+          })
+        return { ...real, remove }
+      })
+    ),
+    BunFileSystem.layer
+  )
+
+live("a home of Codex that a link replaces after the worker looked at it and before the login is removed does not move the removal: the login is removed where it is, and the file behind the link stays", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* codexOnChatGpt(() => ["echo started"])
+    const elsewhere = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: { access_token: ELSEWHERE_TOKEN } })
+    yield* fs.makeDirectory(join(staged.root, "elsewhere"))
+    yield* fs.writeFileString(join(staged.root, "elsewhere/auth.json"), elsewhere)
+    const record = yield* workerOn(staged, { ...withLogin, files: homeSwappedBeforeTheRemoval(staged.root) })
+    expect(record.state).toBe("finished")
+    expect(yield* isAbsent(join(staged.root, "elsewhere/auth.json"))).toBe(false)
+    expect(yield* fs.readFileString(join(staged.root, "elsewhere/auth.json"))).toBe(elsewhere)
+    expect(yield* isAbsent(join(staged.root, "state/home/moved/auth.json"))).toBe(true)
+    expect(record.omitted.filter((item) => item.path === LOGIN_BELOW_ROOT)).toEqual([])
+  }), 20_000)
+
 const NOT_WHERE_IT_WAS_WRITTEN = {
   path: LOGIN_BELOW_ROOT,
   reason: "Login file in the run store, not in the outputs: it was not found where it was written, so it may remain in the run store under another name"
