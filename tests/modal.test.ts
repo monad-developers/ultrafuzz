@@ -14,6 +14,7 @@ import { workspaceWithSource } from "./support/cloud"
 import { chatGptLogin, LOGIN_TOKENS } from "./support/codex-login"
 import * as it from "./support/effect"
 import { engineWith } from "./support/engine"
+import { withEnvironment } from "./support/host-tools"
 import {
   contents,
   type FakeModal,
@@ -2040,6 +2041,22 @@ test("a listing reports a record that cannot be used, a store without a record, 
     expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual({ records: [withVolumeId(finished(GOOD_RUN))], failures })
     expect((yield* it.printed).err).toBe(failures.map(({ store, reason }) => `Skipped Modal Volume ${store}: ${reason}\n`).join(""))
     for (const helper of modal.helpers()) expect(helper.terminated).toEqual([{ wait: false }])
+  }))
+
+const NAME_OF_A_HOST_CREDENTIAL = "ULTRAFUZZ_MODAL_TEST_HOST_TOKEN"
+
+const HOST_SECRET = "host-secret-of-the-recover-test"
+
+test("a listing replaces a secret of the host in the reason of a store whose reader was refused, in the line on stderr and in the failure that it returns", () =>
+  Effect.gen(function*() {
+    yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+    const { executor, modal } = yield* modalWorld
+    modal.store(UNREAD_RUN, { "complete.json": finished(UNREAD_RUN) })
+    modal.listed.push({ name: UNREAD_RUN, createdAt: 50 })
+    modal.createFailure = () => new Error(`The token ${HOST_SECRET} was refused.`)
+    const reason = "The token [REDACTED] was refused."
+    expect(yield* executor.recoverRecords({ config: SETTINGS })).toEqual({ records: [], failures: [{ store: UNREAD_RUN, reason }] })
+    expect((yield* it.printed).err).toBe(`Skipped Modal Volume ${UNREAD_RUN}: ${reason}\n`)
   }))
 
 test("recover of a named run reports a store without a record and a record of another store", () =>

@@ -4,6 +4,7 @@ import { validateMnemonic } from "@scure/bip39"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
 import { Effect, FileSystem, Option, Predicate } from "effect"
 import { byName, failInSystemWords, type FileSystemFailure, ifPresent, isText, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
+import { sentenceOf } from "./thrown"
 
 const bip39Words = new Set(wordlist)
 
@@ -159,6 +160,8 @@ export function redactText(text: string, secrets: string[] = []): { text: string
   const mnemonics = mnemonicsReplaced(patterns.text)
   return { text: mnemonics.text, count: exact.count + patterns.count + mnemonics.count }
 }
+
+export const redactedSentence = (failure: unknown): string => redactText(sentenceOf(failure), environmentSecrets()).text
 
 const REDACTION_TEMPORARY = /\.ultrafuzz-redact-\d+\.tmp$/
 

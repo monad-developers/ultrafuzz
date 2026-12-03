@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import { join, resolve } from "node:path"
 import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema } from "effect"
 import { remembered } from "./automatic-cleanup"
-import { redactText } from "./redaction"
+import { redactedSentence, redactText } from "./redaction"
 import { freshLoginText, secretValuesOf } from "./codex-login"
 import { gitHubIdentity, variableNamedBy, Workspace } from "./config"
 import {
@@ -28,7 +28,6 @@ import {
   MILLIS_PER_MINUTE,
   NOTHING_COLLECTED,
   nowIso,
-  redactedSentence,
   type RegistryFailure,
   RunReconciler,
   settled,
@@ -309,7 +308,7 @@ export class Engine extends Context.Service<Engine, {
         asked: { readonly executor: ExecutorName; readonly id: string | undefined }
       ) {
         const { executor } = asked
-        const recovery: Recovery = { runs: [], failures: found.failures.map((failure) => ({ executor, ...failure })), conflicts: [] }
+        const recovery: Recovery = { runs: [], failures: found.failures.map((failure) => ({ executor, ...failure, reason: redactedSentence(failure.reason) })), conflicts: [] }
         for (const record of found.records) {
           const outcome = yield* keepLocalRecordOrWrite({ ...record, collection: { ...NOTHING_COLLECTED } })
           if (outcome._tag === "Unreadable") {

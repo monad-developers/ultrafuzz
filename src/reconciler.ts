@@ -8,10 +8,10 @@ import { failInSystemWords, type FileSystemFailure, isFile, isNonemptyFile } fro
 import { WorkspaceHome } from "./home"
 import type { LockFailed } from "./lock"
 import { type PublicationFailed, Publisher, type ResultsMerged } from "./publish"
-import { environmentSecrets, redactText } from "./redaction"
+import { environmentSecrets, redactedSentence } from "./redaction"
 import { CREDENTIAL_SOURCES } from "./routes"
 import { type RunBusy, type RunNotFound, RunRegistry, type RunRegistryFailure } from "./store"
-import { defectAsFailure, sentenceOf, type Thrown } from "./thrown"
+import { defectAsFailure, type Thrown } from "./thrown"
 import type { Collection, RunRecord } from "./types"
 
 const LOST_AFTER_UNKNOWN_MS = 30 * 60_000
@@ -39,9 +39,6 @@ export const settled = (record: RunRecord): boolean => {
   if (record.state !== "finished") return false
   return record.collection.state === "collected" ? publicationIsClosed(record) : storeRemovedAt(record) !== undefined
 }
-
-export const redactedSentence = (failure: unknown): string =>
-  redactText(sentenceOf(failure), environmentSecrets()).text
 
 const credentialVariablesOf = (config: Config): ReadonlyArray<string> =>
   CREDENTIAL_SOURCES.flatMap((source) => {

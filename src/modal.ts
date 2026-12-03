@@ -45,6 +45,7 @@ import {
   workerBundleMissing
 } from "./executor"
 import { failInSystemWords, type FileSystemFailure, isFile, sha256OfFile, textWithByteOrderMarkKept } from "./files"
+import { redactedSentence } from "./redaction"
 import { sentenceOf } from "./thrown"
 import { type ExecutorRecord, isRunId, type RunRecord } from "./types"
 
@@ -987,8 +988,9 @@ export const makeModalExecutor = Effect.gen(function*() {
         records.push(found.value.success)
         continue
       }
-      failures.push({ store: name, reason: found.value.failure })
-      yield* Console.error(`Skipped Modal Volume ${name}: ${found.value.failure}`)
+      const reason = redactedSentence(found.value.failure)
+      failures.push({ store: name, reason })
+      yield* Console.error(`Skipped Modal Volume ${name}: ${reason}`)
     }
     return { records, failures }
   }, asExecutorFailure)

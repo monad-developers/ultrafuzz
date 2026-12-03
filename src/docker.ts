@@ -40,6 +40,7 @@ import {
   workerBundleMissing
 } from "./executor"
 import { BYTES_PER_MEBIBYTE, failInSystemWords, isFile, sizeOfRegularFile, textWithByteOrderMarkKept } from "./files"
+import { redactedSentence } from "./redaction"
 import { checked, type ExecutorRecord, type ExecutorResources, isRunId, RunId, RunRecord } from "./types"
 
 const RUN_ID_LABEL = "ultrafuzz.run"
@@ -609,8 +610,9 @@ export const dockerExecutor = Effect.gen(function*() {
         records.push(found.success)
         continue
       }
-      failures.push({ store: volume, reason: found.failure })
-      yield* Console.error(`Skipped Docker volume ${volume}: ${found.failure}`)
+      const reason = redactedSentence(found.failure)
+      failures.push({ store: volume, reason })
+      yield* Console.error(`Skipped Docker volume ${volume}: ${reason}`)
     }
     return { records, failures }
   }, failInSystemWords, Effect.mapError((cause) => new ExecutorFailure({ cause })))

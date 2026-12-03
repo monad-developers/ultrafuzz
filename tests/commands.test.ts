@@ -22,6 +22,7 @@ import {
   writeRecord
 } from "./support/commands"
 import * as it from "./support/effect"
+import { withEnvironment } from "./support/host-tools"
 import { heldByAnotherProcess } from "./support/lock-holder"
 import { mergedResultsDiffer } from "./support/publication"
 import { stopOn } from "./support/stop"
@@ -1197,6 +1198,23 @@ live("recover without a run, a failure or a conflict prints one line, and its JS
     expect(yield* cli(home, "recover")).toEqual({ code: 0, err: "", out: "No recoverable runs found.\n" })
     expect(yield* cli(home, "recover", "--json")).toEqual({ code: 0, err: "", out: '{"schema":"ultrafuzz.recover.v2","runs":[],"failures":[],"conflicts":[]}\n' })
   }).pipe(Effect.provide(executorThat({ recoverRecords: () => Effect.succeed({ records: [], failures: [] }) }))))
+
+const NAME_OF_A_HOST_CREDENTIAL = "ULTRAFUZZ_COMMANDS_TEST_HOST_TOKEN"
+
+const HOST_SECRET = "host-secret-of-the-recover-test"
+
+const refusedStore = { store: `ultrafuzz-${id}`, reason: `Error response from daemon: access denied for ${HOST_SECRET}` }
+
+live("recover replaces a secret of the host in the reason that an executor gives for a store that it could not use, before the reason is in the JSON line", () =>
+  Effect.gen(function*() {
+    yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+    const home = yield* workspace
+    const recovered = yield* cli(home, "recover", "--json")
+    expect([recovered.code, recovered.err]).toEqual([0, ""])
+    expect(recovered.out).toBe(
+      `{"schema":"ultrafuzz.recover.v2","runs":[],"failures":[{"executor":"docker","store":"ultrafuzz-${id}","reason":"Error response from daemon: access denied for [REDACTED]"}],"conflicts":[]}\n`
+    )
+  }).pipe(Effect.provide(executorThat({ recoverRecords: () => Effect.succeed({ records: [], failures: [refusedStore] }) }))))
 
 live("recover in a workspace with one executor fails with the sentence of that executor when it cannot be read, with and without its name, and writes no record", () =>
   Effect.gen(function*() {
