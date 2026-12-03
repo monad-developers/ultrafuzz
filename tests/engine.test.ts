@@ -650,7 +650,7 @@ timed("a recovered run whose stored record names one repository as its source an
     cloud.records.set(run.id, { ...stored, source: { ...stored.source, repository: source } })
     yield* fs.remove(join(home, "runs", run.id), { recursive: true })
     const recovered = yield* engine.recover({ id: run.id })
-    expect(recovered.map((record) => [record.source.repository, record.publication.repository, record.publication.state])).toEqual([[source, "owner/private-results", "pending"]])
+    expect(recovered.runs.map((record) => [record.source.repository, record.publication.repository, record.publication.state])).toEqual([[source, "owner/private-results", "pending"]])
     const sentence =
       `Results repository owner/private-results is the audited repository of this run (${source}). Nothing was published. Set results_repository in ultrafuzz.toml to another private repository and launch again.`
     for (const attempt of ["first", "retry"]) {
