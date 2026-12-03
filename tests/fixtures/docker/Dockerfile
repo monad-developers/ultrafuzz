@@ -116,7 +116,7 @@ echo '{"type":"system","session_id":"'"$session"'"}'
   echo
   echo "Harness: claude-code"
   echo "Credential variables: $(env | cut -d= -f1 | grep -E 'API_KEY|TOKEN|SECRET|AUTH' | sort | tr '\n' ' ' | sed 's/ $//')"
-  echo "Length of the key: $(printf '%s' "$ANTHROPIC_API_KEY" | wc -c | tr -d ' ')"
+  echo "Length of the key: $(printf '%s' "${ANTHROPIC_API_KEY:-$CLAUDE_CODE_OAUTH_TOKEN}" | wc -c | tr -d ' ')"
   echo "Base address: ${ANTHROPIC_BASE_URL:-none}"
   echo "Arguments: $*"
 } > "$raw/report.md"

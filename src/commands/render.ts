@@ -44,6 +44,13 @@ const cleanupLine = (cleanup: RunRecord["cleanup"]): ReadonlyArray<string> => {
 const routeLine = (harness: Partial<RunRecord["harness"]> | undefined): ReadonlyArray<string> =>
   harness?.provider === undefined || harness.auth === undefined ? [] : [`Model route: ${harness.provider}, ${harness.auth}`]
 
+const SMALLEST_AMOUNT_SHOWN = 0.01
+
+const estimateOf = (cost: number): string => cost < SMALLEST_AMOUNT_SHOWN / 2 ? `< $${SMALLEST_AMOUNT_SHOWN}` : `≈ $${cost.toFixed(2)}`
+
+const costLine = (run: RunRecord): ReadonlyArray<string> =>
+  run.harness?.auth === "subscription" && run.usage.cost_usd ? [`Cost: ${estimateOf(run.usage.cost_usd)} (subscription estimate)`] : []
+
 const detailLines = (run: RunRecord, afterSummary: ReadonlyArray<string>): string => {
   const mergedBefore = notPublishedAgainReason(run.publication)
   return [
@@ -62,7 +69,7 @@ const detailLines = (run: RunRecord, afterSummary: ReadonlyArray<string>): strin
 
 export const runDetailLines = (run: RunRecord): string => detailLines(run, [])
 
-export const statusLines = (run: RunRecord): string => detailLines(run, routeLine(run.harness))
+export const statusLines = (run: RunRecord): string => detailLines(run, [...routeLine(run.harness), ...costLine(run)])
 
 export const outcomeFields = (run: RunRecord) => ({
   id: run.id,

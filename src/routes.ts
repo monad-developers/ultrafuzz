@@ -14,11 +14,15 @@ export interface Credential {
   readonly value: string
 }
 
+export type CredentialSource =
+  | { readonly table: Provider; readonly key: "key_env" }
+  | { readonly table: "anthropic"; readonly key: "token_env" }
+
 export interface Route {
   readonly harness: Harness
   readonly provider: Provider
   readonly auth: AuthMode
-  readonly source: { readonly table: Provider; readonly key: "key_env" }
+  readonly source: CredentialSource
   readonly variable: string
   readonly credential: string
 }
@@ -47,8 +51,18 @@ const ROUTES: ReadonlyArray<Route> = [
     source: { table: "anthropic", key: "key_env" },
     variable: "ANTHROPIC_API_KEY",
     credential: "an Anthropic API key"
+  },
+  {
+    harness: "claude-code",
+    provider: "anthropic",
+    auth: "subscription",
+    source: { table: "anthropic", key: "token_env" },
+    variable: "CLAUDE_CODE_OAUTH_TOKEN",
+    credential: "a token from claude setup-token"
   }
 ]
+
+export const CREDENTIAL_SOURCES: ReadonlyArray<CredentialSource> = ROUTES.map((route) => route.source)
 
 export const routeOf = (selected: { readonly harness: Harness; readonly auth?: AuthMode | undefined }): Result.Result<Route, string> => {
   const auth = selected.auth ?? AUTH_WHEN_OMITTED

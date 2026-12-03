@@ -6,17 +6,17 @@ import * as it from "./support/effect"
 it.live("an accounting event of an unexpected shape counts as unknown and does not end the worker", () =>
   Effect.sync(() => {
     const unknownTotals = { input_tokens: null, output_tokens: null, cost_usd: null }
-    expect(usageFromEvents("opencode", [{ type: "step_finish" }, { type: "step_finish", part: "text" }])).toEqual({
+    expect(usageFromEvents({ name: "opencode" }, [{ type: "step_finish" }, { type: "step_finish", part: "text" }])).toEqual({
       ...unknownTotals,
       cost_provenance: "OpenCode completed lead step_finish.cost; estimate, subagents may be absent"
     })
-    expect(usageFromEvents("claude-code", [{ type: "result", modelUsage: { "vendor/model": null }, total_cost_usd: 1 }])).toEqual({
+    expect(usageFromEvents({ name: "claude-code" }, [{ type: "result", modelUsage: { "vendor/model": null }, total_cost_usd: 1 }])).toEqual({
       input_tokens: null,
       output_tokens: null,
       cost_usd: 1,
       cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate"
     })
-    expect(usageFromEvents("codex", [{ type: "turn.completed", usage: null }])).toEqual({
+    expect(usageFromEvents({ name: "codex" }, [{ type: "turn.completed", usage: null }])).toEqual({
       ...unknownTotals,
       cost_provenance: "Codex completed lead turns; cost unavailable without catalog pricing; subagents may be absent"
     })
@@ -24,7 +24,7 @@ it.live("an accounting event of an unexpected shape counts as unknown and does n
 
 it.live("the tokens of an OpenCode run include the cached and the reasoning tokens", () =>
   Effect.sync(() => {
-    const usage = usageFromEvents("opencode", [
+    const usage = usageFromEvents({ name: "opencode" }, [
       { type: "step_finish", part: { id: "step", cost: 0.1, tokens: { input: 10, output: 20, reasoning: 30, cache: { read: 40, write: 50 } } } }
     ])
     expect([usage.input_tokens, usage.output_tokens, usage.cost_usd]).toEqual([100, 50, 0.1])
@@ -32,11 +32,50 @@ it.live("the tokens of an OpenCode run include the cached and the reasoning toke
 
 it.live("the cost of a resumed Claude Code session is its last cumulative cost, not the sum of its results", () =>
   Effect.sync(() => {
-    const usage = usageFromEvents("claude-code", [
+    const usage = usageFromEvents({ name: "claude-code" }, [
       { type: "result", session_id: "same", total_cost_usd: 2, usage: { input_tokens: 4, output_tokens: 2 } },
       { type: "result", session_id: "same", total_cost_usd: 3, usage: { input_tokens: 6, output_tokens: 3 } }
     ])
     expect(usage.cost_usd).toBe(3)
+  }))
+
+const CLAUDE_RESULTS = [
+  { type: "result", session_id: "lead", total_cost_usd: 1.25, usage: { input_tokens: 6, output_tokens: 3 } },
+  { type: "result", session_id: "other", total_cost_usd: 0.5, usage: { input_tokens: 4, output_tokens: 1 } }
+]
+
+const CLAUDE_ESTIMATE = "Claude Code latest cumulative result.total_cost_usd per session; estimate"
+
+it.live("the cost of a Claude Code run on a subscription is kept, never zero, and its source says first that it is a token-price estimate and no charge", () =>
+  Effect.sync(() => {
+    expect(usageFromEvents({ name: "claude-code", auth: "subscription" }, CLAUDE_RESULTS)).toEqual({
+      input_tokens: 10,
+      output_tokens: 4,
+      cost_usd: 1.75,
+      cost_provenance: `Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. ${CLAUDE_ESTIMATE}`
+    })
+    const withoutACost = usageFromEvents({ name: "claude-code", auth: "subscription" }, [{ type: "result", session_id: "lead", usage: { input_tokens: 6, output_tokens: 3 } }])
+    expect([withoutACost.cost_usd, withoutACost.cost_provenance]).toEqual([
+      null,
+      `Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. ${CLAUDE_ESTIMATE}`
+    ])
+    expect(usageFromEvents({ name: "claude-code", auth: "subscription" }, [{ type: "result", session_id: "lead", total_cost_usd: 0, usage: { input_tokens: 6, output_tokens: 3 } }])).toEqual({
+      input_tokens: 6,
+      output_tokens: 3,
+      cost_usd: null,
+      cost_provenance:
+        "Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. Claude Code reported a cost of zero, which is recorded as unknown"
+    })
+    expect(usageFromEvents({ name: "claude-code", auth: "api-key" }, [{ type: "result", session_id: "lead", total_cost_usd: 0 }]).cost_usd).toBe(0)
+    expect(usageFromEvents({ name: "claude-code", auth: "subscription" }, [])).toEqual({ input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unavailable" })
+  }))
+
+it.live("the cost of a Claude Code run with an API key, or of a record without an auth mode, keeps its source as it was", () =>
+  Effect.sync(() => {
+    const expected = { input_tokens: 10, output_tokens: 4, cost_usd: 1.75, cost_provenance: CLAUDE_ESTIMATE }
+    expect(usageFromEvents({ name: "claude-code", auth: "api-key" }, CLAUDE_RESULTS)).toEqual(expected)
+    expect(usageFromEvents({ name: "claude-code" }, CLAUDE_RESULTS)).toEqual(expected)
+    expect(usageFromEvents({ name: "claude-code", auth: undefined }, CLAUDE_RESULTS)).toEqual(expected)
   }))
 
 it.live("a profile may set the knobs of its harness, and not the routing, a credential or a home", () =>
