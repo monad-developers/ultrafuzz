@@ -6,6 +6,7 @@ import { remembered } from "../src/automatic-cleanup"
 import { HostEnvironment } from "../src/engine"
 import { WorkspaceHome } from "../src/home"
 import { HostTimerFailure } from "../src/host-timer"
+import { lock, registryPolicy } from "../src/lock"
 import { Operator } from "../src/operator"
 import { exitCode, Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
@@ -406,4 +407,40 @@ live("an interruption while the timer is installed or removed does not cut the c
       expect(changed).toEqual([action])
       expect(yield* decisionOf(home)).toMatchObject({ decision, timer: action === "install" ? { kind: "systemd-user", unit: UNIT } : null })
     }
+  }))
+
+live("a launch that found no decision, and for which another command wrote one before it got the lock, reads the decision again and asks nothing", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspaceWithSource
+    const { answering, layer: platform, seen } = host()
+    const reads = { ofDecision: 0 }
+    const writtenAfterTheFirstRead = FileSystem.FileSystem.of({
+      ...fs,
+      readFileString: (path, encoding) =>
+        path === decisionFile(home) && ++reads.ofDecision === 1
+          ? Effect.onExit(fs.readFileString(path, encoding), () =>
+            Effect.orDie(fs.writeFileString(path, JSON.stringify({ schema: "ultrafuzz.automatic-cleanup.v2", decision: "accepted", decided_at: "2026-11-01T00:00:00.000Z", timer: null }))))
+          : fs.readFileString(path, encoding)
+    })
+    const launched = yield* launchAs({ home, operator: answering(Effect.succeed("no")), platform }).pipe(Effect.provideService(FileSystem.FileSystem, writtenAfterTheFirstRead))
+    expect(launched).toEqual({ code: 0, out: LAUNCHED_AS_TEXT, err: "" })
+    expect([seen.questions, seen.removals, reads.ofDecision]).toEqual([[], [], 2])
+    expect(yield* decisionOf(home)).toMatchObject({ decision: "accepted", decided_at: "2026-11-01T00:00:00.000Z" })
+  }))
+
+live("cleanup --timer install and remove take the lock of the decision: while another command holds it, each fails with a sentence and code 1 and changes nothing", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const { layer: platform, seen } = host()
+    const invocation = { home, operator: WITHOUT_TERMINAL, platform }
+    const busy = "Another command works on the decision about automatic cleanup. Try again when it has ended."
+    yield* Effect.scoped(Effect.gen(function*() {
+      yield* lock(decisionFile(home), registryPolicy)
+      expect(yield* cliAs(invocation, "cleanup", "--timer", "install")).toEqual(refusal(busy))
+      expect(yield* cliAs(invocation, "cleanup", "--timer", "remove", "--json")).toEqual(refusalAsJson(busy))
+    }))
+    expect([seen.installs, seen.removals, yield* decisionOf(home)]).toEqual([[], [], "no decision file"])
+    expect((yield* cliAs(invocation, "cleanup", "--timer", "install")).code).toBe(0)
+    expect(seen.installs).toEqual([home])
   }))
