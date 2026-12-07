@@ -38,6 +38,7 @@ const ENVIRONMENT = {
 }
 const TESTS_OF_THIS_FILE = 10
 const NAME_OF_A_CREDENTIAL = /API_KEY|TOKEN|SECRET|AUTH/
+const KEY_LEFT_BY_THE_HARNESS = "raw/notes/key.txt"
 const MINUTE = 60_000
 
 const launched: Array<string> = []
@@ -244,8 +245,15 @@ integration("a run on a real public target ends with a local report and no publi
     expect(yield* fs.readFileString(join(home, "runs", run.id, "collected/raw/sessions/ses_dockertest.json"))).toContain('"type":"step-finish"')
     expect(done.omitted.map((item) => item.path).filter((path) => path.startsWith("raw/sessions"))).toEqual([])
     expect(yield* filesThatHoldTheKey(join(home, "runs", run.id))).toEqual([])
+    expect(yield* fs.readFileString(join(home, "runs", run.id, "collected", KEY_LEFT_BY_THE_HARNESS))).toBe("[REDACTED]\n")
+    expect(done.error).toBeUndefined()
+    expect(done.redactions).toBeGreaterThanOrEqual(1)
     expect(yield* inspect("container", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name)).toBe("exited 0")
     expect(yield* inspect("volume", "inspect", "--format", "{{.Name}}", name)).toBe(name)
+    const image = yield* inspect("container", "inspect", "--format", "{{.Image}}", name)
+    const inTheStore = `/run-data/outputs/${KEY_LEFT_BY_THE_HARNESS}`
+    const ownerAndMode = yield* inspect("run", "--rm", "--volumes-from", name, "--user", "0:0", "--entrypoint", "stat", image, "--format", "%u:%g %a %n", inTheStore)
+    expect(ownerAndMode).toBe(`10001:10001 640 ${inTheStore}`)
     progress.passed++
   })), 20 * MINUTE)
 

@@ -269,6 +269,9 @@ onModal("a run on a real public target ends with a local report and no publicati
     expect(readFileSync(join(home, "runs", run.id, "collected/raw/sessions/ses_modaltest.json"), "utf8")).toContain('"type":"step-finish"')
     expect(done.omitted.map((item) => item.path).filter((path) => path.startsWith("raw/sessions"))).toEqual([])
     expectNoKey(join(home, "runs", run.id))
+    expect(readFileSync(join(home, "runs", run.id, "collected/raw/notes/key.txt"), "utf8")).toBe("[REDACTED]\n")
+    expect(done.error).toBeUndefined()
+    expect(done.redactions).toBeGreaterThanOrEqual(1)
     expect(yield* exitCodeOf(done)).toBe(0)
     expect(yield* nameOfVolume(run.id)).toBe(run.id)
     progress.passed++
