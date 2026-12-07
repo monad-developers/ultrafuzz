@@ -1,7 +1,10 @@
-import { Effect, Option } from "effect"
+import { Effect, type FileSystem, Option } from "effect"
 import { Argument, Command, Flag } from "effect/cli"
+import { offeredOnce } from "../automatic-cleanup"
 import { Engine } from "../engine"
-import { emit } from "../output"
+import type { WorkspaceHome } from "../home"
+import type { HostTimer } from "../host-timer"
+import { emit, type OutputFormatInUse } from "../output"
 import { EXECUTORS, HARNESSES, type LaunchOptions } from "../types"
 import { ArgumentRefused, executorName, harnessName, launchInput, launchInputsOfFile, positiveInteger } from "./arguments"
 import { summaryLine } from "./render"
@@ -64,7 +67,8 @@ const launchRun = Effect.fn("Commands.launch")(function*(given: LaunchArguments)
     timeout_seconds: Option.getOrUndefined(yield* positiveInteger("--timeout", given.timeout)),
     ...(inputs.length > 0 ? { inputs } : {})
   }
-  const run = yield* engine.launch(options)
+  const askedFrom = yield* Effect.context<HostTimer | FileSystem.FileSystem | WorkspaceHome | OutputFormatInUse>()
+  const run = yield* engine.launch(options, Effect.provideContext(offeredOnce, askedFrom))
   yield* emit({
     command: "launch",
     fields: {

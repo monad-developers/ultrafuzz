@@ -52,6 +52,8 @@ export class ExecutorFailure extends Schema.TaggedError<ExecutorFailure>()("Exec
   }
 }
 
+export class CredentialsNotFound extends Schema.TaggedError<CredentialsNotFound>()("CredentialsNotFound", { message: Schema.String }) {}
+
 export class ExecutorRefused extends Schema.TaggedError<ExecutorRefused>()("ExecutorRefused", { message: Schema.String }) {}
 
 const refused = (message: string): ExecutorRefused => new ExecutorRefused({ message })

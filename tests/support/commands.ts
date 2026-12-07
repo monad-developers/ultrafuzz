@@ -4,6 +4,8 @@ import { Cause, Console, Effect, Exit, FileSystem, Layer } from "effect"
 import { TestConsole } from "effect/testing"
 import { commandLine } from "../../src/command-line"
 import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchUnconfirmed } from "../../src/executor"
+import { HostTimer } from "../../src/host-timer"
+import { Operator } from "../../src/operator"
 import { PublicationFailed, Publisher } from "../../src/publish"
 import { ProcessExit } from "../../src/runtime"
 import type { RunRecord } from "../../src/types"
@@ -58,8 +60,17 @@ export const publisherThat = (publish: Publisher["Service"]["publish"]): Layer.L
 
 export const publicationFails = (message: string) => Effect.fail(new PublicationFailed({ message }))
 
+const notExpected = (what: string) => Effect.die(new Error(`The test did not expect ${what}.`))
+
+export const timerThat = (answers: Partial<HostTimer["Service"]>): Layer.Layer<HostTimer> =>
+  Layer.succeed(HostTimer, HostTimer.of({ install: () => notExpected("the install of a timer"), remove: () => notExpected("the removal of a timer"), ...answers }))
+
+export const WITHOUT_TERMINAL: Operator = { stdinIsTerminal: false, stderrIsTerminal: false, inCi: false, answer: () => notExpected("a question to the operator") }
+
 export const hostOfCommandTests = Layer.mergeAll(
   BunFileSystem.layer,
+  timerThat({}),
+  Layer.succeed(Operator, WITHOUT_TERMINAL),
   gitOfThisMachine,
   executorThat({}),
   publisherThat(() => publicationFails("The publisher must not run")),

@@ -1,7 +1,7 @@
 import { join } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Option, Result } from "effect"
 import { Workspace } from "./config"
-import { ExecutorRegistry, NO_RECORDED_VOLUME_ID, type RemovedResource, type StoreIdentity } from "./executor"
+import { CredentialsNotFound, ExecutorFailure, ExecutorRegistry, NO_RECORDED_VOLUME_ID, type RemovedResource, type StoreIdentity } from "./executor"
 import { failInSystemWords, type FileSystemFailure, ifPresent } from "./files"
 import { WorkspaceHome } from "./home"
 import { neverReachedExecutor, nowIso, redactedSentence } from "./reconciler"
@@ -16,6 +16,7 @@ const NO_END_TIME = "no end time"
 const RUNTIME_STILL_RUNS = "the runtime still runs"
 const ACTIVE_AGAIN = "the run is active again"
 const ENDED_AGAIN = "the run ended again, and it is not old enough"
+const NO_CREDENTIALS = "the credentials of the executor were not found"
 
 type Cleanup = NonNullable<RunRecord["cleanup"]>
 
@@ -96,6 +97,8 @@ const ABSENT: Attempt = { store: null, outcome: "absent", resources: [] }
 
 const failed = (failure: unknown): Attempt => ({ store: null, outcome: "failed", resources: [], error: redactedSentence(failure) })
 
+const foundNoCredentials = (failure: unknown): boolean => failure instanceof ExecutorFailure && failure.cause instanceof CredentialsNotFound
+
 const changedSinceSelection = (record: RunRecord, verdict: Exclude<Verdict, { readonly _tag: "OldEnough" }>): Attempt => {
   switch (verdict._tag) {
     case "NoStoreToRemove":
@@ -139,8 +142,15 @@ const blockOf = (attempt: Attempt, written: { readonly at: string; readonly days
   ...(attempt.error === undefined ? {} : { error: attempt.error })
 })
 
+interface CleanupRequest {
+  readonly dryRun: boolean
+  readonly executor?: ExecutorName | undefined
+  readonly attempted?: Set<string> | undefined
+  readonly stopRequested?: Effect.Effect<boolean> | undefined
+}
+
 export class Retention extends Context.Service<Retention, {
-  readonly cleanup: (request: { readonly dryRun: boolean; readonly executor?: ExecutorName | undefined }) => Effect.Effect<CleanupResult, FileSystemFailure>
+  readonly cleanup: (request: CleanupRequest) => Effect.Effect<CleanupResult, FileSystemFailure>
 }>()("ultrafuzz/Retention") {
   static readonly layer = Layer.effect(
     Retention,
@@ -156,10 +166,11 @@ export class Retention extends Context.Service<Retention, {
         (names) => Option.getOrElse(names, () => []).filter((name) => isRunId(name)).sort()
       ).pipe(failInSystemWords)
 
-      const usableRecord = Effect.fn("Retention.usableRecord")(function*(id: string) {
+      const usableRecord = Effect.fn("Retention.usableRecord")(function*(id: string, attempted?: Set<string>) {
         const read = yield* Effect.result(registry.read(id))
         if (Result.isSuccess(read)) return Option.some(read.success)
         if (read.failure._tag !== "RunNotFound") {
+          attempted?.add(id)
           yield* Console.error(`Run ${id}: the record cannot be read (${redactedSentence(read.failure)}). Cleanup does not work on this run.`)
         }
         return Option.none<RunRecord>()
@@ -190,7 +201,7 @@ export class Retention extends Context.Service<Retention, {
         const verdict = verdictOf(record, policy)
         if (verdict._tag !== "OldEnough") return changedSinceSelection(record, verdict)
         const looked = yield* Effect.result(defectAsFailure(lookBeforeRemoval(record)))
-        if (Result.isFailure(looked)) return yield* written(id, failed(looked.failure))
+        if (Result.isFailure(looked)) return foundNoCredentials(looked.failure) ? kept(NO_CREDENTIALS) : yield* written(id, failed(looked.failure))
         if (looked.success._tag === "Left") return looked.success.attempt
         const { executor, expected } = looked.success
         return yield* Effect.uninterruptible(Effect.gen(function*() {
@@ -205,15 +216,18 @@ export class Retention extends Context.Service<Retention, {
         if (looked._tag === "Left") return looked.attempt
         const removable: Attempt = { store: identityOf(looked.expected), outcome: "would-delete", resources: [] }
         return removable
-      }, (looking) => Effect.catch(defectAsFailure(looking), (failure) => Effect.succeed(failed(failure))))
+      }, (looking) => Effect.catch(defectAsFailure(looking), (failure) => Effect.succeed(foundNoCredentials(failure) ? kept(NO_CREDENTIALS) : failed(failure))))
 
-      const cleanup = Effect.fn("Retention.cleanup")(function*(request: { readonly dryRun: boolean; readonly executor?: ExecutorName | undefined }) {
+      const cleanup = Effect.fn("Retention.cleanup")(function*(request: CleanupRequest) {
         const at = yield* DateTime.now
         const policy: Policy = { now: DateTime.toEpochMillis(at), days }
         const selected: Array<CleanedRun> = []
         const counted = { notOldEnough: 0 }
+        const withoutCredentials = new Set<ExecutorName>()
         for (const id of yield* runIdsOldestFirst) {
-          const read = yield* usableRecord(id)
+          if (request.attempted?.has(id)) continue
+          if (request.stopRequested !== undefined && (yield* request.stopRequested)) break
+          const read = yield* usableRecord(id, request.attempted)
           if (Option.isNone(read) || (request.executor !== undefined && read.value.executor.name !== request.executor)) continue
           const record = read.value
           const verdict = verdictOf(record, policy)
@@ -222,9 +236,17 @@ export class Retention extends Context.Service<Retention, {
             counted.notOldEnough++
             continue
           }
+          const { name } = record.executor
           const attempt = verdict._tag === "Kept"
             ? kept(verdict.reason)
+            : withoutCredentials.has(name)
+            ? kept(NO_CREDENTIALS)
             : yield* (request.dryRun ? lookedAt(record) : removedUnderLock(id, policy))
+          if (attempt.reason === NO_CREDENTIALS && !withoutCredentials.has(name)) {
+            withoutCredentials.add(name)
+            yield* Console.error(`The credentials of the ${name} executor were not found. Cleanup leaves the runs of that executor as they are.`)
+          }
+          request.attempted?.add(id)
           selected.push(cleanedRun(record, { now: policy.now, attempt }))
         }
         const result: CleanupResult = {

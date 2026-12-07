@@ -1,6 +1,6 @@
 # Executors
 
-This page describes the two executors, Docker and Modal: what a run uses on each, what stays there afterwards and how to remove it, by hand or with `cleanup`.
+This page describes the two executors, Docker and Modal: what a run uses on each, what stays there afterwards and how to remove it, by hand, with `cleanup` or with automatic cleanup.
 
 A run keeps the executor that it was launched on. `status`, `wait`, `collect` and `cancel` use the executor in the run record.
 
@@ -11,7 +11,7 @@ Each run has one detached container and one named volume. Both are named `ultraf
 Read these points before you use it:
 
 - **The key is readable through Docker.** The OpenRouter key is in the environment of the container. Anyone who can use Docker on that machine can read it, for example with `docker inspect`. It stays there after the run ended, until you remove the container. Use a key with a spending limit.
-- **Nothing is deleted automatically.** The container, the volume, the worker image and the local files of every run stay until you remove them. `cleanup` removes the container and the volume of each run that ended longer ago than the retention period ([Cleanup](#cleanup)); it runs only when you start it. The one exception is a launch that failed before its container started: its container and its volume are removed, and the run is recorded as failed with nothing to collect.
+- **Nothing is deleted automatically until you turn that on.** The container, the volume, the worker image and the local files of every run stay until you remove them. `cleanup` removes the container and the volume of each run that ended longer ago than the retention period ([Cleanup](#cleanup)). It runs when you start it, and on its own only after you turned automatic cleanup on ([Automatic cleanup](#automatic-cleanup)). The worker image and the local files are never removed. The one exception is a launch that failed before its container started: its container and its volume are removed, and the run is recorded as failed with nothing to collect.
 - **The first image build takes a long time.** Without `image` under `[docker]`, the first launch builds the package Dockerfile as `ultrafuzz-worker:<hash>`. Later launches use that image again. With `image` set, that image is used as it is, and it is pulled when it is absent.
 - **A run does not survive the host.** The container continues when the command line exits. It does not continue after a host restart or a stop of the Docker daemon. `recover` rebuilds local records from retained volumes. It does not continue an audit.
 
@@ -76,7 +76,7 @@ bun dist/cli.js wait RUN_ID
 
 **A request without an answer.** While a worker runs, a status check looks for the completion record through the worker sandbox. If Modal does not answer such a look in 30 seconds, the command continues without it. The copy of the outputs in a collection has a limit too (see [Result package](results.md)). In both cases the request stays open, and an open request can keep a process alive. So every command ends the process itself when it has printed its result, with its usual exit code. This case has not been seen on a real Modal account.
 
-**What stays on Modal.** One Volume for each run, the app, and the image. Ultrafuzz does not delete them on its own. `cleanup` deletes the Volume of each run that ended longer ago than the retention period ([Cleanup](#cleanup)); it runs only when you start it. The one exception is a launch that failed before its worker sandbox started: its Volume is deleted, and the run is recorded as failed with nothing to collect. The Volume is kept when the request for the worker sandbox ended with a connection error, because Modal can have accepted it. Delete such a Volume by hand when no sandbox with the run ID exists.
+**What stays on Modal.** One Volume for each run, the app, and the image. `cleanup` deletes the Volume of each run that ended longer ago than the retention period ([Cleanup](#cleanup)). It runs when you start it, and on its own only after you turned automatic cleanup on ([Automatic cleanup](#automatic-cleanup)). The app and the image are never deleted. The one exception is a launch that failed before its worker sandbox started: its Volume is deleted, and the run is recorded as failed with nothing to collect. The Volume is kept when the request for the worker sandbox ended with a connection error, because Modal can have accepted it. Delete such a Volume by hand when no sandbox with the run ID exists.
 
 **The Volume is sensitive.** The OpenRouter key enters the sandbox only as a Modal secret, and Ultrafuzz redacts it from the collected outputs. The Volume also holds the harness state (its home directory and its session database) and the workspace. These are not redacted. The harness and its tools have the key in their environment, so a file there can contain it. Delete the Volume after you collected the run.
 
@@ -114,11 +114,44 @@ bun dist/cli.js cleanup --executor docker    # Only the runs of one executor.
 - **What stays.** The local files of a run are never touched: the record, the package and the report under `~/.ultrafuzz/runs/<run-id>/`. Published results are never touched. `cleanup` does not change the state, the status, the end, the collection or the publication of a run.
 - **Only runs of this workspace.** `cleanup` works on the runs in the registry of the workspace, each on the executor in its record, whatever the default executor is now. It does not list the stores at the executor. A store without a local record is found by `recover`, and after that it is a run like every other.
 - **A dry run.** `--dry-run` looks at the store of each old run and prints what a pass would do. It removes nothing, writes nothing and takes no lock. A run that ended without a completion record and whose runtime the executor still has alive is shown as `kept`, as a pass keeps it. A run that ended with a completion record is different: the executor looks at its container or sandbox only at the removal itself, so the dry run shows `would delete` for it also when the pass then keeps it because the container or sandbox still runs.
-- **Outcomes.** `deleted`: the store is gone, and the record gets the time and the resources. `absent`: the executor has no store under the name of the run. Nothing is written then, because other credentials, another Modal environment or another Docker host give the same answer; the run is looked at again at each pass. `kept`: nothing was removed, for the reason on the line: another command works on the run, the container or the sandbox still runs, the record has no end time, or a Modal record has no Volume ID. `failed`: the executor could not be asked, or it refused the removal of one resource. The record gets the error, the next pass tries again, and the exit code is 1.
-- **One executor that cannot be asked** does not stop the pass. Each of its old runs fails with the sentence of that executor, for example that Modal credentials were not found, and the runs of the other executor are handled.
+- **Outcomes.** `deleted`: the store is gone, and the record gets the time and the resources. `absent`: the executor has no store under the name of the run. Nothing is written then, because other credentials, another Modal environment or another Docker host give the same answer; the run is looked at again at each pass. `kept`: nothing was removed, for the reason on the line: another command works on the run, the container or the sandbox still runs, the record has no end time, a Modal record has no Volume ID, or the Modal credentials were not found. `failed`: the executor could not be asked, or it refused the removal of one resource. The record gets the error, the next pass tries again, and the exit code is 1.
+- **One executor that cannot be asked** does not stop the pass. Each of its old runs fails with the sentence of that executor, for example that the Docker daemon does not answer, and the runs of the other executor are handled.
+- **Without Modal credentials** the old runs on Modal are left as they are: each is `kept` with the reason `the credentials of the executor were not found`, nothing is written to its record, and the exit code does not change. One line on stderr says so. The Docker runs are handled.
 - **A run that another command works on** is kept. `cleanup` waits up to 30 seconds for the lock of a run and then goes on with the next one.
 
-Nothing runs `cleanup` for you: there is no timer, and `watch` does not remove anything ([Status](status.md)).
+## Automatic cleanup
+
+Automatic cleanup is off until you turn it on, and it is the same on both executors. While it is off, nothing removes a store on its own, and `cleanup` by hand works as always.
+
+- **The question.** The first `launch` at a terminal asks one time whether the stores of old runs may be removed automatically. `y` or `yes` turns it on, and every other answer, also an empty one, leaves it off. The answer is written to `automatic-cleanup.json` in the workspace, and no later launch asks again. A no also removes a timer that an earlier `cleanup --timer install` left for the workspace, for example when `automatic-cleanup.json` was deleted since. If that removal fails, one line on stderr names the timer unit and the command that disables it: `systemctl --user disable --now NAME.timer`. Run that command then. `cleanup --timer remove` does not help at that point when the two unit files are already deleted, because it runs no `systemctl` without them. A launch without a terminal on stdin and on stderr, with `--json`, or with the variable `CI` set asks nothing and writes nothing.
+- **The notice.** While the workspace has no yes, each launch that passed its checks prints one line on stderr, also when the launch then fails at the executor: `Automatic cleanup is off: the stores of runs stay at the executor until ultrafuzz cleanup is run. Turn it on with ultrafuzz cleanup --timer install.`
+- **Without a terminal.** `cleanup --timer install` turns automatic cleanup on, and `cleanup --timer remove` turns it off. Neither asks a question, and neither runs a cleanup pass. Use them also to change the answer later.
+
+```sh
+bun dist/cli.js cleanup --timer install   # Turn automatic cleanup on and install the timer.
+bun dist/cli.js cleanup --timer remove    # Turn it off and remove the timer.
+```
+
+When automatic cleanup is on, two things run the pass of `cleanup`, with the same rules as the command without options: every run of the workspace, on the executor in its record, after the retention period. A run that was not collected loses its store and its report all the same, so collect within the retention period.
+
+- **A timer on the host.** Ultrafuzz installs a systemd timer of your user that runs `cleanup` for the workspace every hour, with a random delay of up to 10 minutes. A run that was missed while the machine was off is made up at the next start of the timer. The timer is two files that Ultrafuzz owns, in `$XDG_CONFIG_HOME/systemd/user/`, or in `~/.config/systemd/user/` without that variable: `ultrafuzz-cleanup-<8 hex digits>.service` and the `.timer` of the same name. The digits come from the path of the workspace, so each workspace has its own timer. The service line holds the path of the `bun` program, the path of the command-line file and the path of the workspace, as they were at the install. It holds no executor name, no environment and no credential. After you moved the checkout, `bun` or the workspace, run `cleanup --timer install` again.
+- **`watch`.** Each cycle of `watch` runs the same pass after it refreshed its runs ([Watch many runs](watch.md)).
+
+See and remove the timer. `cleanup --timer install` prints the name of the timer unit, and `automatic-cleanup.json` holds it as `timer.unit`. `NAME` is that name without the ending `.timer`.
+
+```sh
+systemctl --user list-timers 'ultrafuzz-cleanup-*'   # The timers, with the last and the next run.
+systemctl --user status NAME.service                 # The outcome of the last run.
+journalctl --user -u NAME.service                    # The lines that the runs printed.
+bun dist/cli.js cleanup --timer remove               # Disable the timer and delete both files.
+```
+
+`cleanup --timer remove` runs `systemctl --user disable --now NAME.timer`, deletes the two files and reloads systemd. It deletes the two files also when `systemctl` fails. It then prints one line with the name of the timer unit and with that `systemctl` command, and ends with code 1. Run the command yourself then: a second `cleanup --timer remove` finds no unit file, runs no `systemctl` and says that automatic cleanup is off. A run of the timer ends with code 1 when a removal failed, so systemd then shows the service as failed; the next run tries again.
+
+- **The timer does not have your shell.** It runs with the environment of the systemd user manager. For Modal runs it therefore needs the credentials in `~/.modal.toml`, which `modal token new` writes: `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` of a shell do not reach it. Ultrafuzz never writes a token into a unit or into another file. When the Modal credentials are not found, a pass leaves the old Modal runs as they are, says so in one line, and still removes the stores of the old Docker runs. The pass of `watch` has the environment of the shell that started it, so it is the way for the Modal runs then. In the same way, a Docker host that only a variable of your shell selects is not the Docker host of the timer.
+- **When the timer runs.** A systemd timer of a user runs while the systemd manager of that user runs. On most systems that is while the user is logged in, unless lingering is on for the user. Ultrafuzz does not change that setting.
+- **A host without a systemd user session.** When `systemctl --user` is missing or fails, no timer is installed and no unit file is left. Automatic cleanup is still on: one line says that the timer is not installed, `cleanup --timer install` ends with code 1, and only the pass of `watch` removes stores. There is no other kind of timer.
+- **The decision is not checked against the units.** Ultrafuzz does not notice a unit that was removed by hand. `cleanup --timer install` writes both files again.
 
 ## How the store of a run is removed
 

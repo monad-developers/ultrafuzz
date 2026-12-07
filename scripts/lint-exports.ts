@@ -27,7 +27,7 @@ const exportsThatOnlyTestsImport: Readonly<Record<string, ReadonlyArray<string>>
   "src/github.ts": ["PullRequestCreation"],
   "src/modal.ts": ["ModalFailure", "ModalSettings"],
   "src/output.ts": ["OutputFormat"],
-  "src/subprocess.ts": ["KillGrace", "OutputWrite", "RunOptions"],
+  "src/subprocess.ts": ["KillGrace", "OutputWrite", "RunOptions", "SpawnError"],
   "src/worker.ts": ["WorkerLimits", "deadlines", "runWorker", "splitAtSafeCut", "workerEntry"]
 }
 

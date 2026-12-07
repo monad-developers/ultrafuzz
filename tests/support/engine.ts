@@ -51,7 +51,7 @@ export const engineWith = ({ home, executors, publisher }: Platforms) =>
     Layer.provideMerge(
       Engine.layerOverReconciler,
       Layer.provideMerge(
-        RunReconciler.layer,
+        Layer.merge(RunReconciler.layer, Retention.layer),
         Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer, executors, publisher ?? publisherOfThisMachine, gitOfThisMachine)
       )
     ),
