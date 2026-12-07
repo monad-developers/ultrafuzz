@@ -326,6 +326,39 @@ live("a redaction pass does not write through a link at the name of its temporar
     expect(yield* fs.readFileString(join(source, "c.txt"))).toBe("[REDACTED]\n")
   }))
 
+live("a file that takes the name of the temporary file after the pass cleared that name is not written: the pass fails, and a file that shares its content with that name keeps its bytes", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, source } = yield* collectedOutputs
+    const outside = join(root, "outside.txt")
+    const temporary = join(source, `c.txt.ultrafuzz-redact-${process.pid}.tmp`)
+    yield* fs.writeFileString(join(source, "c.txt"), "known-secret\n")
+    yield* fs.writeFileString(outside, "of another owner\n")
+    const taken = { times: 0 }
+    const takenOnce = (path: string) => Effect.suspend(() => isRedactionTemporary(path) && taken.times++ === 0 ? fs.link(outside, path) : Effect.void)
+    const whereTheNameIsTakenAgain: FileSystem.FileSystem = { ...fs, remove: (path, options) => Effect.tap(fs.remove(path, options), () => takenOnce(path)) }
+    const failure = yield* Effect.flip(Effect.provideService(redactedInPlace(source, ["known-secret"]), FileSystem.FileSystem, whereTheNameIsTakenAgain))
+    expect(failure).toMatchObject({ code: "EEXIST", message: `EEXIST: file already exists, open '${temporary}'` })
+    expect(yield* fs.readFileString(outside)).toBe("of another owner\n")
+    expect(yield* fs.readFileString(join(source, "c.txt"))).toBe("known-secret\n")
+    expect((yield* fs.readDirectory(source)).sort()).toEqual(["c.txt", "prompt.txt", "raw"])
+  }))
+
+live("a file that a link replaces after the pass opened it is not read through the link: the file that was opened is redacted, and the file behind the link stays", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, source } = yield* collectedOutputs
+    const outside = join(root, "outside.txt")
+    yield* fs.writeFileString(outside, "another known-secret in a file of another owner\n")
+    yield* fs.writeFileString(join(source, "c.txt"), "key = known-secret\n")
+    const beforeTheRead = linkOnceInPlaceOf(fs, { path: join(source, "c.txt"), target: outside })
+    const whereTheFileChanges: FileSystem.FileSystem = { ...fs, readFile: (path) => Effect.andThen(beforeTheRead, fs.readFile(path)) }
+    expect(yield* Effect.provideService(redactedInPlace(source, ["known-secret"]), FileSystem.FileSystem, whereTheFileChanges)).toBe(1)
+    expect(yield* fs.readFileString(outside)).toBe("another known-secret in a file of another owner\n")
+    expect(yield* fs.readFileString(join(source, "c.txt"))).toBe("key = [REDACTED]\n")
+    expect((yield* fs.readDirectory(source)).sort()).toEqual(["c.txt", "c.txt.moved", "prompt.txt", "raw"])
+  }))
+
 live("a redaction pass does not follow a symbolic link to a file outside the directory", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
