@@ -271,6 +271,25 @@ const stoppedBeforeTheThirdFile = Effect.gen(function*() {
   return { source, redacted, before, after: yield* inodes }
 })
 
+live("a redaction pass tells its caller the path and the count of each file that it replaced, and nothing for a file that it left", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source } = yield* collectedOutputs
+    yield* fs.writeFileString(join(source, "prompt.txt"), "Use known-secret to read the fork.\nThen forget known-secret.\n")
+    yield* fs.writeFileString(join(source, "raw/notes.txt"), "known-secret\n")
+    const replaced: Array<readonly [string, number]> = []
+    const all = yield* redactDirectory({
+      root: source,
+      secrets: ["known-secret"],
+      stopBeforeNextFile: Effect.succeed(false),
+      onReplaced: (path, count) => {
+        replaced.push([path, count])
+      }
+    })
+    expect(replaced).toEqual([["prompt.txt", 2], ["raw/notes.txt", 1]])
+    expect(all).toBe(3)
+  }))
+
 live("a redaction pass that is told to stop before a file redacts the files before it and leaves that file and the later ones as they are", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

@@ -1491,6 +1491,22 @@ live("a full recover reports a record that cannot be used, a store without a rec
     expect(docker.containers.size).toBe(0)
   }))
 
+const NAME_OF_A_HOST_CREDENTIAL = "ULTRAFUZZ_DOCKER_TEST_HOST_TOKEN"
+
+const HOST_SECRET = "host-secret-of-the-recover-test"
+
+live("a full recover replaces a secret of the host in the reason of a store that Docker could not read, in the line on stderr and in the failure that it returns", () =>
+  Effect.gen(function*() {
+    yield* withEnvironment({ [NAME_OF_A_HOST_CREDENTIAL]: HOST_SECRET })
+    const { docker, executor } = yield* dockerHost()
+    docker.volumes.set(NAME, RUN)
+    docker.scripts.set("cp", exits({ code: 1, stderr: `Error response from daemon: access denied for ${HOST_SECRET}` }))
+    const scan = yield* errorLinesOf(executor.recoverRecords({ config }))
+    const reason = "docker cp failed (exit 1): Error response from daemon: access denied for [REDACTED]"
+    expect(scan.result).toEqual({ records: [], failures: [{ store: NAME, reason }] })
+    expect(scan.lines).toEqual([`Skipped Docker volume ${NAME}: ${reason}`])
+  }))
+
 live("recover for one run reports a store without a record and a record of another store, and fails for a record that cannot be used and for a store that Docker could not read", () =>
   Effect.gen(function*() {
     const { docker, executor } = yield* dockerHost()

@@ -6,7 +6,7 @@ This page gives the rules of the command line that no name in the code states. [
 
 `src/command-line.ts` holds the command tree of `effect/cli` and the function that runs it on an argument list. Each command is one module under `src/commands/`. A module declares the arguments and options of its command with their help text, and its handler.
 
-A command provides its own services. `init` and `profiles` get the workspace services. The other commands get the engine on top of them. The engine reads the configuration when it is built. So `init` works in a directory without a configuration, and for the other commands an invalid configuration is reported before the checks of the handler. A wrong argument that the parser finds is reported before both.
+A command provides its own services. `init` and `profiles` get the workspace services. `cleanup` gets the retention service on top of them, and not the engine. The other commands get the engine on top of them, and the layer of the engine holds the retention service for the cleanup pass of `watch`. The engine and the retention service read the configuration when they are built. So `init` works in a directory without a configuration, and for the other commands an invalid configuration is reported before the checks of the handler. A wrong argument that the parser finds is reported before both.
 
 The executors, the publisher, the source staging, the output package and the file system are not provided by the tree. `src/application.ts` has those of this machine, and `src/cli.ts` gives them to the tree. The tests provide fakes.
 

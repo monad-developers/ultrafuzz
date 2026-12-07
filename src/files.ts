@@ -86,6 +86,12 @@ export const directoryHeldOpen = Effect.fn("Files.directoryHeldOpen")(function*(
   return `/proc/self/fd/${descriptor}`
 })
 
+export const namedByItsPath = (path: string, below: string) => (failure: FileSystemFailure): FileSystemFailure => {
+  if (!failure.reason.includes(below)) return failure
+  const reason = failure.reason.replaceAll(below, path)
+  return new FileSystemFailure({ reason, code: failure.code, cause: new Error(reason) })
+}
+
 export const regularFileHeldOpen = Effect.fn("Files.regularFileHeldOpen")(function*(path: string) {
   const descriptor = yield* descriptorHeldOpen(path, FILE_ITSELF_WITHOUT_A_WAIT)
   const opened = yield* Effect.try({ try: () => fstatSync(descriptor), catch: inWordsOfTheSystem })

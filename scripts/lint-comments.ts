@@ -28,36 +28,113 @@ const toEndOfLine = (line: Line, column: number): Span => ({ start: line.start +
 
 const WORD_BREAK_OF_SHELL = /[\s;|&(]/
 
-const HEREDOC = /<<-?\s*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1/g
+const HEREDOC = /(?<!<)<<(?!<)-?\s*(["']?)([A-Za-z_][A-Za-z0-9_]*)\1(?=$|[\s;&|<>()])/g
 
-const ARITHMETIC_OPENS = "(("
+interface Place {
+  readonly text: string
+  readonly column: number
+}
 
-const endOfArithmetic = (line: string, opensAt: number): number => {
-  let depth = 0
-  for (let column = opensAt; column < line.length; column++) {
-    if (line[column] === "(") depth++
-    else if (line[column] === ")" && --depth === 0) return column + 1
+interface Bracket {
+  readonly opensAt: (place: Place) => boolean
+  readonly deeper: string
+  readonly closes: string
+}
+
+const opensWith = (opener: string) => ({ text, column }: Place): boolean => text.startsWith(opener, column)
+
+const NAME_THAT_STARTS_A_WORD = /(?:^|[\s;|&(])[A-Za-z_][A-Za-z0-9_]*$/
+
+const BRACKETS_WITHOUT_HEREDOCS: ReadonlyArray<Bracket> = [
+  { opensAt: opensWith("(("), deeper: "(", closes: ")" },
+  { opensAt: opensWith("$["), deeper: "[", closes: "]" },
+  { opensAt: opensWith("${"), deeper: "${", closes: "}" },
+  { opensAt: ({ text, column }) => text[column] === "[" && NAME_THAT_STARTS_A_WORD.test(text.slice(0, column)), deeper: "[", closes: "]" }
+]
+
+interface OpenBracket {
+  readonly form: Bracket
+  readonly depth: number
+}
+
+const afterCharacterOf = ({ form, depth }: OpenBracket, { text, column }: Place): OpenBracket | undefined => {
+  if (text.startsWith(form.closes, column)) return depth > 1 ? { form, depth: depth - 1 } : undefined
+  if (text.startsWith(form.deeper, column)) return { form, depth: depth + 1 }
+  return { form, depth }
+}
+
+const bracketOpenAfter = (place: Place): OpenBracket | undefined => {
+  const form = BRACKETS_WITHOUT_HEREDOCS.find((bracket) => bracket.opensAt(place))
+  return form === undefined ? undefined : afterCharacterOf({ form, depth: 0 }, place)
+}
+
+const delimitersOfHeredocs = (operators: string): ReadonlyArray<string> =>
+  [...operators.matchAll(HEREDOC)].flatMap((match) => match[2] === undefined ? [] : [match[2]])
+
+type Quote = "'" | "\"" | undefined
+
+interface Inside {
+  readonly quote: Quote
+  readonly bracket: OpenBracket | undefined
+}
+
+const INSIDE_NOTHING: Inside = { quote: undefined, bracket: undefined }
+
+const isInsideNothing = ({ quote, bracket }: Inside): boolean => quote === undefined && bracket === undefined
+
+interface StartOfShellLine {
+  readonly from: number
+  readonly inside: Inside
+}
+
+interface ShellLine {
+  readonly comment: number | undefined
+  readonly inside: Inside
+  readonly operators: string
+}
+
+const asNoOperator = (character: string): string => character === "<" ? " " : character
+
+const readShellLine = (text: string, start: StartOfShellLine): ShellLine => {
+  const operators = [text.slice(0, start.from)]
+  let { quote, bracket } = start.inside
+  for (let column = start.from; column < text.length; column++) {
+    const character = text[column] ?? ""
+    if (quote === "'") {
+      if (character === "'") quote = undefined
+      operators.push(asNoOperator(character))
+    } else if (character === "\\") {
+      operators.push(character, asNoOperator(text[++column] ?? ""))
+    } else if (quote === "\"") {
+      if (character === "\"") quote = undefined
+      operators.push(asNoOperator(character))
+    } else if (character === "'" || character === "\"") {
+      quote = character
+      operators.push(character)
+    } else if (character === "#" && column > start.from && WORD_BREAK_OF_SHELL.test(text[column - 1] ?? "")) {
+      return { comment: column, inside: { quote, bracket }, operators: operators.join("") }
+    } else if (bracket === undefined) {
+      bracket = bracketOpenAfter({ text, column })
+      operators.push(character)
+    } else {
+      bracket = afterCharacterOf(bracket, { text, column })
+      operators.push(asNoOperator(character))
+    }
   }
-  return line.length
+  return { comment: undefined, inside: { quote, bracket }, operators: operators.join("") }
 }
-
-const withoutArithmetic = (line: string): string => {
-  const opensAt = line.indexOf(ARITHMETIC_OPENS)
-  if (opensAt < 0) return line
-  return line.slice(0, opensAt) + withoutArithmetic(line.slice(endOfArithmetic(line, opensAt)))
-}
-
-const delimitersOfHeredocs = (line: string): ReadonlyArray<string> =>
-  [...withoutArithmetic(line).matchAll(HEREDOC)].flatMap((match) => match[2] === undefined ? [] : [match[2]])
 
 interface ShellReading {
   readonly heredocs: "read-here" | "left-to-the-caller"
+  readonly shebang: "on-the-first-line" | "nowhere"
 }
 
-const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = { heredocs: "read-here" }): ReadonlyArray<Span> => {
+const AS_A_SCRIPT_FILE: ShellReading = { heredocs: "read-here", shebang: "on-the-first-line" }
+
+const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = AS_A_SCRIPT_FILE): ReadonlyArray<Span> => {
   const found: Array<Span> = []
   const openHeredocs: Array<string> = []
-  let quote: "'" | "\"" | undefined
+  let inside = INSIDE_NOTHING
   lines.forEach((line, index) => {
     const heredoc = openHeredocs[0]
     if (heredoc !== undefined) {
@@ -65,30 +142,27 @@ const shellComments = (lines: ReadonlyArray<Line>, reading: ShellReading = { her
       return
     }
     const first = indentOf(line.text)
-    const isShebang = index === 0 && line.text.startsWith("#!")
+    const isShebang = reading.shebang === "on-the-first-line" && index === 0 && line.text.startsWith("#!")
     if (line.text[first] === "#" && !isShebang) {
       found.push(toEndOfLine(line, first))
-      if (quote === undefined) return
+      if (inside.quote === undefined) return
     }
     if (isShebang) return
-    for (let column = first; column < line.text.length; column++) {
-      const character = line.text[column]
-      if (quote === "'") {
-        if (character === "'") quote = undefined
-      } else if (character === "\\") {
-        column++
-      } else if (quote === "\"") {
-        if (character === "\"") quote = undefined
-      } else if (character === "'" || character === "\"") {
-        quote = character
-      } else if (character === "#" && column > first && WORD_BREAK_OF_SHELL.test(line.text[column - 1] ?? "")) {
-        found.push(toEndOfLine(line, column))
-        return
-      }
-    }
-    if (quote === undefined && reading.heredocs === "read-here") openHeredocs.push(...delimitersOfHeredocs(line.text))
+    const read = readShellLine(line.text, { from: first, inside })
+    inside = read.inside
+    if (read.comment !== undefined) found.push(toEndOfLine(line, read.comment))
+    else if (isInsideNothing(inside) && reading.heredocs === "read-here") openHeredocs.push(...delimitersOfHeredocs(read.operators))
   })
   return found
+}
+
+const heredocsOfInstruction = (instruction: ReadonlyArray<Line>): ReadonlyArray<string> => {
+  let inside = INSIDE_NOTHING
+  return instruction.flatMap((part) => {
+    const read = readShellLine(part.text, { from: indentOf(part.text), inside })
+    inside = read.inside
+    return delimitersOfHeredocs(read.operators)
+  })
 }
 
 const PARSER_DIRECTIVE = /^#\s*(?:syntax|escape|check)\s*=/i
@@ -124,9 +198,9 @@ const dockerfileComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => 
       if (next.text[indentOf(next.text)] === "#") found.push(toEndOfLine(next, indentOf(next.text)))
       else instruction.push(next)
     }
-    if (RUN_INSTRUCTION.test(line.text)) found.push(...shellComments(instruction, { heredocs: "left-to-the-caller" }))
+    if (RUN_INSTRUCTION.test(line.text)) found.push(...shellComments(instruction, { heredocs: "left-to-the-caller", shebang: "nowhere" }))
     const bodyIsAScript = RUN_OF_A_HEREDOC.test(line.text)
-    for (const delimiter of instruction.flatMap((part) => delimitersOfHeredocs(part.text))) {
+    for (const delimiter of heredocsOfInstruction(instruction)) {
       const body: Array<Line> = []
       while (index < lines.length && lines[index]?.text.replace(/^\t+/, "") !== delimiter) {
         const inside = lines[index]
@@ -140,7 +214,15 @@ const dockerfileComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => 
   return found
 }
 
-const BLOCK_SCALAR = /^(\s*(?:-\s+)*)(?:(["']?)([^"'#:]+)\2\s*:\s+)?[|>][+-]?[0-9]?[+-]?\s*(?:#.*)?$/
+const BLOCK_SCALAR = /^(\s*(?:-\s+)*)(?:(["']?)([^"'#:]+)\2\s*:\s+)?[|>][+-]?([0-9]?)[+-]?\s*(?:#.*)?$/
+
+const indentOfFirstText = (lines: ReadonlyArray<Line>): number => indentOf(lines.find((line) => line.text.trim() !== "")?.text ?? "")
+
+const withoutIndent = (lines: ReadonlyArray<Line>, indent: number): ReadonlyArray<Line> =>
+  lines.map((line) => {
+    const taken = Math.min(indent, indentOf(line.text))
+    return { start: line.start + taken, text: line.text.slice(taken) }
+  })
 
 const QUOTE_MAY_OPEN_AFTER_IN_YAML = /[:\-[{,]/
 
@@ -174,7 +256,7 @@ const yamlComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => {
     if (comment !== undefined) found.push(toEndOfLine(line, comment))
     const block = quote === undefined ? BLOCK_SCALAR.exec(line.text) : null
     if (block === null) continue
-    const [, lead = "", , key] = block
+    const [, lead = "", , key, indentGiven = ""] = block
     const parentIndent = key === undefined ? Math.max(lead.trimEnd().length - 1, 0) : lead.length
     const body: Array<Line> = []
     while (index < lines.length) {
@@ -183,7 +265,8 @@ const yamlComments = (lines: ReadonlyArray<Line>): ReadonlyArray<Span> => {
       body.push(inside)
       index++
     }
-    if (key === "run") found.push(...shellComments(body))
+    const indent = indentGiven === "" ? indentOfFirstText(body) : parentIndent + Number(indentGiven)
+    if (key === "run") found.push(...shellComments(withoutIndent(body, indent), { heredocs: "read-here", shebang: "nowhere" }))
   }
   return found
 }

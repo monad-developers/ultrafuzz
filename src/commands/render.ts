@@ -191,7 +191,7 @@ export const watchSummary = (rows: ReadonlyArray<WatchRow>, at: string) => {
   const failed = rows.filter(isWatchFailure).length
   const settledRuns = watched.filter((row) => settled(row.run)).length
   const reports = watched.filter((row) => row.run.collection.report).length
-  const notSettled = rows.length - settledRuns - failed
+  const notSettled = watched.filter((row) => !isWatchFailure(row) && !settled(row.run)).length
   return {
     failed,
     notSettled,

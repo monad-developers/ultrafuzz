@@ -23,7 +23,7 @@ import {
   Stream
 } from "effect"
 import { stringify as yaml } from "yaml"
-import { secretValuesOf, valuesReplacedLive } from "./codex-login"
+import { secretValuesOf, TOKENS_MAY_REMAIN, valuesReplacedLive } from "./codex-login"
 import {
   digest,
   directoriesThatAreNotSource,
@@ -41,6 +41,7 @@ import {
   failInSystemWords,
   FileSystemFailure,
   ifPresent,
+  namedByItsPath,
   notRegularFile,
   regularFileHeldOpen,
   TEMPORARY_FILE_REMOVAL_LIMIT
@@ -108,6 +109,7 @@ const EXPORT_SHARE_OF_GRACE = 1 / 2
 const REDACTION_SHARE_OF_GRACE = 1 / 10
 const EXPORT_TIME_WITHOUT_A_PLAN_MS = MINUTE_MS
 const SHORTEST_USEFUL_CONTINUATION_MINUTES = 5
+const PROMPT_IN_OUTPUTS = "prompt.txt"
 const LOGIN_TAKEN_BACK_WITHIN: Duration.Input = "30 seconds"
 const LIVE_LOGS = ["transcript.jsonl", "stderr.log", "worker.log"]
 const LIVE_LOGS_REDACTED_AGAIN_WITHIN: Duration.Input = "1 minute"
@@ -240,12 +242,6 @@ const makeReadOnlyForHarness: (path: string) => Effect.Effect<void, FileSystemFa
 
 const typesLeftToTheOpen = new Set<FileSystem.File.Type>(["File", "SymbolicLink", "Directory"])
 
-const namedByItsPath = (path: string, below: string) => (failure: FileSystemFailure): FileSystemFailure => {
-  if (!failure.reason.includes(below)) return failure
-  const reason = failure.reason.replaceAll(below, path)
-  return new FileSystemFailure({ reason, code: failure.code, cause: new Error(reason) })
-}
-
 const openAppendRefusingLinks = Effect.fn("Worker.openAppendRefusingLinks")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem
   const below = join(yield* directoryHeldOpen(dirname(path)), basename(path))
@@ -334,6 +330,16 @@ interface KeptLine {
 
 const NO_LINE: KeptLine = { text: "", cut: false }
 
+const isLine = (kept: KeptLine): boolean => kept.cut || kept.text !== ""
+
+const ROW_OF_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f-\u009f]+/g
+
+const withoutControlCharacters = (line: string): string => line.replace(ROW_OF_CONTROL_CHARACTERS, " ").trim()
+
+const ROW_OF_CONTROLS_BUT_LINE_END = /[\u0000-\u0009\u000b-\u001f\u007f-\u009f]+/g
+
+const withLineEndsAsItsOnlyControls = (text: string): string => text.replace(ROW_OF_CONTROLS_BUT_LINE_END, " ")
+
 const lastNonemptyLine = () => {
   const decoder = new StringDecoder("utf8")
   const line = { open: "", cut: false, last: NO_LINE }
@@ -343,8 +349,8 @@ const lastNonemptyLine = () => {
     line.open = whole.slice(0, LAST_LINE_KEPT_CHARACTERS)
   }
   const close = (): void => {
-    const text = line.open.trim()
-    if (text) line.last = { text, cut: line.cut }
+    const kept = { text: withoutControlCharacters(line.open), cut: line.cut }
+    if (isLine(kept)) line.last = kept
     line.open = ""
     line.cut = false
   }
@@ -389,7 +395,8 @@ const asTheSystemPrintsIt = (failure: unknown): string => String(asThrownByTheSy
 
 const errorOutputOf = (captured: Captured): string => captured._tag === "NotRun" ? captured.reason : captured.stderr
 
-const saidInsteadOfAVersion = (captured: Captured): string => captured._tag === "NotRun" ? captured.reason : captured.stderr || captured.stdout
+const saidInsteadOfAVersion = (captured: Captured): string =>
+  withLineEndsAsItsOnlyControls(captured._tag === "NotRun" ? captured.reason : captured.stderr || captured.stdout)
 
 export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const fs = yield* FileSystem.FileSystem
@@ -557,7 +564,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* Fiber.join(endGroupAfterLeadExit)
     lines.end()
     const lastOfErrors = said.errors.end()
-    return { code: exitCode(ending), timedOut: watched.timedOut, lastLine: lastOfErrors.text ? lastOfErrors : said.output.end() } satisfies InvocationResult
+    return { code: exitCode(ending), timedOut: watched.timedOut, lastLine: isLine(lastOfErrors) ? lastOfErrors : said.output.end() } satisfies InvocationResult
   }, Effect.scoped)
 
   const firstCallAndOneContinuation = Effect.gen(function*() {
@@ -568,7 +575,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     }))
     reached.plan = plan
     const beforeFirstCutoff = Effect.map(Clock.currentTimeMillis, (now) => !stopRequested() && now < plan.initial)
-    if (yield* pathExists(job.prompt_path)) yield* copyOneFileOrLink(job.prompt_path, join(job.output_dir, "prompt.txt"))
+    if (yield* pathExists(job.prompt_path)) yield* copyOneFileOrLink(job.prompt_path, join(job.output_dir, PROMPT_IN_OUTPUTS))
     yield* copyDirectory(job.profile_dir, join(raw, "profile"))
     if (stopRequested()) return yield* failed("Cancelled before harness launch")
     if (Result.isFailure(route)) return yield* failed(route.failure)
@@ -607,7 +614,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (version._tag === "NotRun" || !exitedWithZero(version)) return yield* failed(`Harness unavailable: ${saidInsteadOfAVersion(version)}`)
     record.harness.version = version.stdout.trim()
     const prompt = yield* readTextKeepingBom(job.prompt_path)
-    yield* fs.writeFileString(join(job.output_dir, "prompt.txt"), prompt)
+    yield* fs.writeFileString(join(job.output_dir, PROMPT_IN_OUTPUTS), prompt)
     yield* fs.writeFileString(join(raw, "transcript.jsonl"), "")
     yield* fs.writeFileString(join(raw, "stderr.log"), "")
     const first = yield* invoke({ context, prompt, cutoff: plan.initial })
@@ -658,7 +665,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
         continue
       }
       const reason = Result.isFailure(replaced) ? asTheSystemPrintsIt(replaced.failure) : "the time limit was reached"
-      record.omitted.push({ path: `raw/${name}`, reason: `Token values that the harness wrote into its login file may remain: ${reason}` })
+      record.omitted.push({ path: `raw/${name}`, reason: `${TOKENS_MAY_REMAIN}: ${reason}` })
       yield* logBestEffort(`Token values that the harness wrote into its login file were not replaced in raw/${name}: ${reason}`)
     }
   })
@@ -748,10 +755,15 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       pass.cutShort ||= now >= stopAt
       return pass.cutShort
     })
+    const inPrompt = { replaced: 0 }
+    const onReplaced = (path: string, count: number): void => {
+      if (path === PROMPT_IN_OUTPUTS) inPrompt.replaced += count
+    }
     const startsInTime = (yield* Clock.currentTimeMillis) < stopAt
     const finished = startsInTime
-      ? yield* Effect.result(resultUnlessPast(stopAt, defectAsFailure(redactDirectory({ root: job.output_dir, secrets, stopBeforeNextFile }))))
+      ? yield* Effect.result(resultUnlessPast(stopAt, defectAsFailure(redactDirectory({ root: job.output_dir, secrets, stopBeforeNextFile, onReplaced }))))
       : Result.succeed(Option.none<number>())
+    if (inPrompt.replaced > 0) record.prompt_redactions = (record.prompt_redactions ?? 0) + inPrompt.replaced
     if (Result.isFailure(finished)) {
       record.error = `Output redaction failed: ${asTheSystemPrintsIt(finished.failure)}`
       record.collection = { ...record.collection, state: "failed", error: record.error }

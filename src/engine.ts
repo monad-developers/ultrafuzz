@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import { join, resolve } from "node:path"
 import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema } from "effect"
 import { remembered } from "./automatic-cleanup"
-import { redactText } from "./redaction"
+import { redactedSentence, redactText } from "./redaction"
 import { freshLoginText, secretValuesOf } from "./codex-login"
 import { gitHubIdentity, variableNamedBy, Workspace } from "./config"
 import {
@@ -28,7 +28,6 @@ import {
   MILLIS_PER_MINUTE,
   NOTHING_COLLECTED,
   nowIso,
-  redactedSentence,
   type RegistryFailure,
   RunReconciler,
   settled,
@@ -229,6 +228,8 @@ interface WatchedRun {
   attempts: Attempts
 }
 
+const NO_STORE_REMOVED: ReadonlyArray<string> = []
+
 const NO_ATTEMPT: Attempts = { started: false, failedInARow: 0, retryAt: 0, gaveUp: false }
 
 const isOpen = (row: WatchedRun): boolean => row.run !== null && !row.attempts.gaveUp && !settled(row.run)
@@ -244,7 +245,7 @@ export class Engine extends Context.Service<Engine, {
   readonly wait: (id: string) => Effect.Effect<RunRecord, RegistryFailure | EngineFailure>
   readonly watch: (options: WatchOptions) => Effect.Effect<Array<WatchRow>, RegistryFailure | EngineFailure>
   readonly cancel: (id: string) => Effect.Effect<RunRecord, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
-  readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Recovery, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
+  readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Recovery, EngineFailure>
   readonly launch: (request: LaunchOptions, beforeTheRunIsRecorded?: Effect.Effect<void>) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
 }>()("ultrafuzz/Engine") {
   static readonly layerOverReconciler = Layer.effect(
@@ -307,7 +308,7 @@ export class Engine extends Context.Service<Engine, {
         asked: { readonly executor: ExecutorName; readonly id: string | undefined }
       ) {
         const { executor } = asked
-        const recovery: Recovery = { runs: [], failures: found.failures.map((failure) => ({ executor, ...failure })), conflicts: [] }
+        const recovery: Recovery = { runs: [], failures: found.failures.map((failure) => ({ executor, ...failure, reason: redactedSentence(failure.reason) })), conflicts: [] }
         for (const record of found.records) {
           const outcome = yield* keepLocalRecordOrWrite({ ...record, collection: { ...NOTHING_COLLECTED } })
           if (outcome._tag === "Unreadable") {
@@ -359,7 +360,7 @@ export class Engine extends Context.Service<Engine, {
         if (Result.isFailure(usable)) return yield* failed(usable.failure)
         const executor = usable.success.name
         return yield* writeRecovered(yield* storedRecords(executor, id), { executor, id })
-      })
+      }, Effect.mapError((failure) => failed(redactedSentence(failure))))
 
       const recordExcludedSourcePaths = Effect.fn("Engine.recordExcludedSourcePaths")(function*(draft: RunRecord, excluded: ReadonlyArray<string>) {
         if (excluded.length === 0) return
@@ -622,6 +623,7 @@ export class Engine extends Context.Service<Engine, {
         const rows = new Map<string, WatchedRun>()
         const reportedAsDamaged = new Set<string>()
         const attemptedByThisWatch = new Set<string>()
+        const removalNotRecorded = new Set<string>()
         const cycle = { first: true, listFailureReported: false, passFailureReported: false, progressLineAt: 0 }
 
         const watchUnlessWatched = (found: { readonly id: string; readonly run: RunRecord | null; readonly startedBeforeTheWatch: boolean }): void => {
@@ -682,10 +684,7 @@ export class Engine extends Context.Service<Engine, {
           cycle.listFailureReported = true
         })
 
-        const refresh = Effect.fn("Engine.refresh")(function*(row: WatchedRun) {
-          yield* adoptRegistryChanges(row)
-          const before = row.run
-          if (before === null || !isOpen(row) || (yield* Clock.currentTimeMillis) < row.attempts.retryAt) return
+        const statusCall = Effect.fn("Engine.statusCall")(function*(row: WatchedRun, before: RunRecord) {
           const checked = yield* Effect.result(defectAsFailure(statusWithLongCallNotice(row.id)))
           const now = yield* Clock.currentTimeMillis
           if (Result.isFailure(checked)) {
@@ -705,6 +704,28 @@ export class Engine extends Context.Service<Engine, {
           yield* tell(events)
         })
 
+        const refresh = Effect.fn("Engine.refresh")(function*(row: WatchedRun) {
+          yield* adoptRegistryChanges(row)
+          const before = row.run
+          if (before === null || !isOpen(row) || (yield* Clock.currentTimeMillis) < row.attempts.retryAt) return
+          yield* statusCall(row, before)
+        })
+
+        const statusAfterRemoval = Effect.fn("Engine.statusAfterRemoval")(function*(id: string) {
+          const row = rows.get(id)
+          const held = row?.run ?? null
+          if (row === undefined || held === null || settled(held)) return
+          yield* statusCall(row, held)
+          if (row.failingSince !== null) removalNotRecorded.add(id)
+        })
+
+        const recordAfterRemoval = Effect.fn("Engine.recordAfterRemoval")(function*(id: string) {
+          const row = rows.get(id)
+          const held = row?.run ?? null
+          if (row === undefined || held === null || settled(held)) return
+          row.run = (yield* Effect.orElseSucceed(usableRecord(id), () => held)) ?? held
+        })
+
         const storeEvents = Effect.fn("Engine.storeEvents")(function*(cleaned: CleanedRun) {
           if (cleaned.outcome !== "deleted" && cleaned.outcome !== "failed") return
           const removed = cleaned.outcome === "deleted"
@@ -715,17 +736,19 @@ export class Engine extends Context.Service<Engine, {
 
         const automaticCleanup = Effect.gen(function*() {
           const decision = yield* remembered.pipe(files, Effect.provideService(WorkspaceHome, absoluteHome))
-          if (!Option.exists(decision, (known) => known.decision === "accepted")) return
+          if (!Option.exists(decision, (known) => known.decision === "accepted")) return NO_STORE_REMOVED
           const pass = yield* retention.cleanup({ dryRun: false, attempted: attemptedByThisWatch, stopRequested })
           yield* Effect.forEach(pass.selected, storeEvents, { concurrency: 1, discard: true })
           cycle.passFailureReported = false
+          return pass.selected.flatMap((cleaned) => cleaned.outcome === "deleted" && cleaned.report_lost ? [cleaned.id] : [])
         })
 
-        const cleanupPass = Effect.catch(defectAsFailure(automaticCleanup), (failure) =>
+        const removedByThePass = Effect.catch(defectAsFailure(automaticCleanup), (failure) =>
           Effect.suspend(() => {
             const told = cycle.passFailureReported
             cycle.passFailureReported = true
-            return told ? Effect.void : Console.error(`The cleanup pass of this watch failed (${redactedSentence(failure)}). The watch goes on.`)
+            const line = told ? Effect.void : Console.error(`The cleanup pass of this watch failed (${redactedSentence(failure)}). The watch goes on.`)
+            return Effect.as(line, NO_STORE_REMOVED)
           }))
 
         if (selection._tag === "Ids") {
@@ -742,7 +765,7 @@ export class Engine extends Context.Service<Engine, {
             if (yield* stopRequested) break
             yield* refresh(row)
           }
-          if (!(yield* stopRequested)) yield* cleanupPass
+          if (!(yield* stopRequested)) yield* Effect.forEach(yield* removedByThePass, statusAfterRemoval, { concurrency: 1, discard: true })
           for (const row of rows.values()) yield* adoptRegistryChanges(row)
           const left = [...rows.values()].filter(isOpen)
           if (options.once || (yield* stopRequested) || left.length === 0) break
@@ -756,6 +779,7 @@ export class Engine extends Context.Service<Engine, {
           }
           yield* pauseThatAStopRequestEnds
         }
+        yield* Effect.forEach(removalNotRecorded, recordAfterRemoval, { concurrency: 1, discard: true })
         return [...rows.values()].map(rowOf)
       })
 

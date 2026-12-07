@@ -1,5 +1,5 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { chmodSync, mkdirSync, writeFileSync } from "node:fs"
+import { chmodSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs"
 import { dirname, join } from "node:path"
 import { DateTime, Duration, Effect, FileSystem, Layer, Result } from "effect"
 import { c as createTar } from "tar"
@@ -33,6 +33,7 @@ interface StagingPlan {
   readonly auth?: AuthMode
   readonly afterVersion: (place: { readonly root: string; readonly raw: string }) => string
   readonly sources?: Readonly<Record<string, string>>
+  readonly links?: Readonly<Record<string, string>>
 }
 
 const recordOf = (route: Route): RunRecord => ({
@@ -80,12 +81,12 @@ export const stagedJob = Effect.fn("stagedJob")(function*(harness: Harness = "op
   return { root, job, raw: join(job.output_dir, "raw") }
 })
 
-const writeSources = (directory: string, sources: Readonly<Record<string, string>>): ReadonlyArray<string> => {
-  for (const [name, text] of Object.entries(sources)) {
-    mkdirSync(dirname(join(directory, name)), { recursive: true })
-    writeFileSync(join(directory, name), text)
-  }
-  return [...new Set(Object.keys(sources).map((name) => name.split("/")[0] ?? name))]
+const writeSources = (directory: string, { sources = {}, links = {} }: Pick<StagingPlan, "sources" | "links">): ReadonlyArray<string> => {
+  const files = { "source.sol": "// source", ...sources }
+  for (const name of [...Object.keys(files), ...Object.keys(links)]) mkdirSync(dirname(join(directory, name)), { recursive: true })
+  for (const [name, text] of Object.entries(files)) writeFileSync(join(directory, name), text)
+  for (const [name, target] of Object.entries(links)) symlinkSync(target, join(directory, name))
+  return [...new Set([...Object.keys(files), ...Object.keys(links)].map((name) => name.split("/")[0] ?? name))]
 }
 
 export const stagedRun = Effect.fn("stagedRun")(function*(plan: StagingPlan) {
@@ -97,7 +98,7 @@ export const stagedRun = Effect.fn("stagedRun")(function*(plan: StagingPlan) {
   const syncCalls = join(root, "sync-calls.txt")
   yield* fs.makeDirectory(source)
   yield* fs.makeDirectory(bin)
-  const top = writeSources(source, { "source.sol": "// source", ...plan.sources })
+  const top = writeSources(source, plan)
   yield* Effect.promise(() => createTar({ gzip: true, cwd: source, file: join(root, "source.tar.gz") }, [...top]))
   const script = `#!/usr/bin/env bash\nif [ "$1" = "--version" ]; then echo '1.19.3'; exit 0; fi\n${plan.afterVersion({ root, raw })}\n`
   yield* fs.writeFileString(join(bin, EXECUTABLES[harness]), script)

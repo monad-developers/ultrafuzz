@@ -739,6 +739,330 @@ live("a comment is reported in JSON, YAML, a Dockerfile, a shell script, the ign
     ])
   }))
 
+const WORKFLOW = ".github/workflows/ci.yml"
+
+const SHELL_SCRIPT = "tests/fixtures/tool"
+
+const SHELL_PLACES = [
+  { file: WORKFLOW, linesBefore: 4 },
+  { file: "Dockerfile", linesBefore: 1 },
+  { file: SHELL_SCRIPT, linesBefore: 1 }
+]
+
+const inEveryShellPlace = (script: ReadonlyArray<string>): Files => ({
+  [WORKFLOW]: ["jobs:", "  build:", "    steps:", "      - run: |", ...script.map((line) => `          ${line}`)],
+  "Dockerfile": ["FROM scratch", ...script.map((line) => line.startsWith("#") ? line : `RUN ${line}`)],
+  [SHELL_SCRIPT]: ["#!/usr/bin/env bash", ...script]
+})
+
+const commentsInEveryShellPlace = (script: ReadonlyArray<string>) =>
+  SHELL_PLACES.flatMap(({ file, linesBefore }) =>
+    script.flatMap((text, index) => text.startsWith("#") ? [at({ rule: "no-comment", file, line: linesBefore + index + 1, text })] : [])
+  )
+
+const NO_HEREDOC_OPENS = [
+  {
+    form: "a here-string",
+    script: ["cat <<<b", "# 1 after a here-string", "tr a b <<<'b' <<<b", "# 2 after two here-strings"]
+  },
+  {
+    form: "a left shift between `$[` and its `]`",
+    script: ["wide=$[1<<b]", "# 1 after a left shift", "echo $[list[1]<<b] $[1<<b]", "# 2 after a left shift behind an index in brackets"]
+  },
+  {
+    form: "a `<<` between `${` and its `}`",
+    script: [
+      "echo ${text:1<<b}",
+      "# 1 after a left shift in an offset",
+      "echo ${list[1<<b]} ${text:-<<b}",
+      "# 2 after a left shift in an index and a default text",
+      "echo ${text:-${more:-}<<b} ${text:-'}'<<b}",
+      "# 3 after a `}` of an inner `${` and a `}` inside quotes"
+    ]
+  },
+  {
+    form: "a left shift in the index of a list, behind a name that starts a word,",
+    script: [
+      "flags[1<<b]=on",
+      "# 1 after an assignment",
+      "declare -a list; list[1<<b]+=on wide[list[1]<<b]=on",
+      "# 2 after two assignments behind a command and an index inside an index"
+    ]
+  },
+  {
+    form: "a `<<` that is text, inside quotes or behind a backslash,",
+    script: [
+      "let \"wide = 1<<b\"",
+      "# 1 after a left shift in double quotes",
+      "let 'wide = 1<<b'",
+      "# 2 after a left shift in single quotes",
+      "echo \"it's\" \"1 <<b\"",
+      "# 3 after a quoted text behind an apostrophe inside quotes",
+      "echo \\<<b",
+      "# 4 after a backslash"
+    ]
+  }
+]
+
+for (const { form, script } of NO_HEREDOC_OPENS) {
+  live(`${form} opens no here-document: a comment after it is reported in a shell script, in a run block and in a RUN instruction`, () =>
+    Effect.gen(function*() {
+      expect(yield* found(inEveryShellPlace(script), ["."])).toEqual(commentsInEveryShellPlace(script))
+    }))
+}
+
+live("a here-document on the line of a here-string, of arithmetic or of a quoted text is still data, and a comment after its end is reported", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "Dockerfile": [
+        "FROM scratch",
+        "RUN tr a b <<<word && cat <<EOF",
+        "# data behind a here-string",
+        "EOF",
+        "# 1 after the end",
+        "RUN wide=$[1<<b]; wider=$((wide<<b)); cat <<-EOF",
+        "\t# data behind arithmetic",
+        "\tEOF",
+        "# 2 after the end with tabs before it",
+        "RUN let \"wide = 1<<b\"; cat <<'EOF'",
+        "# data behind a quoted text",
+        "EOF",
+        "# 3 after the end in quotes",
+        "RUN wide=$[ 1 \\",
+        "  << b ]; cat <<EOF",
+        "# data behind arithmetic of two lines",
+        "EOF",
+        "# 4 after the end behind arithmetic of two lines",
+        "RUN sed 's/$[/((/' <<EOF",
+        "# data behind the start of arithmetic inside quotes",
+        "EOF",
+        "# 5 after the end behind the start of arithmetic inside quotes"
+      ],
+      [SHELL_SCRIPT]: [
+        "#!/usr/bin/env bash",
+        "tr a b <<<word; cat <<EOF",
+        "# data behind a here-string",
+        "EOF",
+        "# 1 after the end",
+        "wide=$[1<<b]; wider=$((wide<<b)); cat <<-EOF",
+        "\t# data behind arithmetic",
+        "\tEOF",
+        "# 2 after the end with tabs before it",
+        "let \"wide = 1<<b\"; cat <<'EOF'",
+        "# data behind a quoted text",
+        "EOF",
+        "# 3 after the end in quotes",
+        "sh -c '",
+        "  echo done",
+        "'; cat <<\"EOF\"",
+        "# data behind a quoted text of more than one line",
+        "EOF",
+        "# 4 after the end behind a quoted text of more than one line",
+        "let wide=1<<b",
+        "# data, because the shell reads a here-document where let has no quotes",
+        "b",
+        "# 5 after the end word of let without quotes",
+        "wide=$[ 1",
+        "  << b ]; cat <<EOF",
+        "# data behind arithmetic of two lines",
+        "EOF",
+        "# 6 after the end behind arithmetic of two lines",
+        "sed 's/$[/((/' <<EOF",
+        "# data behind the start of arithmetic inside quotes",
+        "EOF",
+        "# 7 after the end behind the start of arithmetic inside quotes"
+      ]
+    }, ["."])
+    const comment = (file: string, line: number, text: string) => at({ rule: "no-comment", file, line, text })
+    expect(violations).toEqual([
+      comment("Dockerfile", 5, "# 1 after the end"),
+      comment("Dockerfile", 9, "# 2 after the end with tabs before it"),
+      comment("Dockerfile", 13, "# 3 after the end in quotes"),
+      comment("Dockerfile", 18, "# 4 after the end behind arithmetic of two lines"),
+      comment("Dockerfile", 22, "# 5 after the end behind the start of arithmetic inside quotes"),
+      comment(SHELL_SCRIPT, 5, "# 1 after the end"),
+      comment(SHELL_SCRIPT, 9, "# 2 after the end with tabs before it"),
+      comment(SHELL_SCRIPT, 13, "# 3 after the end in quotes"),
+      comment(SHELL_SCRIPT, 19, "# 4 after the end behind a quoted text of more than one line"),
+      comment(SHELL_SCRIPT, 23, "# 5 after the end word of let without quotes"),
+      comment(SHELL_SCRIPT, 28, "# 6 after the end behind arithmetic of two lines"),
+      comment(SHELL_SCRIPT, 32, "# 7 after the end behind the start of arithmetic inside quotes")
+    ])
+  }))
+
+const END_WORD_OF_MORE_THAN_A_NAME = [
+  "cat <<END-TEXT",
+  "# 1 in a body whose end word has a hyphen",
+  "END-TEXT",
+  "# 2 after an end word with a hyphen",
+  "cat <<EOF'more'",
+  "# 3 in a body whose end word goes on in quotes",
+  "EOFmore",
+  "# 4 after an end word that goes on in quotes"
+]
+
+live("a here-document whose end word is more than a name is read as code: a comment line in its body and a comment after its end are reported in a shell script, in a run block and in a Dockerfile", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      [WORKFLOW]: ["jobs:", "  build:", "    steps:", "      - run: |", ...END_WORD_OF_MORE_THAN_A_NAME.map((line) => `          ${line}`)],
+      "Dockerfile": [
+        "FROM scratch",
+        "COPY <<END-TEXT /etc/motd",
+        "# 1 in a body whose end word has a hyphen",
+        "END-TEXT",
+        "# 2 after an end word with a hyphen",
+        "RUN cat <<EOF'more'",
+        "# 3 in a body whose end word goes on in quotes",
+        "EOFmore",
+        "# 4 after an end word that goes on in quotes"
+      ],
+      [SHELL_SCRIPT]: ["#!/usr/bin/env bash", ...END_WORD_OF_MORE_THAN_A_NAME]
+    }, ["."])
+    const comments = END_WORD_OF_MORE_THAN_A_NAME.flatMap((text, index) => text.startsWith("#") ? [{ text, index }] : [])
+    expect(violations).toEqual(SHELL_PLACES.flatMap(({ file, linesBefore }) => comments.map(({ text, index }) => at({ rule: "no-comment", file, line: linesBefore + index + 1, text }))))
+  }))
+
+live("a here-document in a run block ends at its end word behind the indentation of the block, and a comment after its end is reported", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      [WORKFLOW]: [
+        "jobs:",
+        "  build:",
+        "    steps:",
+        "      - run: |",
+        "          #! 1 a first line that would be a shebang in a script file",
+        "          cat <<EOF",
+        "          # data",
+        "          EOF",
+        "          # 2 after the end",
+        "",
+        "          tr a b <<<word; wide=$[1<<b]; cat <<-'EOF'",
+        "          \t# data behind a here-string and arithmetic",
+        "          \tEOF",
+        "          # 3 after the end with tabs before it",
+        "          if true; then",
+        "            cat <<EOF",
+        "            # data up to the end of the block, because spaces of the script stand before the end word",
+        "            EOF",
+        "            # data too",
+        "          fi",
+        "      - name: Indented",
+        "        run: |2",
+        "            cat <<EOF",
+        "            # data up to the end of the block, because the given indentation leaves two spaces before the end word",
+        "            EOF",
+        "            # data too",
+        "      - run: |2",
+        "            echo two spaces more",
+        "          cat <<EOF",
+        "          # data",
+        "          EOF",
+        "          # 4 after the end in a block with a given indentation"
+      ]
+    }, ["."])
+    const comment = (line: number, text: string) => at({ rule: "no-comment", file: WORKFLOW, line, text })
+    expect(violations).toEqual([
+      comment(5, "#! 1 a first line that would be a shebang in a script file"),
+      comment(9, "# 2 after the end"),
+      comment(14, "# 3 after the end with tabs before it"),
+      comment(32, "# 4 after the end in a block with a given indentation")
+    ])
+  }))
+
+live("a here-document behind the end of a `${` or of an index is still data, also when the `${` or the index started on an earlier line, and a comment after its end is reported", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "Dockerfile": [
+        "FROM scratch",
+        "RUN echo ${text:1<<b} && flags[1<<b]=on && cat <<EOF",
+        "# data behind a `${` and an index",
+        "EOF",
+        "# 1 after the end",
+        "RUN echo ${text:-one \\",
+        "  <<b}; flags[1 \\",
+        "  <<b]=on; cat <<-'EOF'",
+        "\t# data behind a `${` and an index of two lines",
+        "\tEOF",
+        "# 2 after the end behind two lines"
+      ],
+      [SHELL_SCRIPT]: [
+        "#!/usr/bin/env bash",
+        "echo ${text:1<<b}; flags[1<<b]=on; cat <<EOF",
+        "# data behind a `${` and an index",
+        "EOF",
+        "# 1 after the end",
+        "echo ${text:-one",
+        "  <<b}; flags[1",
+        "  <<b]=on; cat <<-'EOF'",
+        "\t# data behind a `${` and an index of two lines",
+        "\tEOF",
+        "# 2 after the end behind two lines",
+        "[ -n \"$text\" ] && ls file[12] *[ab] <<EOF",
+        "# data behind brackets that are no index",
+        "EOF",
+        "# 3 after the end behind brackets that are no index"
+      ]
+    }, ["."])
+    const comment = (file: string, line: number, text: string) => at({ rule: "no-comment", file, line, text })
+    expect(violations).toEqual([
+      comment("Dockerfile", 5, "# 1 after the end"),
+      comment("Dockerfile", 11, "# 2 after the end behind two lines"),
+      comment(SHELL_SCRIPT, 5, "# 1 after the end"),
+      comment(SHELL_SCRIPT, 11, "# 2 after the end behind two lines"),
+      comment(SHELL_SCRIPT, 15, "# 3 after the end behind brackets that are no index")
+    ])
+  }))
+
+live("arithmetic that is open at the end of a line is open on the next line: a left shift there opens no here-document, and a comment after it is reported in a shell script, in a run block and in a RUN instruction", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      [WORKFLOW]: [
+        "jobs:",
+        "  build:",
+        "    steps:",
+        "      - run: |",
+        "          wide=$[ 1 \\",
+        "            << b ]",
+        "          # 1 after `$[` behind a backslash",
+        "          (( wider = wide",
+        "            << b ))",
+        "          # 2 after `((`"
+      ],
+      "Dockerfile": [
+        "FROM scratch",
+        "RUN wide=$[ 1 \\",
+        "  << b ]",
+        "# 1 after `$[`",
+        "RUN (( wider = wide \\",
+        "  << b ))",
+        "# 2 after `((`"
+      ],
+      [SHELL_SCRIPT]: [
+        "#!/usr/bin/env bash",
+        "wide=$[ 1",
+        "  << b ]",
+        "# 1 after `$[`",
+        "(( wider = wide",
+        "  << b ))",
+        "# 2 after `((`",
+        "widest=$(( (wide + 1)",
+        "  + \"$wider\"",
+        "  << b ))",
+        "# 3 after `$((` of three lines with parentheses and quotes inside"
+      ]
+    }, ["."])
+    const comment = (file: string, line: number, text: string) => at({ rule: "no-comment", file, line, text })
+    expect(violations).toEqual([
+      comment(WORKFLOW, 7, "# 1 after `$[` behind a backslash"),
+      comment(WORKFLOW, 10, "# 2 after `((`"),
+      comment("Dockerfile", 4, "# 1 after `$[`"),
+      comment("Dockerfile", 7, "# 2 after `((`"),
+      comment(SHELL_SCRIPT, 4, "# 1 after `$[`"),
+      comment(SHELL_SCRIPT, 7, "# 2 after `((`"),
+      comment(SHELL_SCRIPT, 11, "# 3 after `$((` of three lines with parentheses and quotes inside")
+    ])
+  }))
+
 live("the HTML comment forms are reported in a JavaScript file, and the same characters in the middle of a line are not", () =>
   Effect.gen(function*() {
     const violations = yield* found({

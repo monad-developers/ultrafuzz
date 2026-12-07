@@ -7,6 +7,7 @@ import { sentenceOf } from "./thrown"
 
 export const LOGIN_FILE = "auth.json"
 export const LOGIN_FILE_LIMIT_BYTES = 64 * 1024
+export const TOKENS_MAY_REMAIN = "Token values that the harness wrote into its login file may remain"
 
 const REFRESHED_WITHIN_DAYS = 6
 const MILLIS_PER_DAY = 24 * 3600 * 1000
