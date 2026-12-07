@@ -13,6 +13,7 @@ import { stillRunningAfterAMoment } from "./support/cloud"
 import { commandLineRun, executorThat, hostOfCommandTests, KEY_VARIABLE, refusal, refusalAsJson, timerThat, WITHOUT_TERMINAL, workspace, writeRecord } from "./support/commands"
 import * as it from "./support/effect"
 import { failedReloadSaying, hostWhoseSystemctl, systemctlAnswers, unitOf } from "./support/host-timer"
+import { objectAt, objectIn } from "./support/json"
 
 const live = it.liveLayer(Layer.merge(hostOfCommandTests, Subprocess.layer))
 
@@ -102,7 +103,9 @@ const decisionFile = (home: string): string => join(home, "automatic-cleanup.jso
 const decisionOf = (home: string) =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
-    return (yield* fs.exists(decisionFile(home))) ? JSON.parse(yield* fs.readFileString(decisionFile(home))) : "no decision file"
+    if (!(yield* fs.exists(decisionFile(home)))) return "no decision file"
+    const decision: unknown = JSON.parse(yield* fs.readFileString(decisionFile(home)))
+    return decision
   })
 
 const rememberedAt = (home: string) => Effect.provide(remembered, WorkspaceHome.at(home))
@@ -126,10 +129,10 @@ live("the first launch at a terminal asks once before the run is handed to the e
       decided_at: expect.stringMatching(ISO_TIME),
       timer: { kind: "systemd-user", unit: UNIT, installed_at: expect.stringMatching(ISO_TIME) }
     })
-    expect(Object.keys(stored)).toEqual(["schema", "decision", "decided_at", "timer"])
+    expect(Object.keys(objectAt(stored))).toEqual(["schema", "decision", "decided_at", "timer"])
     expect((yield* fs.stat(decisionFile(home))).mode & 0o777).toBe(0o600)
     expect((yield* fs.readDirectory(home)).filter((name) => name.startsWith("automatic-cleanup"))).toEqual(["automatic-cleanup.json"])
-    expect(yield* rememberedAt(home)).toEqual(Option.some(stored))
+    expect<unknown>(yield* rememberedAt(home)).toEqual(Option.some(stored))
     expect(yield* launchAs({ home, operator, platform })).toEqual({ code: 0, out: LAUNCHED_AS_TEXT, err: "" })
     expect(yield* launchAs({ home, operator: WITHOUT_TERMINAL, platform }, "--json")).toMatchObject({ code: 0, err: "" })
     expect([seen.questions.length, seen.installs.length, seen.launches]).toEqual([1, 1, 3])
@@ -180,7 +183,7 @@ live("without a terminal on stdin or on stderr, in CI and with --json, a launch 
     }
     const asJson = yield* launchAs({ home, operator: atTerminal, platform }, "--json")
     expect([asJson.code, asJson.err, asJson.out.endsWith("\n"), asJson.out.trimEnd().split("\n").length]).toEqual([0, OFF, true, 1])
-    expect(Object.keys(JSON.parse(asJson.out))).toEqual(LAUNCH_FIELDS)
+    expect(Object.keys(objectIn(asJson.out))).toEqual(LAUNCH_FIELDS)
     expect(JSON.parse(asJson.out)).toEqual({ schema: "ultrafuzz.launch.v2", id: "<id>", state: "running", status: "pending", executor: "docker", publication: "disabled", pr_url: null })
     expect([seen.questions, seen.installs, yield* decisionOf(home), yield* rememberedAt(home)]).toEqual([[], [], "no decision file", Option.none()])
     yield* launchAs({ home, operator: atTerminal, platform })
@@ -278,7 +281,7 @@ live("cleanup --timer install and --timer remove turn automatic cleanup on and o
     const again = yield* cliAs(invocation, "cleanup", "--timer=install", "--json")
     expect([again.code, again.err, again.out.trimEnd().split("\n").length]).toEqual([0, "", 1])
     expect(JSON.parse(again.out)).toEqual({ schema: "ultrafuzz.cleanup.v2", automatic: accepted })
-    expect(Object.keys(JSON.parse(again.out).automatic)).toEqual(["decision", "decided_at", "timer"])
+    expect(Object.keys(objectAt(JSON.parse(again.out), "automatic"))).toEqual(["decision", "decided_at", "timer"])
     expect([seen.installs, seen.removals]).toEqual([[home, home], []])
     expect(yield* cliAs(invocation, "cleanup", "--timer", "remove")).toEqual({ code: 0, out: "Automatic cleanup is off.\n", err: "" })
     expect(yield* decisionOf(home)).toEqual({ schema: "ultrafuzz.automatic-cleanup.v2", decision: "declined", decided_at: expect.stringMatching(ISO_TIME), timer: null })

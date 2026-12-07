@@ -7,6 +7,7 @@ import { Effect, FileSystem, Layer } from "effect"
 import { Subprocess } from "../src/subprocess"
 import { chatGptLogin, LOGIN_VARIABLE } from "./support/codex-login"
 import * as it from "./support/effect"
+import { objectIn } from "./support/json"
 import { type StagedRun, stagedRun, workerOn } from "./support/worker"
 
 const live = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
@@ -19,7 +20,7 @@ const writtenTo = (path: string, lines: ReadonlyArray<object>): string => `mkdir
 
 const usageFilesOf = Effect.fn("usageFilesOf")(function*(staged: StagedRun) {
   const fs = yield* FileSystem.FileSystem
-  const completion = JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))
+  const completion = objectIn(yield* fs.readFileString(join(staged.root, "complete.json")))
   return {
     ofTheCompletionRecord: completion.usage,
     ofUsageYml: parse(yield* fs.readFileString(join(staged.job.output_dir, "usage.yml"))),

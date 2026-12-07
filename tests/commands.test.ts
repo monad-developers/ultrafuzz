@@ -1,7 +1,7 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join, resolve } from "node:path"
-import { Clock, Deferred, Effect, FileSystem, Layer, Option } from "effect"
+import { Clock, Deferred, Effect, FileSystem, Layer, Option, Predicate, Schema } from "effect"
 import { FirstRetryDelayMs, HostEnvironment } from "../src/engine"
 import { CredentialsNotFound, type Executor, ExecutorFailure, ExecutorRegistry, type Observation, type StoreIdentity } from "../src/executor"
 import { signalExitCode, type StopSignal } from "../src/runtime"
@@ -23,6 +23,7 @@ import {
 } from "./support/commands"
 import * as it from "./support/effect"
 import { withEnvironment } from "./support/host-tools"
+import { memberAt, objectAt, objectIn } from "./support/json"
 import { heldByAnotherProcess } from "./support/lock-holder"
 import { mergedResultsDiffer } from "./support/publication"
 import { stopOn } from "./support/stop"
@@ -47,7 +48,7 @@ const packageOf = (home: string, run = id): string => join(home, "runs", run, "a
 
 const reportOf = (home: string, run = id): string => join(packageOf(home, run), "raw/report.md")
 
-const linesOf = (out: string) => out.trimEnd().split("\n").map((line) => JSON.parse(line))
+const linesOf = (out: string) => out.trimEnd().split("\n").map((line) => objectIn(line))
 
 const finished = (home: string, changes: Partial<RunRecord> = {}): RunRecord => ({
   schema: "ultrafuzz.run.v2",
@@ -140,7 +141,7 @@ live("status, wait, collect and list show where the local report is", () =>
     const report = reportOf(home)
     for (const command of ["status", "wait", "collect"]) {
       expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${report}\n` })
-      const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+      const json = objectIn((yield* cli(home, command, id, "--json")).out)
       expect(json).toMatchObject({
         schema: `ultrafuzz.${command}.v2`,
         id,
@@ -151,10 +152,10 @@ live("status, wait, collect and list show where the local report is", () =>
         report_path: report,
         pr_url: null
       })
-      expect(json.run.collection.report).toBe(report)
+      expect(memberAt(json, "run", "collection", "report")).toBe(report)
     }
     expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  ${report}\n`)
-    expect(JSON.parse((yield* cli(home, "list", "--json")).out).runs[0].collection).toEqual(record.collection)
+    expect(memberAt(JSON.parse((yield* cli(home, "list", "--json")).out), "runs", 0, "collection")).toEqual(record.collection)
   }))
 
 const openaiRoute = { provider: "openai", auth: "api-key" } as const
@@ -170,9 +171,9 @@ live("status shows the provider and the auth mode of a run whose record holds th
     }
     expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  ${report}\n`)
     for (const command of ["status", "wait", "collect"]) {
-      const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+      const json = objectIn((yield* cli(home, command, id, "--json")).out)
       expect(Object.keys(json)).toEqual(["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"])
-      expect(json.run.harness).toEqual(record.harness)
+      expect(memberAt(json, "run", "harness")).toEqual(record.harness)
     }
   }))
 
@@ -211,9 +212,9 @@ live("status shows the cost of a subscription run as an estimate, in one line af
     }
     expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  ${report}\n`)
     for (const command of ["status", "wait", "collect"]) {
-      const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+      const json = objectIn((yield* cli(home, command, id, "--json")).out)
       expect(Object.keys(json)).toEqual(["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"])
-      expect(json.run.usage).toEqual(record.usage)
+      expect(memberAt(json, "run", "usage")).toEqual(record.usage)
     }
   }))
 
@@ -243,7 +244,7 @@ live("status shows a Codex run on a ChatGPT subscription with its route and no c
     const usage = { input_tokens: 1000, output_tokens: 100, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." }
     const record = yield* settledRun(home, { harness: { name: "codex", model: "gpt-example", provider: "openai", auth: "subscription" }, usage })
     expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nModel route: openai, subscription\nReport: ${report}\n` })
-    expect(JSON.parse((yield* cli(home, "status", id, "--json")).out).run.usage).toEqual(record.usage)
+    expect(memberAt(JSON.parse((yield* cli(home, "status", id, "--json")).out), "run", "usage")).toEqual(record.usage)
   }))
 
 const COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -278,12 +279,12 @@ live("the JSON output of status, wait and collect has the build of ultrafuzz in 
     const ultrafuzz_build = { command_line: BUILT, worker_sha256: WORKER_SHA256, worker: { kind: "source" } } as const
     const record = yield* settledRun(home, { ultrafuzz_build })
     for (const command of ["status", "wait", "collect"]) {
-      const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+      const json = objectIn((yield* cli(home, command, id, "--json")).out)
       expect(Object.keys(json)).toEqual(["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"])
-      expect(json.run.ultrafuzz_build).toEqual(ultrafuzz_build)
-      expect(Object.keys(json.run)).toEqual(Object.keys(record))
-      expect(Object.keys(json.run).slice(-2)).toEqual(["publication", "ultrafuzz_build"])
-      expect(Object.keys(json.run.ultrafuzz_build)).toEqual(["command_line", "worker_sha256", "worker"])
+      expect(memberAt(json, "run", "ultrafuzz_build")).toEqual(ultrafuzz_build)
+      expect(Object.keys(objectAt(json, "run"))).toEqual(Object.keys(record))
+      expect(Object.keys(objectAt(json, "run")).slice(-2)).toEqual(["publication", "ultrafuzz_build"])
+      expect(Object.keys(objectAt(json, "run", "ultrafuzz_build"))).toEqual(["command_line", "worker_sha256", "worker"])
     }
   }))
 
@@ -316,11 +317,11 @@ live("status shows no build line for a record from before the key existed and fo
     yield* settledRun(home)
     const withoutLine = `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n`
     expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: withoutLine })
-    expect(Object.keys(JSON.parse((yield* cli(home, "status", id, "--json")).out).run)).not.toContain("ultrafuzz_build")
+    expect(Object.keys(objectAt(JSON.parse((yield* cli(home, "status", id, "--json")).out), "run"))).not.toContain("ultrafuzz_build")
     for (const ofALaterVersion of ["a later form", { command_line: BUILT }, { command_line: { kind: "image" }, worker_sha256: WORKER_SHA256 }]) {
       yield* fs.writeFileString(join(home, "runs", id, "run.json"), JSON.stringify({ ...finished(home), ultrafuzz_build: ofALaterVersion }))
       expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: withoutLine })
-      expect(JSON.parse((yield* cli(home, "status", id, "--json")).out).run.ultrafuzz_build).toEqual(ofALaterVersion)
+      expect(memberAt(JSON.parse((yield* cli(home, "status", id, "--json")).out), "run", "ultrafuzz_build")).toEqual(ofALaterVersion)
     }
   }))
 
@@ -369,7 +370,7 @@ live("a collected run without a report says so and names the evidence, and its r
     const home = yield* workspace
     yield* settledRun(home, { status: "failed", collection: { state: "collected", path: packageOf(home), report: null } })
     expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  failed (completed)\nNo report was produced. Collected evidence: ${packageOf(home)}\n`)
-    expect(JSON.parse((yield* cli(home, "status", id, "--json")).out).report_path).toBeNull()
+    expect(objectIn((yield* cli(home, "status", id, "--json")).out).report_path).toBeNull()
   }))
 
 live("a collection that failed is tried again, and when it fails again wait and collect fail and status does not", () =>
@@ -377,9 +378,9 @@ live("a collection that failed is tried again, and when it fails again wait and 
     const home = yield* workspace
     yield* writeRecord(home, finished(home, { collection: FAILED_BEFORE }))
     const waited = yield* cli(home, "wait", id, "--json")
-    const json = JSON.parse(waited.out)
+    const json = objectIn(waited.out)
     expect(json).toMatchObject({ collection: "failed", report_path: null, package_path: null })
-    expect(json.run.collection.error).toBe(STORE_FAILURE)
+    expect(memberAt(json, "run", "collection", "error")).toBe(STORE_FAILURE)
     expect(waited.code).toBe(1)
     const text = `${id}  baseline  succeeded (completed)\nCollection failed: ${STORE_FAILURE}\n`
     expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: text })
@@ -547,7 +548,7 @@ live("wait and collect do not publish a run whose publication is disabled", () =
     for (const command of ["wait", "collect"]) {
       const local = yield* cli(home, command, id, "--json")
       expect(local.code).toBe(0)
-      expect(JSON.parse(local.out).publication).toBe("disabled")
+      expect(objectIn(local.out).publication).toBe("disabled")
     }
   }))
 
@@ -596,7 +597,7 @@ live("publish publishes a collected run that was launched without --publish, and
     expect((yield* (yield* registryAt(home)).read(id)).publication).toEqual({ ...NEVER_PUBLISHED, state: "published", pr_url: published })
     const again = yield* Effect.provide(cli(home, "publish", id, "--json"), publisher)
     expect([again.code, again.err, attempts.count]).toEqual([0, "", 2])
-    const json = JSON.parse(again.out)
+    const json = objectIn(again.out)
     expect(Object.keys(json)).toEqual(FIELDS_OF_A_RUN_LINE)
     expect(json).toEqual({
       schema: "ultrafuzz.publish.v2",
@@ -612,8 +613,8 @@ live("publish publishes a collected run that was launched without --publish, and
       pr_url: `${pullRequest}?attempt=2`,
       run: JSON.parse(JSON.stringify(yield* (yield* registryAt(home)).read(id)))
     })
-    const collected = JSON.parse((yield* Effect.provide(cli(home, "collect", id, "--json"), publisher)).out)
-    expect({ ...collected, schema: "ultrafuzz.publish.v2" }).toEqual(json)
+    const collected = objectIn((yield* Effect.provide(cli(home, "collect", id, "--json"), publisher)).out)
+    expect<unknown>({ ...collected, schema: "ultrafuzz.publish.v2" }).toEqual(json)
     expect(attempts.count).toBe(2)
   }))
 
@@ -627,7 +628,7 @@ live("publish fails with code 1 after its result line when the publication fails
     const json = yield* Effect.provide(cli(home, "publish", id, "--json"), failing)
     expect([json.code, json.err]).toEqual([1, ""])
     expect(JSON.parse(json.out)).toMatchObject({ schema: "ultrafuzz.publish.v2", collection: "collected", publication: "failed", pr_url: null })
-    expect(JSON.parse(json.out).run.publication).toEqual({ ...NEVER_PUBLISHED, state: "failed", error: "Simulated publication failure" })
+    expect(memberAt(JSON.parse(json.out), "run", "publication")).toEqual({ ...NEVER_PUBLISHED, state: "failed", error: "Simulated publication failure" })
     expect(yield* Effect.provide(cli(home, "status", id), publisherThat(() => Effect.succeed({ pr_url: pullRequest })))).toEqual({
       code: 0,
       err: "",
@@ -756,15 +757,15 @@ for (const route of ROUTES_WITH_USAGE) {
       }
       expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  ${report}\n`)
       for (const command of ["status", "wait", "collect"]) {
-        const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+        const json = objectIn((yield* cli(home, command, id, "--json")).out)
         expect(Object.keys(json)).toEqual(FIELDS_OF_A_RUN_LINE)
-        expect(json.run.usage).toEqual(record.usage)
-        expect(Object.keys(json.run.usage)).toEqual(USAGE_KEYS)
+        expect(memberAt(json, "run", "usage")).toEqual(record.usage)
+        expect(Object.keys(objectAt(json, "run", "usage"))).toEqual(USAGE_KEYS)
       }
-      expect(Object.keys(JSON.parse((yield* cli(home, "list", "--json")).out).runs[0].usage)).toEqual(USAGE_KEYS)
+      expect(Object.keys(objectAt(JSON.parse((yield* cli(home, "list", "--json")).out), "runs", 0, "usage"))).toEqual(USAGE_KEYS)
       expect(yield* cli(home, "publish", id)).toEqual({ code: 0, err: "", out: `${summary}${route.lines}Report: ${report}\nResults PR: ${pullRequest}\n` })
-      const published = JSON.parse((yield* cli(home, "publish", id, "--json")).out)
-      expect([Object.keys(published), published.run.usage]).toEqual([FIELDS_OF_A_RUN_LINE, record.usage])
+      const published = objectIn((yield* cli(home, "publish", id, "--json")).out)
+      expect([Object.keys(published), memberAt(published, "run", "usage")]).toEqual([FIELDS_OF_A_RUN_LINE, record.usage])
     }).pipe(Effect.provide(publisherThat(() => Effect.succeed({ pr_url: pullRequest })))))
 }
 
@@ -787,7 +788,7 @@ live("cancel shows the same usage lines for a record that has counts, and no usa
     yield* writeRecord(home, finished(home, { ...NOT_ENDED, state: "running", harness: codex.harness, usage: notCounted }))
     expect(yield* cli(home, "cancel", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  running (stop requested)\n` })
     expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  running (stop requested)\n${codex.route}\n`)
-    expect(Object.keys(JSON.parse((yield* cli(home, "cancel", id, "--json")).out).run.usage)).toEqual(USAGE_KEYS)
+    expect(Object.keys(objectAt(JSON.parse((yield* cli(home, "cancel", id, "--json")).out), "run", "usage"))).toEqual(USAGE_KEYS)
   }).pipe(Effect.provide(stoppable)))
 
 live("the tokens line shows the counts that the record has, the cached share is cut to a tenth of a percent, and a cost line needs a cost above zero", () =>
@@ -837,9 +838,9 @@ live("a record with only the four usage keys of an earlier commit prints as befo
       for (const command of ["wait", "collect"]) {
         expect([route.title, command, (yield* cli(home, command, id)).out]).toEqual([route.title, command, `${summary}Report: ${report}\n`])
       }
-      const usage = JSON.parse((yield* cli(home, "status", id, "--json")).out).run.usage
-      expect([usage, Object.keys(usage)]).toEqual([earlier, ["input_tokens", "output_tokens", "cost_usd", "cost_provenance"]])
-      expect(JSON.parse(yield* (yield* FileSystem.FileSystem).readFileString(join(home, "runs", id, "run.json"))).usage).toEqual(earlier)
+      const usage = objectAt(JSON.parse((yield* cli(home, "status", id, "--json")).out), "run", "usage")
+      expect<unknown>([usage, Object.keys(usage)]).toEqual([earlier, ["input_tokens", "output_tokens", "cost_usd", "cost_provenance"]])
+      expect(objectIn(yield* (yield* FileSystem.FileSystem).readFileString(join(home, "runs", id, "run.json"))).usage).toEqual(earlier)
     }
   }))
 
@@ -850,7 +851,7 @@ live("publish of a run without a recorded results repository uses the one that u
     yield* changedConfig(home, (config) => `${config}results_repository = "owner/results"\n`)
     const published = yield* cli(home, "publish", id, "--json")
     expect([published.code, published.err]).toEqual([0, ""])
-    expect(JSON.parse(published.out).run.publication).toEqual({ ...record.publication, state: "published", repository: "owner/results", pr_url: pullRequest })
+    expect(memberAt(JSON.parse(published.out), "run", "publication")).toEqual({ ...record.publication, state: "published", repository: "owner/results", pr_url: pullRequest })
   }).pipe(Effect.provide(publisherThat(() => Effect.succeed({ pr_url: pullRequest })))))
 
 live("publish of a run whose pull request was merged with other files does not fail: the run stays published, and the reason is on standard error and in the result", () =>
@@ -917,7 +918,7 @@ live("status and wait show in one line why a run without a report got no continu
     const home = yield* workspace
     const withoutReport = { status: "failed", error: "report.md is missing or empty", collection: { state: "collected", path: packageOf(home), report: null } } as const
     yield* settledRun(home, withoutReport)
-    const fieldsBefore = Object.keys(JSON.parse((yield* cli(home, "status", id, "--json")).out))
+    const fieldsBefore = Object.keys(objectIn((yield* cli(home, "status", id, "--json")).out))
     yield* settledRun(home, { ...withoutReport, continuation_skipped: "no-session" })
     for (const command of ["status", "wait"]) {
       expect(yield* cli(home, command, id)).toEqual({
@@ -926,9 +927,9 @@ live("status and wait show in one line why a run without a report got no continu
         out: `${id}  baseline  failed (completed)\nError: report.md is missing or empty\nContinuation skipped: no-session\nNo report was produced. Collected evidence: ${packageOf(home)}\n`
       })
     }
-    const line = JSON.parse((yield* cli(home, "status", id, "--json")).out)
+    const line = objectIn((yield* cli(home, "status", id, "--json")).out)
     expect(Object.keys(line)).toEqual(fieldsBefore)
-    expect(line.run.continuation_skipped).toBe("no-session")
+    expect(memberAt(line, "run", "continuation_skipped")).toBe("no-session")
   }))
 
 live("a run that failed before it started shows its cause and does not fail status, wait or collect", () =>
@@ -1008,11 +1009,11 @@ live("with --json, watch prints one line for each change and a summary line, eac
       ["ultrafuzz.watch.v2", "summary", undefined]
     ])
     const now = yield* Clock.currentTimeMillis
-    expect(lines.every((line) => Math.abs(Date.parse(line.at) - now) < 60_000)).toBe(true)
+    expect(lines.every((line) => Predicate.isString(line.at) && Math.abs(Date.parse(line.at) - now) < 60_000)).toBe(true)
     expect(lines[1]).toEqual({
       schema: "ultrafuzz.watch.v2",
       type: "collected",
-      at: lines[1].at,
+      at: lines[1]?.at,
       id: second,
       state: "finished",
       status: "succeeded",
@@ -1277,6 +1278,8 @@ const changedConfig = Effect.fn("changedConfig")(function*(home: string, change:
   yield* fs.writeFileString(configOf(home), change(yield* fs.readFileString(configOf(home))))
 })
 
+const LaunchLine = Schema.fromJsonString(Schema.Struct({ id: Schema.String }))
+
 live("launch --revision audits the named commit, and without it the head of the default branch", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
@@ -1302,7 +1305,7 @@ live("launch --revision audits the named commit, and without it the head of the 
     const auditedCommit = Effect.fn("auditedCommit")(function*(...flags: ReadonlyArray<string>) {
       const launched = yield* cli(home, "launch", "example", "--label", "pinned", ...flags, "--json")
       expect(launched.code).toBe(0)
-      return (yield* (yield* registryAt(home)).read(JSON.parse(launched.out).id)).source.commit
+      return (yield* (yield* registryAt(home)).read(Schema.decodeUnknownSync(LaunchLine)(launched.out).id)).source.commit
     })
     expect(yield* auditedCommit("--revision", old)).toBe(old)
     expect(yield* auditedCommit()).toBe(head)
@@ -1421,7 +1424,7 @@ live("recover prints the runs on standard output and one line for each conflict 
     const conflict = `Run ${id}: the local record differs from the record in the docker store (source.commit). The local record is kept.\n`
     const recovered = yield* Effect.provide(cli(home, "recover", "--json"), storesOfTwoRuns(home))
     expect([recovered.code, recovered.err]).toEqual([0, conflict])
-    const json = JSON.parse(recovered.out)
+    const json = objectIn(recovered.out)
     expect(Object.keys(json)).toEqual(["schema", "runs", "failures", "conflicts"])
     expect(json).toEqual({
       schema: "ultrafuzz.recover.v2",
@@ -1429,7 +1432,7 @@ live("recover prints the runs on standard output and one line for each conflict 
       failures: [{ executor: "docker", ...STORE_WITHOUT_RECORD }],
       conflicts: [{ id, fields: ["source.commit"] }]
     })
-    expect(Object.keys(json.failures[0])).toEqual(["executor", "store", "reason"])
+    expect(Object.keys(objectAt(json, "failures", 0))).toEqual(["executor", "store", "reason"])
     expect(yield* Effect.provide(cli(home, "recover"), storesOfTwoRuns(home))).toEqual({
       code: 0,
       err: conflict,
@@ -1569,11 +1572,14 @@ live("list marks a run whose collection failed and a run that was collected with
     expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  failed (completed)  no report\n`)
   }))
 
+const ProfilesLine = Schema.fromJsonString(Schema.Struct({
+  profiles: Schema.Array(Schema.Struct({ name: Schema.String, description: Schema.String, harnesses: Schema.Array(Schema.String) }))
+}))
+
 live("profiles prints each profile with its harnesses and its description", () =>
   Effect.gen(function*() {
     const home = yield* workspace
-    const profiles: ReadonlyArray<{ readonly name: string; readonly description: string; readonly harnesses: ReadonlyArray<string> }> =
-      JSON.parse((yield* cli(home, "profiles", "--json")).out).profiles
+    const { profiles } = Schema.decodeUnknownSync(ProfilesLine)((yield* cli(home, "profiles", "--json")).out)
     expect(profiles.map((profile) => profile.name)).toEqual(["v2/pareto", "v2/property-specification-collaborative", "v2/stateful-fuzzing"])
     const text = (yield* cli(home, "profiles")).out
     for (const profile of profiles) {
@@ -1676,7 +1682,7 @@ live("with --json, cleanup prints one line with the schema ultrafuzz.cleanup.v2,
     const run = { id, label: "baseline", executor: "docker", finished_at: "2026-11-03T13:00:00Z", collection: "pending", publication: "disabled", report_lost: true }
     const dry = yield* Effect.provide(cli(home, "cleanup", "--dry-run", "--json"), storesThat().layer)
     expect([dry.code, dry.err, dry.out.trimEnd().split("\n").length]).toEqual([0, "", 1])
-    const looked = JSON.parse(dry.out)
+    const looked = objectIn(dry.out)
     expect(Object.keys(looked)).toEqual(["schema", "dry_run", "executor", "retention_days", "cutoff", "selected", "not_old_enough"])
     expect(looked).toEqual({
       schema: "ultrafuzz.cleanup.v2",
@@ -1687,8 +1693,8 @@ live("with --json, cleanup prints one line with the schema ultrafuzz.cleanup.v2,
       selected: [{ ...run, age_days: expect.any(Number), store, outcome: "would-delete", resources: [] }],
       not_old_enough: 1
     })
-    expect(Object.keys(looked.selected[0])).toEqual(["id", "label", "executor", "finished_at", "age_days", "collection", "publication", "report_lost", "store", "outcome", "resources"])
-    expect(looked.selected[0].age_days).toBeGreaterThan(28)
+    expect(Object.keys(objectAt(looked, "selected", 0))).toEqual(["id", "label", "executor", "finished_at", "age_days", "collection", "publication", "report_lost", "store", "outcome", "resources"])
+    expect(memberAt(looked, "selected", 0, "age_days")).toBeGreaterThan(28)
     const removed = JSON.parse((yield* Effect.provide(cli(home, "cleanup", "--executor", "docker", "--json"), storesThat().layer)).out)
     expect(removed).toMatchObject({
       schema: "ultrafuzz.cleanup.v2",
@@ -1721,6 +1727,8 @@ live("cleanup --executor works only on the runs of that executor, also for an ex
     const onDocker = yield* Effect.provide(cli(home, "cleanup", "--executor=docker", "--dry-run"), stores.layer)
     expect(onDocker.out).toStartWith(`${id}  baseline  would delete docker-volume ultrafuzz-${id}\nDry run: nothing was removed.`)
   }))
+
+const CleanupLine = Schema.fromJsonString(Schema.Struct({ selected: Schema.Array(Schema.Struct({ outcome: Schema.String })) }))
 
 live("cleanup ends with code 1 only when the removal of a selected run failed: a store that is gone and a run that is kept do not fail it", () =>
   Effect.gen(function*() {
@@ -1756,7 +1764,7 @@ live("cleanup ends with code 1 only when the removal of a selected run failed: a
       ].join("\n")
     })
     const asJson = yield* Effect.provide(cli(home, "cleanup", "--json"), refusing.layer)
-    expect([asJson.code, JSON.parse(asJson.out).selected.map((run: { readonly outcome: string }) => run.outcome)]).toEqual([1, ["failed", "kept", "absent"]])
+    expect([asJson.code, Schema.decodeUnknownSync(CleanupLine)(asJson.out).selected.map((run) => run.outcome)]).toEqual([1, ["failed", "kept", "absent"]])
     expect(yield* cli(home, "status", id)).toEqual({
       code: 0,
       err: "",
@@ -1827,7 +1835,7 @@ live("after cleanup removed the store of a run that was not collected, status sa
     expect(asked).toEqual([])
     expect(yield* run("recover", id)).toEqual({ code: 0, err: "", out: "No recoverable runs found.\n" })
     expect(yield* fs.readFileString(join(home, "runs", id, "run.json"))).toBe(record)
-    const json = JSON.parse((yield* run("status", id, "--json")).out)
+    const json = objectIn((yield* run("status", id, "--json")).out)
     expect(Object.keys(json)).toEqual(ENVELOPE_OF_A_RUN)
     expect(json).toMatchObject({ schema: "ultrafuzz.status.v2", state: "finished", status: "succeeded", end: "completed", collection: "failed", run: { cleanup: { state: "deleted", deleted_at: removedAt } } })
   }))
@@ -1846,7 +1854,7 @@ live("after cleanup removed the store of a collected run, the report stays where
     )
     expect(yield* fs.readFileString(reportOf(home))).toBe("# Report\n")
     expect(yield* cli(home, "watch", "--once")).toEqual({ code: 0, err: "", out: "No runs to watch.\n" })
-    expect(Object.keys(JSON.parse((yield* cli(home, "collect", id, "--json")).out))).toEqual(ENVELOPE_OF_A_RUN)
+    expect(Object.keys(objectIn((yield* cli(home, "collect", id, "--json")).out))).toEqual(ENVELOPE_OF_A_RUN)
   }))
 
 const decided = (home: string, decision: "accepted" | "declined") =>
@@ -1909,7 +1917,7 @@ live("watch removes nothing without an accepted decision, and with one it prints
       error: "volume is in use"
     })
     expect(removed).toMatchObject({ schema: "ultrafuzz.watch.v2", type: "store_removed", at: expect.stringMatching(ISO_TIME), id: third, collection: "pending", store, report_lost: true })
-    expect([Object.keys(removed), Object.keys(failed)]).toEqual([[...FIELDS_OF_A_WATCH_EVENT, "store", "report_lost"], [...FIELDS_OF_A_WATCH_EVENT, "store", "error"]])
+    expect([Object.keys(removed ?? {}), Object.keys(failed ?? {})]).toEqual([[...FIELDS_OF_A_WATCH_EVENT, "store", "report_lost"], [...FIELDS_OF_A_WATCH_EVENT, "store", "error"]])
     expect(summary).toMatchObject({ type: "summary", total: 0, settled: 0, failed: 0, not_settled: 0, runs: [] })
     expect((yield* Effect.provide(cli(home, "watch", third, "--once"), stores.layer)).out).toBe([
       `${second}  nightly  ${repository}  store removal failed: volume is in use`,

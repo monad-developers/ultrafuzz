@@ -24,6 +24,7 @@ import {
 import { apiKeyLogin, chatGptLogin, LOGIN_TOKENS, LOGIN_VARIABLE } from "./support/codex-login"
 import * as it from "./support/effect"
 import { withEnvironment } from "./support/host-tools"
+import { objectIn, workerJobIn } from "./support/json"
 import { routeFor } from "./support/worker"
 import { temporaryDirectory } from "./support/workspace"
 
@@ -167,7 +168,7 @@ for (const harness of HARNESSES) {
       expect(cloud.submissions.map((submission) => submission.credential)).toEqual([{ variable, value: KEYS[harness] }])
       expect(cloud.submissions.map((submission) => submission.record.harness)).toEqual([run.harness])
       const job = yield* storedJob(home, run.id)
-      expect(JSON.parse(job).record.harness).toEqual(run.harness)
+      expect(workerJobIn(job).record.harness).toEqual(run.harness)
       expect(Object.values(KEYS).filter((key) => job.includes(key) || JSON.stringify(stored).includes(key))).toEqual([])
     }))
 
@@ -347,7 +348,7 @@ for (const sources of [SOURCES.subscription, SOURCES.tokenOnly]) {
       expect(cloud.submissions.map((submission) => submission.credential)).toEqual([{ variable: "CLAUDE_CODE_OAUTH_TOKEN", value: TOKEN }])
       expect(cloud.submissions.map((submission) => submission.record.harness)).toEqual([run.harness])
       const written = yield* everyFileBelow(join(home, "runs", run.id))
-      expect(JSON.parse(yield* storedJob(home, run.id)).record.harness).toEqual(run.harness)
+      expect(workerJobIn(yield* storedJob(home, run.id)).record.harness).toEqual(run.harness)
       expect([TOKEN, ANTHROPIC_KEY, TOKEN_VARIABLE].filter((secret) => written.includes(secret))).toEqual([])
     }))
 }
@@ -510,7 +511,7 @@ interface LoginRefusal {
   readonly request?: Partial<LaunchOptions>
 }
 
-const withoutAKey = (login: string, key: string): string => JSON.stringify(Object.fromEntries(Object.entries(JSON.parse(login)).filter(([name]) => name !== key)))
+const withoutAKey = (login: string, key: string): string => JSON.stringify(Object.fromEntries(Object.entries(objectIn(login)).filter(([name]) => name !== key)))
 
 const withTokens = (tokens: unknown): string => JSON.stringify({ auth_mode: "chatgpt", OPENAI_API_KEY: null, tokens, last_refresh: AN_HOUR_BEFORE })
 
@@ -634,7 +635,7 @@ timed("a codex launch with a subscription and a login that was refreshed exactly
     expect((yield* registry.read(run.id)).harness).toEqual(run.harness)
     expect(cloud.submissions.map((submission) => submission.credential)).toEqual([{ variable: "ULTRAFUZZ_CODEX_AUTH_JSON", value: text }])
     expect(cloud.submissions.map((submission) => submission.record.harness)).toEqual([run.harness])
-    expect(JSON.parse(yield* storedJob(home, run.id)).record.harness).toEqual(run.harness)
+    expect(workerJobIn(yield* storedJob(home, run.id)).record.harness).toEqual(run.harness)
     const written = yield* everyFileBelow(join(home, "runs", run.id))
     expect([...Object.values(LOGIN_TOKENS), OPENAI_KEY, path].filter((secret) => written.includes(secret))).toEqual([])
     const after = yield* fs.stat(path)

@@ -4,7 +4,7 @@ import { expect, spyOn } from "bun:test"
 import { closeSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import { parse } from "yaml"
-import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate, Result } from "effect"
+import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate, Result, Schema } from "effect"
 import { BuildOfThisProgram, type ProgramBuild } from "../src/build"
 import { adapterOf } from "../src/harness-adapters"
 import type { StopSignal } from "../src/runtime"
@@ -14,6 +14,7 @@ import { deadlines, splitAtSafeCut, WorkerLimits } from "../src/worker"
 import { packaged } from "./support/artifacts"
 import { chatGptLogin, LOGIN_TOKENS, LOGIN_VARIABLE, REFRESHED_TOKENS } from "./support/codex-login"
 import * as it from "./support/effect"
+import { memberAt, objectAt, objectIn } from "./support/json"
 import { isThisFile } from "./support/open-file"
 import { stopOn } from "./support/stop"
 import { TestTime } from "./support/time"
@@ -122,8 +123,8 @@ live("a job with fields that the worker does not know keeps them, in their place
     const record = { schema, added_by_a_later_version: { n: 1 }, id, ...rest, executor: { ...rest.executor, note: "kept" }, last_key: [1, 2] }
     yield* fs.writeFileString(join(staged.root, "job.json"), JSON.stringify({ ...staged.job, record }))
     const finished = yield* workerOn(staged)
-    const complete = JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))
-    expect(complete).toEqual(JSON.parse(JSON.stringify(finished)))
+    const complete = objectIn(yield* fs.readFileString(join(staged.root, "complete.json")))
+    expect<unknown>(complete).toEqual(JSON.parse(JSON.stringify(finished)))
     expect(Object.keys(complete)).toEqual([...Object.keys(record), "redactions"])
     expect(complete).toMatchObject({ added_by_a_later_version: { n: 1 }, executor: { note: "kept" }, last_key: [1, 2], status: "succeeded" })
     expect(yield* fs.readFileString(join(staged.root, "run.json"))).toBe(yield* fs.readFileString(join(staged.root, "complete.json")))
@@ -151,9 +152,9 @@ live("the worker adds the build that it runs from to the build of ultrafuzz that
     const { staged, keysOfTheJobRecord } = yield* stagedRunLaunchedWith(launched)
     const finished = yield* workerOn(staged)
     expect(finished.ultrafuzz_build).toEqual({ ...launched, worker: { kind: "source" } })
-    const complete = JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))
+    const complete = objectIn(yield* fs.readFileString(join(staged.root, "complete.json")))
     expect(complete.ultrafuzz_build).toEqual({ ...launched, worker: { kind: "source" } })
-    expect(Object.keys(complete.ultrafuzz_build)).toEqual(["command_line", "worker_sha256", "worker"])
+    expect(Object.keys(objectAt(complete, "ultrafuzz_build"))).toEqual(["command_line", "worker_sha256", "worker"])
     expect(Object.keys(complete)).toEqual([...keysOfTheJobRecord, "redactions"])
     expect(yield* fs.readFileString(join(staged.root, "run.json"))).toBe(yield* fs.readFileString(join(staged.root, "complete.json")))
     expect(parse(yield* fs.readFileString(join(staged.job.output_dir, "run.yml"))).ultrafuzz_build).toEqual(complete.ultrafuzz_build)
@@ -164,7 +165,7 @@ live("a worker that was built from another commit than the command line says so 
     const fs = yield* FileSystem.FileSystem
     const { staged } = yield* stagedRunLaunchedWith({ command_line: BUILD_OF_THE_COMMAND_LINE, worker_sha256: "f".repeat(64) })
     yield* Effect.provideService(workerOn(staged), BuildOfThisProgram, BUILD_OF_ANOTHER_COMMIT)
-    const complete = JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))
+    const complete = objectIn(yield* fs.readFileString(join(staged.root, "complete.json")))
     expect(complete.ultrafuzz_build).toEqual({ command_line: BUILD_OF_THE_COMMAND_LINE, worker_sha256: "f".repeat(64), worker: BUILD_OF_ANOTHER_COMMIT })
   }), 20_000)
 
@@ -173,11 +174,11 @@ live("the worker gives a record without a build of ultrafuzz none, and it keeps 
     const fs = yield* FileSystem.FileSystem
     const older = yield* stagedRun({ afterVersion: WRITES_A_REPORT })
     expect(Object.keys(yield* workerOn(older))).not.toContain("ultrafuzz_build")
-    expect(Object.keys(JSON.parse(yield* fs.readFileString(join(older.root, "complete.json"))))).not.toContain("ultrafuzz_build")
+    expect(Object.keys(objectIn(yield* fs.readFileString(join(older.root, "complete.json"))))).not.toContain("ultrafuzz_build")
     for (const ofALaterVersion of ["a later form", { command_line: "a later form", worker_sha256: "f".repeat(64) }]) {
       const { staged } = yield* stagedRunLaunchedWith(ofALaterVersion)
       yield* workerOn(staged)
-      const complete = JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))
+      const complete = objectIn(yield* fs.readFileString(join(staged.root, "complete.json")))
       expect([complete.status, complete.ultrafuzz_build]).toEqual(["succeeded", ofALaterVersion])
     }
   }), 30_000)
@@ -541,7 +542,7 @@ live("the worker process exits while an abandoned redaction pass is still runnin
     const lines = (yield* fs.readFileString(proof)).trim().split("\n")
     expect([...new Set(lines)]).toEqual(["reading"])
     expect(yield* fs.readFileString(neverRead)).toBe(`${FIXTURE_KEY}\n`)
-    const complete = JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))
+    const complete = objectIn(yield* fs.readFileString(join(staged.root, "complete.json")))
     expect(complete.omitted).toEqual([{ path: ".", reason: "Worker redaction pass stopped at the time limit; the collector redacts again before it packages" }])
   }), 40_000)
 
@@ -1040,6 +1041,8 @@ live("a harness that writes new tokens into auth.json, as a refresh does, leaves
     expect(record.usage).toEqual(CHATGPT_USAGE)
   }), 20_000)
 
+const RecordWithOmissions = Schema.fromJsonString(Schema.Struct({ omitted: Schema.Array(Schema.Struct({ path: Schema.String, reason: Schema.String })) }))
+
 live("a link that the harness left at the raw directory after it wrote new tokens into auth.json is not followed: a log with that name behind the link keeps its text, and the record says that the values may remain", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
@@ -1057,7 +1060,7 @@ live("a link that the harness left at the raw directory after it wrote new token
     yield* fs.writeFileString(join(staged.root, "refreshed.json"), refreshed)
     yield* Effect.exit(workerOn(staged, withLogin))
     expect(yield* fs.readFileString(join(staged.root, "outside/transcript.jsonl"))).toBe(behindTheLink)
-    const stored = JSON.parse(yield* fs.readFileString(join(staged.root, "run.json")))
+    const stored = Schema.decodeUnknownSync(RecordWithOmissions)(yield* fs.readFileString(join(staged.root, "run.json")))
     expect(stored.omitted.filter((item: { readonly path: string }) => item.path === "raw/transcript.jsonl").map((item: { readonly reason: string }) => item.reason.split(":")[0])).toEqual([
       "Token values that the harness wrote into its login file may remain"
     ])
@@ -1386,7 +1389,7 @@ const openCodeRun = (behaviour: (place: { readonly root: string; readonly raw: s
 
 const reportIn = (raw: string): string => `echo '# Report' > '${raw}/report.md'`
 
-const completionOf = (staged: StagedRun) => Effect.map(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(join(staged.root, "complete.json"))), (text) => JSON.parse(text))
+const completionOf = (staged: StagedRun) => Effect.map(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(join(staged.root, "complete.json"))), objectIn)
 
 const textOf = (path: string) => Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(path))
 
@@ -1822,7 +1825,7 @@ unlessRoot("an output redaction failure is a collection problem, not a publicati
     expect(record.error).toContain("Output redaction failed")
     expect(record.collection).toEqual({ state: "failed", path: null, report: null, error: record.error })
     expect(record.publication.state).toBe("disabled")
-    expect((yield* completionOf(staged)).collection.state).toBe("failed")
+    expect(memberAt(yield* completionOf(staged), "collection", "state")).toBe("failed")
   }), 20_000)
 
 const FILES_A_HARNESS_READS_BY_ITSELF = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "opencode.json", "opencode.jsonc", ".mcp.json"]
@@ -1885,7 +1888,7 @@ live("a run without a report and without a session ID gets no continuation, and 
     expect(record).toMatchObject({ status: "failed", end: "completed", exit_code: 0, session_id: null, continuation: null, continuation_skipped: "no-session" })
     expect(record.error).toBe(MISSING_REPORT)
     expect(yield* completionOf(staged)).toEqual(record)
-    expect(JSON.parse(yield* textOf(join(staged.root, "run.json"))).continuation_skipped).toBe("no-session")
+    expect(objectIn(yield* textOf(join(staged.root, "run.json"))).continuation_skipped).toBe("no-session")
     expect(parse(yield* textOf(join(staged.job.output_dir, "run.yml"))).continuation_skipped).toBe("no-session")
     expect(yield* isThere(join(staged.raw, "continuation.txt"))).toBe(false)
   }), 20_000)
