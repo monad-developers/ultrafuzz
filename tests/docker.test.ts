@@ -722,7 +722,7 @@ live("a copy of the completion record that reaches the limit of the copy ends th
     expect(seen.lines.join("\n")).toContain("cannot be used (Invalid stored run record)")
   }))
 
-live("a copy of a record that this machine could not write is an error of the status check and of recover, not a damaged record", () =>
+live("a copy of a record that this machine could not write is an error of the status check and of recover for that run, not a damaged record", () =>
   Effect.gen(function*() {
     const { docker, executor } = yield* dockerHost()
     const run = dockerRun()
@@ -731,7 +731,7 @@ live("a copy of a record that this machine could not write is an error of the st
       Effect.fail(
         new DockerCliFailure({ message: `Could not write the output of the command to ${fileOfStdout(command)}: ENOSPC: no space left on device, write` })
       ))
-    for (const failure of [yield* Effect.flip(executor.observe(run)), yield* Effect.flip(executor.recoverRecords({ config }))]) {
+    for (const failure of [yield* Effect.flip(executor.observe(run)), yield* Effect.flip(executor.recoverRecords({ config, id: RUN }))]) {
       expect(failure.message).toContain("ENOSPC: no space left on device")
     }
     expect(yield* TestConsole.errorLines).toEqual([])
@@ -1112,7 +1112,7 @@ const twoStores = Effect.map(dockerHost(), (host) => {
 live("recover lists the labelled volumes and reads the completion record of each, or else its run record, through readers that it removes", () =>
   Effect.gen(function*() {
     const { docker, executor, done, active } = yield* twoStores
-    expect(yield* executor.recoverRecords({ config })).toEqual([done, active])
+    expect(yield* executor.recoverRecords({ config })).toEqual({ records: [done, active], failures: [] })
     expect(argsOf(docker.find("volume ls"))).toEqual([["volume", "ls", "--filter", "label=ultrafuzz.run", "--format", '{{.Name}} {{.Label "ultrafuzz.run"}}']])
     expect(docker.find("create").map((call) => call.args[call.args.indexOf("--mount") + 1])).toEqual([
       `type=volume,source=${NAME},target=/run-data,readonly`,
@@ -1127,9 +1127,9 @@ live("recover lists the labelled volumes and reads the completion record of each
 live("recover for one run asks for the volumes with the label of that run, and a run without a volume gives nothing", () =>
   Effect.gen(function*() {
     const { docker, executor, active } = yield* twoStores
-    expect(yield* executor.recoverRecords({ config, id: OTHER_RUN })).toEqual([active])
+    expect(yield* executor.recoverRecords({ config, id: OTHER_RUN })).toEqual({ records: [active], failures: [] })
     expect(docker.find("volume ls")[0]?.args[3]).toBe(`label=ultrafuzz.run=${OTHER_RUN}`)
-    expect(yield* executor.recoverRecords({ config, id: "20200101-000000-00000000" })).toEqual([])
+    expect(yield* executor.recoverRecords({ config, id: "20200101-000000-00000000" })).toEqual({ records: [], failures: [] })
   }))
 
 live("recover refuses an ID that is not a run ID, and a configuration without a docker table", () =>
@@ -1148,7 +1148,10 @@ live("recover reads the stores in the order of the listing, skips lines that are
     docker.scripts.set("volume ls", exits({ stdout: `${OTHER_NAME} ${OTHER_RUN}\n\n--rm ${RUN}\nunlabelled\n${NAME} ${RUN}\n${NAME} not-a-run\n` }))
     docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", finished))
     docker.images.add("configured/image:2")
-    expect(yield* executor.recoverRecords({ config: { ...config, docker: { cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "configured/image:2" } } })).toEqual([finished])
+    expect(yield* executor.recoverRecords({ config: { ...config, docker: { cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "configured/image:2" } } })).toEqual({
+      records: [finished],
+      failures: [{ store: OTHER_NAME, reason: "The store has no run record" }]
+    })
     const readers = docker.find("create")
     expect(readers.map((command) => command.args.at(-1))).toEqual(["configured/image:2", "configured/image:2"])
     expect(readers.map((command) => command.args[command.args.indexOf("--mount") + 1])).toEqual([
@@ -1163,23 +1166,74 @@ live("a full recover skips a store whose record cannot be used, with a line on s
     docker.volumes.set(NAME, RUN)
     docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", "{not json"))
     const scan = yield* errorLinesOf(executor.recoverRecords({ config }))
-    expect(scan.result).toEqual([])
+    expect(scan.result).toEqual({ records: [], failures: [{ store: NAME, reason: "JSON Parse error: Expected '}'" }] })
     expect(scan.lines.join("\n")).toContain(`Skipped Docker volume ${NAME}`)
     expect(yield* Effect.flip(executor.recoverRecords({ config, id: RUN }))).toBeInstanceOf(ExecutorFailure)
     docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", dockerRun({ id: OTHER_RUN })))
-    expect(yield* executor.recoverRecords({ config })).toEqual([])
+    expect(yield* executor.recoverRecords({ config })).toEqual({
+      records: [],
+      failures: [{ store: NAME, reason: "The stored run record does not match its store (id, executor.volume_name)" }]
+    })
     expect(docker.containers.size).toBe(0)
   }))
 
-live("a failure of Docker itself fails the full recover, with no line about a skipped store, and the reader is removed", () =>
+live("a failure of Docker at the read of a store fails recover for that run with no line, the reader is removed, and a failed listing fails the full recover", () =>
   Effect.gen(function*() {
     const { docker, executor } = yield* dockerHost()
     docker.volumes.set(NAME, RUN)
     docker.scripts.set("cp", exits({ code: 1, stderr: "Error response from daemon: driver failed" }))
-    const failure = yield* Effect.flip(executor.recoverRecords({ config }))
+    const failure = yield* Effect.flip(executor.recoverRecords({ config, id: RUN }))
     expect(failure.message).toBe("docker cp failed (exit 1): Error response from daemon: driver failed")
     expect(yield* TestConsole.errorLines).toEqual([])
     expect(docker.containers.size).toBe(0)
+    docker.scripts.set("volume ls", exits({ code: 1, stderr: "Error response from daemon: listing failed" }))
+    expect((yield* Effect.flip(executor.recoverRecords({ config }))).message).toBe("docker volume ls failed (exit 1): Error response from daemon: listing failed")
+    expect(yield* TestConsole.errorLines).toEqual([])
+  }))
+
+const STORES = {
+  old: "20261104-000001-aaaaaaaa",
+  empty: "20261104-000002-bbbbbbbb",
+  foreign: "20261104-000003-cccccccc",
+  unread: "20261104-000004-dddddddd",
+  good: "20261104-000005-eeeeeeee"
+}
+
+const DRIVER_FAILED = "docker cp failed (exit 1): Error response from daemon: driver failed"
+
+live("a full recover reports a record that cannot be used, a store without a record, a record of another store and a store that Docker could not read, each once, and still reads the other stores", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const good = dockerRun({ id: STORES.good, state: "running" })
+    for (const run of Object.values(STORES)) docker.volumes.set(`ultrafuzz-${run}`, run)
+    docker.store.set(`ultrafuzz-${STORES.old}:/run-data/run.json`, tarWithFile("run.json", { ...dockerRun({ id: STORES.old }), schema: "ultrafuzz.run.v1" }))
+    docker.store.set(`ultrafuzz-${STORES.foreign}:/run-data/complete.json`, tarWithFile("complete.json", dockerRun({ id: OTHER_RUN })))
+    docker.store.set(`ultrafuzz-${STORES.good}:/run-data/run.json`, tarWithFile("run.json", good))
+    docker.scripts.set("cp", (command, usual) =>
+      command.args[1]?.startsWith(`ultrafuzz-reader-${STORES.unread}-`) ? Effect.succeed(exited({ code: 1, stderr: "Error response from daemon: driver failed" })) : usual)
+    const scan = yield* errorLinesOf(executor.recoverRecords({ config }))
+    const failures = [
+      { store: `ultrafuzz-${STORES.old}`, reason: "Invalid v0.2 run record" },
+      { store: `ultrafuzz-${STORES.empty}`, reason: "The store has no run record" },
+      { store: `ultrafuzz-${STORES.foreign}`, reason: "The stored run record does not match its store (id, executor.volume_name)" },
+      { store: `ultrafuzz-${STORES.unread}`, reason: DRIVER_FAILED }
+    ]
+    expect(scan.result).toEqual({ records: [good], failures })
+    expect(scan.lines).toEqual(failures.map(({ store, reason }) => `Skipped Docker volume ${store}: ${reason}`))
+    expect(docker.containers.size).toBe(0)
+  }))
+
+live("recover for one run reports a store without a record and a record of another store, and fails for a record that cannot be used and for a store that Docker could not read", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    docker.volumes.set(NAME, RUN)
+    expect(yield* executor.recoverRecords({ config, id: RUN })).toEqual({ records: [], failures: [{ store: NAME, reason: "The store has no run record" }] })
+    docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", { ...finished, executor: { ...finished.executor, name: "modal" } }))
+    expect((yield* executor.recoverRecords({ config, id: RUN })).failures).toEqual([{ store: NAME, reason: "The stored run record does not match its store (executor.name)" }])
+    docker.store.set(COMPLETION_RECORD, tarWithFile("complete.json", { ...finished, schema: "ultrafuzz.run.v1" }))
+    expect((yield* Effect.flip(executor.recoverRecords({ config, id: RUN }))).message).toBe("Invalid v0.2 run record")
+    docker.scripts.set("cp", exits({ code: 1, stderr: "Error response from daemon: driver failed" }))
+    expect((yield* Effect.flip(executor.recoverRecords({ config, id: RUN }))).message).toBe(DRIVER_FAILED)
   }))
 
 live("the executor that the application loads for docker runs the docker command of this host", () =>
@@ -1293,7 +1347,7 @@ live("through the engine, launch, status, collection and recover use docker comm
     expect(JSON.stringify(argsOf(docker.calls))).not.toContain(KEY)
 
     yield* fs.remove(join(home, "runs", run.id), { recursive: true })
-    expect((yield* engine.recover()).map((found) => found.id)).toEqual([run.id])
+    expect((yield* engine.recover()).runs.map((found) => found.id)).toEqual([run.id])
     expect((yield* engine.status(run.id)).collection.state).toBe("collected")
     expect(docker.verbs()).not.toContain("volume rm")
     expect(docker.find("rm").every((call) => call.args[2]?.startsWith(`ultrafuzz-reader-${run.id}-`))).toBe(true)

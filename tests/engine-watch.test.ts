@@ -122,6 +122,21 @@ timed("a watch collects each run in the cycle after it ended, settles a run with
     expect(lines).toEqual([progress("3. Not settled: 3.", 90)])
   }))
 
+timed("a watch ends on a prepared run that is older than two hours: the run ends as an error, with nothing to collect and without the executor", () =>
+  Effect.gen(function*() {
+    const { cloud, engine, launch, registry } = yield* local
+    const run = yield* launch({ repository: "example", label: "never-started" })
+    const fiveHoursAgo = DateTime.formatIso(DateTime.subtract(yield* DateTime.now, { hours: 5 }))
+    yield* registry.write({ ...run, state: "prepared", started_at: null, created_at: fiveHoursAgo, executor: { ...run.executor, runtime_id: null } })
+    cloud.observations = 0
+    const { rows, events, lines, cycles } = yield* watched(engine)
+    expect(events).toEqual(["never-started Ended", "never-started Collected"])
+    expect(rows).toMatchObject([{ _tag: "Watched", id: run.id, gaveUp: false, run: { state: "finished", status: "failed", end: "error", collection: { state: "collected", path: null, report: null } } }])
+    expect(runsOf(rows).map((record) => record.error)).toEqual(["The launch command ended before the run reached the executor."])
+    expect(runsOf(rows).map(settled)).toEqual([true])
+    expect([cycles, lines, cloud.observations, cloud.downloads]).toEqual([0, [], 0, 0])
+  }))
+
 timed("a watch continues after failed status checks and reports each row of failures of a run once", () =>
   Effect.gen(function*() {
     const { cloud, engine, launch, reconciler, statusCalls } = yield* local

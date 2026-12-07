@@ -1,5 +1,5 @@
 import { isAbsolute, join, resolve } from "node:path"
-import { Console, Context, DateTime, Effect, FileSystem, Layer, Result, Schema } from "effect"
+import { Console, Context, DateTime, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
 import { create as createTar } from "tar"
 import type { Config } from "./config"
 import { ANY_EXECUTE_BIT, BYTES_PER_MEBIBYTE, failInSystemWords, type FileSystemFailure, isFile, isInside } from "./files"
@@ -67,13 +67,23 @@ export interface Submission {
   readonly apiKey: string
 }
 
+export interface StoreFailure {
+  readonly store: string
+  readonly reason: string
+}
+
+export interface RecoveredRecords {
+  readonly records: Array<RunRecord>
+  readonly failures: Array<StoreFailure>
+}
+
 export interface Executor {
   readonly prepare: (record: RunRecord) => Effect.Effect<void, ExecutorFailure>
   readonly launch: (submission: Submission) => Effect.Effect<string, LaunchNotStarted | LaunchUnconfirmed>
   readonly observe: (record: RunRecord) => Effect.Effect<Observation, ExecutorFailure>
   readonly downloadOutputs: (request: { readonly record: RunRecord; readonly destination: string }) => Effect.Effect<Array<OmittedOutput>, ExecutorFailure>
   readonly cancel: (record: RunRecord) => Effect.Effect<CancelAnswer, ExecutorFailure>
-  readonly recoverRecords: (request: { readonly config: Config; readonly id?: string | undefined }) => Effect.Effect<Array<RunRecord>, ExecutorFailure>
+  readonly recoverRecords: (request: { readonly config: Config; readonly id?: string | undefined }) => Effect.Effect<RecoveredRecords, ExecutorFailure>
 }
 
 type ExecutorLoader<R = never> = (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | ExecutorRefused, R>
@@ -223,6 +233,20 @@ export const storedRunRecord = (text: string): Result.Result<RunRecord, StoredRe
     Result.try({ try: (): unknown => JSON.parse(text), catch: (cause) => unusable(sentenceOf(cause)) }),
     (stored) => isTrustedAsStoredRecord(stored) ? Result.succeed(stored) : Result.fail(unusable("Invalid v0.2 run record"))
   )
+
+export const recordOfItsStore = (
+  stored: Option.Option<RunRecord>,
+  store: { readonly run: string; readonly executor: ExecutorName; readonly volume: string }
+): Result.Result<RunRecord, string> => {
+  if (Option.isNone(stored)) return Result.fail("The store has no run record")
+  const { executor, id } = stored.value
+  const foreign = [
+    ...(id === store.run ? [] : ["id"]),
+    ...(executor.name === store.executor ? [] : ["executor.name"]),
+    ...(executor.volume_name === store.volume ? [] : ["executor.volume_name"])
+  ]
+  return foreign.length === 0 ? Result.succeed(stored.value) : Result.fail(`The stored run record does not match its store (${foreign.join(", ")})`)
+}
 
 export const reportUnusableRecord = (record: RunRecord, failure: StoredRecordUnusable): Effect.Effect<void> =>
   record.state === "finished"

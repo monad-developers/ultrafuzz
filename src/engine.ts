@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto"
 import { join, resolve } from "node:path"
-import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Result, Schema } from "effect"
+import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema } from "effect"
 import { redactText } from "./redaction"
 import { Workspace } from "./config"
 import {
@@ -11,6 +11,7 @@ import {
   ExecutorRegistry,
   LaunchNotStarted,
   notConfigured,
+  type RecoveredRecords,
   RUN_ID_REFUSED,
   RUN_STORE_MOUNT
 } from "./executor"
@@ -32,7 +33,7 @@ import type { StopSignal } from "./runtime"
 import { type InputToStage, stagingOperations } from "./source"
 import { RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure } from "./thrown"
-import { ENVIRONMENT_VARIABLE_NAME, type ExecutorName, isRunId, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
+import { ENVIRONMENT_VARIABLE_NAME, type ExecutorName, EXECUTORS, isRunId, type LaunchOptions, type RunRecord, VERSION, type WorkerJob } from "./types"
 
 const WATCH_MAX_FAILED_ATTEMPTS_IN_A_ROW = 5
 
@@ -164,6 +165,20 @@ const afterStatus = (
   return { events, attempts: { started, failedInARow: attempt, retryAt: nextAttemptAt, gaveUp } }
 }
 
+interface Recovery {
+  readonly runs: Array<RunRecord>
+  readonly failures: Array<{ readonly executor: ExecutorName; readonly store: string | null; readonly reason: string }>
+  readonly conflicts: Array<{ readonly id: string; readonly fields: Array<string> }>
+}
+
+const WRITTEN_BY_THE_LAUNCH_ONLY = ["executor.name", "executor.volume_name", "label", "source.repository", "source.commit", "profile.sha256", "created_at"]
+
+const valueAt = (record: unknown, path: string): unknown =>
+  path.split(".").reduce<unknown>((value, key) => Predicate.hasProperty(value, key) ? value[key] : undefined, record)
+
+const fieldsThatDiffer = (local: RunRecord, stored: RunRecord): Array<string> =>
+  WRITTEN_BY_THE_LAUNCH_ONLY.filter((path) => valueAt(local, path) !== valueAt(stored, path))
+
 const oldestFirst = (a: RunRecord, b: RunRecord): number => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
 
 const isLabel = (label: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label)
@@ -208,7 +223,7 @@ export class Engine extends Context.Service<Engine, {
   readonly wait: (id: string) => Effect.Effect<RunRecord, RegistryFailure | EngineFailure>
   readonly watch: (options: WatchOptions) => Effect.Effect<Array<WatchRow>, RegistryFailure | EngineFailure>
   readonly cancel: (id: string) => Effect.Effect<RunRecord, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
-  readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Array<RunRecord>, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
+  readonly recover: (request?: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined }) => Effect.Effect<Recovery, RegistryFailure | ExecutorFailure | ExecutorRefused | EngineFailure>
   readonly launch: (request: LaunchOptions) => Effect.Effect<RunRecord, EngineFailure | ProfileError | RegistryFailure>
 }>()("ultrafuzz/Engine") {
   static readonly layerOverReconciler = Layer.effect(
@@ -245,23 +260,73 @@ export class Engine extends Context.Service<Engine, {
 
       const keepLocalRecordOrWrite = Effect.fn("Engine.keepLocalRecordOrWrite")(function*(recovered: RunRecord) {
         yield* registry.operationOnNewRun(recovered.id)
-        const existing = yield* Effect.catchTag(Effect.asSome(registry.read(recovered.id)), "RunNotFound", () => Effect.succeedNone)
-        if (Option.isSome(existing)) return existing.value
+        const local = yield* Effect.result(registry.read(recovered.id))
+        if (Result.isSuccess(local)) return { _tag: "Kept" as const, run: local.success, differing: fieldsThatDiffer(local.success, recovered) }
+        if (local.failure._tag !== "RunNotFound") return { _tag: "Unreadable" as const, failure: local.failure }
         yield* registry.write(recovered)
-        return recovered
+        return { _tag: "Written" as const, run: recovered }
       }, Effect.scoped)
 
+      const storedRecords = (executor: ExecutorName, id?: string) =>
+        Effect.flatMap(executors.get(executor), (platform) => platform.recoverRecords({ config, id }))
+
+      const writeRecovered = Effect.fn("Engine.writeRecovered")(function*(
+        found: RecoveredRecords,
+        asked: { readonly executor: ExecutorName; readonly id: string | undefined }
+      ) {
+        const { executor } = asked
+        const recovery: Recovery = { runs: [], failures: found.failures.map((failure) => ({ executor, ...failure })), conflicts: [] }
+        for (const record of found.records) {
+          const outcome = yield* keepLocalRecordOrWrite({ ...record, collection: { ...NOTHING_COLLECTED } })
+          if (outcome._tag === "Unreadable") {
+            if (asked.id !== undefined) return yield* outcome.failure
+            const reason = redactedSentence(outcome.failure)
+            recovery.failures.push({ executor, store: record.id, reason })
+            yield* Console.error(`Run ${record.id}: the local record cannot be read (${reason}). It stays as it is, and the run is not recovered.`)
+            continue
+          }
+          recovery.runs.push(outcome.run)
+          if (outcome._tag === "Written" || outcome.differing.length === 0) continue
+          recovery.conflicts.push({ id: record.id, fields: outcome.differing })
+          yield* Console.error(
+            `Run ${record.id}: the local record differs from the record in the ${executor} store (${outcome.differing.join(", ")}). The local record is kept.`
+          )
+        }
+        return recovery
+      })
+
+      const configuredExecutors = EXECUTORS.filter((name) => configuredExecutor(config, name) !== undefined)
+
+      const recoverFromEveryExecutor = Effect.gen(function*() {
+        const recovery: Recovery = { runs: [], failures: [], conflicts: [] }
+        const unread = []
+        for (const executor of configuredExecutors) {
+          const found = yield* Effect.result(storedRecords(executor))
+          if (Result.isFailure(found)) {
+            unread.push(found.failure)
+            const reason = redactedSentence(found.failure)
+            recovery.failures.push({ executor, store: null, reason })
+            yield* Console.error(`The ${executor} executor could not be read: ${reason}`)
+            continue
+          }
+          const written = yield* writeRecovered(found.success, { executor, id: undefined })
+          recovery.runs.push(...written.runs)
+          recovery.failures.push(...written.failures)
+          recovery.conflicts.push(...written.conflicts)
+        }
+        const [first] = unread
+        if (first !== undefined && unread.length === configuredExecutors.length) return yield* first
+        return recovery
+      })
+
       const recover = Effect.fn("Engine.recover")(function*(request: { readonly id?: string | undefined; readonly executor?: ExecutorName | undefined } = {}) {
-        if (request.id && !isRunId(request.id)) return yield* failed(RUN_ID_REFUSED)
+        const id = request.id ? request.id : undefined
+        if (id !== undefined && !isRunId(id)) return yield* failed(RUN_ID_REFUSED)
+        if (id === undefined && request.executor === undefined && configuredExecutors.length > 1) return yield* recoverFromEveryExecutor
         const usable = usableExecutor(request.executor ?? config.defaults.executor)
         if (Result.isFailure(usable)) return yield* failed(usable.failure)
-        const executor = yield* executors.get(usable.success.name)
-        const found = yield* executor.recoverRecords({ config, id: request.id })
-        return yield* Effect.forEach(
-          found,
-          (record) => keepLocalRecordOrWrite({ ...record, collection: { ...NOTHING_COLLECTED } }),
-          { concurrency: 1 }
-        )
+        const executor = usable.success.name
+        return yield* writeRecovered(yield* storedRecords(executor, id), { executor, id })
       })
 
       const recordExcludedSourcePaths = Effect.fn("Engine.recordExcludedSourcePaths")(function*(draft: RunRecord, excluded: ReadonlyArray<string>) {
@@ -407,10 +472,10 @@ export class Engine extends Context.Service<Engine, {
           yield* fs.writeFileString(join(stagingDirectory, "prompt.txt"), prompt)
           yield* fs.writeFileString(join(stagingDirectory, "job.json"), JSON.stringify(job))
           const handedOverAt = yield* nowIso
-          const launching = yield* registry.update(id, (current) =>
-            current.end === "cancelled"
-              ? endedWithNothingOnExecutor(draft, { end: "cancelled", at: handedOverAt })
-              : { ...draft, state: "launching", started_at: handedOverAt })
+          const launching = yield* registry.update(id, (current) => {
+            if (current.end === "cancelled") return endedWithNothingOnExecutor(draft, { end: "cancelled", at: handedOverAt })
+            return current.state === "finished" ? current : { ...draft, state: "launching", started_at: handedOverAt }
+          })
           if (launching.state === "finished") return launching
           handOver.reachedExecutor = true
           return yield* Effect.uninterruptible(Effect.gen(function*() {
@@ -436,10 +501,13 @@ export class Engine extends Context.Service<Engine, {
           const detail = redactText(redactedSentence(failure), [apiKey]).text
           const platformMayHaveAcceptedRun = handOver.reachedExecutor && !(failure instanceof LaunchNotStarted)
           const at = yield* nowIso
-          yield* registry.update(id, (current) => ({
-            ...(platformMayHaveAcceptedRun ? current : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
-            error: detail
-          }))
+          yield* registry.update(id, (current) => {
+            if (!handOver.reachedExecutor && current.state === "finished" && current.end !== "cancelled") return current
+            return {
+              ...(platformMayHaveAcceptedRun ? current : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
+              error: detail
+            }
+          })
           return yield* failed(`Run ${id}: ${detail}${platformMayHaveAcceptedRun ? " Use status to reconcile a possibly accepted launch." : ""}`)
         })
 

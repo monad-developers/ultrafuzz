@@ -226,7 +226,7 @@ integration("recover rebuilds a lost registry entry from the volume, also after 
     const noteRunsOfOtherWorkspaces = Effect.map(Effect.orDie(runsInRegistry(home)), (now) => {
       for (const run of now) if (!before.has(run) && run !== id) broughtByRecoverFromOtherWorkspaces.add(run)
     })
-    const recovered = (yield* Effect.ensuring(engine.recover(), noteRunsOfOtherWorkspaces)).find((run) => run.id === id)
+    const recovered = (yield* Effect.ensuring(engine.recover(), noteRunsOfOtherWorkspaces)).runs.find((run) => run.id === id)
     expect(recovered).toMatchObject({ state: "finished", status: "succeeded", end: "completed", collection: { state: "pending", path: null, report: null } })
     const collected = yield* engine.status(id)
     expect(collected.collection.state).toBe("collected")
@@ -234,7 +234,7 @@ integration("recover rebuilds a lost registry entry from the volume, also after 
 
     yield* inspect("rm", name)
     yield* fs.remove(join(home, "runs", id), { recursive: true })
-    expect((yield* engine.recover({ id })).map((run) => run.id)).toEqual([id])
+    expect((yield* engine.recover({ id })).runs.map((run) => run.id)).toEqual([id])
     const again = yield* engine.collect({ id, downloadAgain: false })
     expect(again).toMatchObject({ state: "finished", status: "succeeded", collection: { state: "collected" } })
     expect(yield* fs.readFileString(again.collection.report ?? "")).toContain("foundry.toml")

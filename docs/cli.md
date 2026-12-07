@@ -16,7 +16,7 @@ Run `bun dist/cli.js --help` for the same list. Run `bun dist/cli.js <command> -
 | `watch [id...]` | Collect many runs as they end, then print a summary. See [Watch many runs](watch.md). |
 | `collect <id>` | Collect the local report. Retry publication if it is enabled. |
 | `cancel <id>` | Request a stop, with time to export artifacts. |
-| `recover [id]` | Rebuild local records from the executor's retained storage. |
+| `recover [id]` | Rebuild local records from the retained storage of the configured executors. See [Recover](#recover). |
 | `profiles` | List profiles and their supported harnesses. |
 
 `list` prints every run of the workspace, whatever its repository, one line for each run, the newest first. A line holds the run ID, the label, the repository as the run record has it, and the state. Then comes the path of the local report, or the reason why there is none (`collection failed` or `no report`); a run that is not collected yet has nothing there. The pull request comes last, if there is one. With `--json`, the field `runs` holds the run records. The lines of `recover` have the same parts without the repository.
@@ -45,7 +45,7 @@ Global options: `--home <directory>`, `--json`, `--help` (or `-h`), `--version`,
 | `watch` | `--interval <seconds>` | The pause between two cycles, from 5 to 86400. The default is 60. |
 | `watch` | `--once` | Do one cycle, print the summary and exit. |
 | `collect` | `--force` | Download and package again. If this fails for a run that is already collected, the command fails, and the earlier package and the record stay as they are. |
-| `recover` | `--executor <name>` | The executor whose storage is read. |
+| `recover` | `--executor <name>` | Read the storage of this executor only. Without it, every configured executor is read, or for one run ID the executor of the configuration. |
 
 A switch (`--json`, `--publish`, `--force`, `--once`) takes no value. The form `--once=false` is accepted and switches it off. An option that is given again takes its last value; only `--input` collects every value. `--timeout` and `--interval` take decimal digits only: `0x50`, `1e4` and `+5` are refused.
 
@@ -65,13 +65,24 @@ With `--json`, each command prints one JSON object with a `schema` field. `watch
 
 ## Failed launches and lost runs
 
-A launch can fail before the run reaches the executor, for example when Docker is not installed or the clone fails. A launch can also fail at the executor, for example when Docker cannot start the container or Modal refuses the sandbox. The executor then removes what it created. In both cases the run is recorded as failed at once. It has nothing to collect, and `status` prints the cause. If the executor cannot confirm that nothing is left, the run stays in the state `launching`: the error text says `Use status to reconcile a possibly accepted launch`, and `status` records such a run as lost after 30 minutes. If a launch is killed while it prepares the run, the record stays in the state `prepared`. Use `cancel` and then `status` to end it.
+A launch can fail before the run reaches the executor, for example when Docker is not installed or the clone fails. A launch can also fail at the executor, for example when Docker cannot start the container or Modal refuses the sandbox. The executor then removes what it created. In both cases the run is recorded as failed at once. It has nothing to collect, and `status` prints the cause. If the executor cannot confirm that nothing is left, the run stays in the state `launching`: the error text says `Use status to reconcile a possibly accepted launch`, and `status` records such a run as lost after 30 minutes. If a launch is killed while it prepares the run, the record stays in the state `prepared` at first. Two hours after the run was created, the next `status`, `wait` or `watch` records it as failed, with the error `The launch command ended before the run reached the executor.` and with nothing to collect, so `wait` and `watch` end. `wait` exits with code 0 then, because no collection and no publication failed. To end such a run earlier, use `cancel` and then `status`. A launch that still prepares a run after two hours, for example during a very long image build, loses the run in the same way when another command checks it: the launch then starts nothing on the executor and prints the run as failed.
 
 A run can end without the completion record of its worker, for example when the executor stopped the worker or did not know the run for 30 minutes. `status` on such a run asks the executor again. If the record is there then, the run is collected again. If the executor has the run alive, the run is active again. If the run was recorded as lost and the executor now gives the exit code of its worker, the run is recorded as ended with an error and with that code, and its outputs are collected. `watch` does this only while the run is not settled.
 
 A run can be recorded as lost although the executor has no store for it. The collection of such a run fails each time with the text `was not found`, and each `watch` without IDs tries it again and exits with code 1. There are two causes. The first is a launch that was killed after the record got the state `launching` and before the executor created the store: `status` records such a run as lost after 30 minutes. The second is a failed launch from an earlier commit of this release, after which the executor removed the store. No command repairs such a record. Make sure that the credentials and the environment of the command are those of the launch. Then delete the directory `~/.ultrafuzz/runs/<run-id>/`.
 
 A command with a run ID that the workspace does not have fails with the text `Run <id> was not found`. It creates nothing.
+
+## Recover
+
+`recover` reads the run records that the executors keep in their stores and writes a local record for each run that has none. It starts nothing, and it never changes a local record that exists.
+
+- Without `--executor` and without a run ID, it reads every executor that has a table in `ultrafuzz.toml`, first `docker` and then `modal`. With `--executor`, it reads only that executor. With a run ID and without `--executor`, it reads the executor that `executor` under `[defaults]` names.
+- A recovery failure is one store, or one whole executor, that gave no run. The kinds are: a record that cannot be used, a store without `run.json` and `complete.json`, a record that names another run, executor or volume than its store, a store that could not be read, a local record that cannot be read, and, when two executors are read, an executor that could not be asked at all. Each failure is one line on standard error, and the other stores and the other executor are still read. The line of an executor is `The <name> executor could not be read: <reason>`. A local record that cannot be read is left as it is.
+- A conflict is a local record that differs from the record in the store in a field that only the launch writes: `executor.name`, `executor.volume_name`, `label`, `source.repository`, `source.commit`, `profile.sha256` or `created_at`. The local record stays as it is, the run is listed with its local record, and one line on standard error names the run and the fields.
+- Failures and conflicts do not change the exit code: it is 0, as long as one executor could be asked. Standard output lists the runs as `list` does, or prints `No recoverable runs found.`
+- With `--json`, the line has `runs`, then `failures`, then `conflicts`. The two lists are always there and are empty when there is nothing to report. A failure is `{"executor": "docker", "store": "ultrafuzz-<run-id>", "reason": "..."}`. `store` is the name of the Docker volume or of the Modal Volume, the run ID for a local record that cannot be read, and `null` when the whole executor failed. A conflict is `{"id": "<run-id>", "fields": ["source.commit"]}`.
+- The command fails, with exit code 1, when no executor could be asked. It prints the reason as `Error: <reason>`, or as the `ultrafuzz.error.v2` line with `--json`, and writes no record. This is the case when only one executor is read and it cannot be asked: `--executor` or a run ID is given, or `ultrafuzz.toml` has a table for one executor only. It is also the case when two executors are read and neither can be asked: each has its line on standard error, and the reason of the command is that of `docker`. With a run ID it also fails when the record in the store of that run cannot be used, when that store could not be read, or when the local record of that run cannot be read.
 
 ## Cancel
 

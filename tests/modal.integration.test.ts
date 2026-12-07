@@ -243,14 +243,14 @@ onModal("recover rebuilds a lost registry entry from the Volume, and the listing
     const id = progress.first?.id ?? ""
     rmSync(join(home, "runs", id), { recursive: true })
     expect((yield* ultrafuzz.list).map((run) => run.id)).not.toContain(id)
-    const [recovered] = yield* ultrafuzz.recover({ id })
+    const [recovered] = (yield* ultrafuzz.recover({ id })).runs
     expect(recovered).toMatchObject({ id, state: "finished", status: "succeeded", end: "completed", collection: { state: "pending", path: null, report: null } })
     const collected = yield* ultrafuzz.status(id)
     expect(collected.collection.state).toBe("collected")
     expect(readFileSync(collected.collection.report ?? "", "utf8")).toContain("foundry.toml")
     expect(collected.omitted.map((item) => item.path)).toContain("raw/outside-link")
 
-    expect((yield* listing.recover()).map((run) => run.id)).toContain(id)
+    expect((yield* listing.recover()).runs.map((run) => run.id)).toContain(id)
     expect((yield* listing.list).map((run) => run.id)).toContain(id)
     expect(runsInTheRegistry().sort()).toEqual([...launched].sort())
     expect(yield* nameOfVolume(id)).toBe(id)

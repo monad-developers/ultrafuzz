@@ -19,6 +19,7 @@ import {
   type Observation,
   type OmittedOutput,
   PackageRoot,
+  recordOfItsStore,
   reportUnusableRecord,
   RUN_ID_REFUSED,
   RUN_STORE_MOUNT,
@@ -27,6 +28,7 @@ import {
   type StoredRecordFile,
   type StoredRecordUnusable,
   storedRunRecord,
+  type StoreFailure,
   type Submission,
   tarOfDirectory,
   unusableStoredRecord,
@@ -950,23 +952,26 @@ export const makeModalExecutor = Effect.gen(function*() {
     const names = named === undefined ? yield* namesOfListedRunVolumes(client, place) : new Set([named])
     const app = yield* Effect.cached(appOf(client, place))
     const records: Array<RunRecord> = []
+    const failures: Array<StoreFailure> = []
     for (const name of names) {
-      const stored = Effect.gen(function*() {
+      const read = Effect.gen(function*() {
         const store = yield* existingVolume({ client, place, name })
-        if (Option.isNone(store)) return Option.none<RunRecord>()
+        if (Option.isNone(store)) return Option.none<Result.Result<RunRecord, string>>()
         const reader = yield* helperSandbox({ client, app: yield* app, store: store.value, mount: "read-only", lifetime: HELPER_SANDBOX_LIFETIME })
         const complete = yield* readStoredRecord(reader, "complete.json")
-        return Option.isSome(complete) ? complete : yield* readStoredRecord(reader, "run.json")
+        const stored = Option.isSome(complete) ? complete : yield* readStoredRecord(reader, "run.json")
+        return Option.some(recordOfItsStore(stored, { run: name, executor: "modal", volume: name }))
       }).pipe(Effect.scoped)
-      const record = yield* (named === undefined
-        ? Effect.catchTag(stored, "StoredRecordUnusable", (damage) =>
-          Effect.as(Console.error(`Skipped Modal Volume ${name}: ${damage.message}`), Option.none<RunRecord>()))
-        : stored)
-      if (Option.isSome(record) && record.value.id === name && record.value.executor.name === "modal" && record.value.executor.volume_name === name) {
-        records.push(record.value)
+      const found = yield* (named === undefined ? Effect.catch(read, (failure) => Effect.succeedSome(Result.fail(failure.message))) : read)
+      if (Option.isNone(found)) continue
+      if (Result.isSuccess(found.value)) {
+        records.push(found.value.success)
+        continue
       }
+      failures.push({ store: name, reason: found.value.failure })
+      yield* Console.error(`Skipped Modal Volume ${name}: ${found.value.failure}`)
     }
-    return records
+    return { records, failures }
   }, asExecutorFailure)
 
   const executor: Executor = { prepare, launch, observe, downloadOutputs, cancel, recoverRecords }
