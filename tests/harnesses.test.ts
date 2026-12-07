@@ -129,6 +129,17 @@ for (const harness of HARNESSES) {
     }).pipe(Effect.provideService(WorkerEnvironment, { ...CREDENTIALS_OF_THE_HOST, PATH: "/bin/of/the/worker" })))
 }
 
+for (const harness of HARNESSES) {
+  live(`the environment that the worker makes for ${harness} switches the dynamic test linking of Forge off, whatever value the worker holds for that variable`, () =>
+    Effect.gen(function*() {
+      for (const ofTheWorker of [{}, { FOUNDRY_DYNAMIC_TEST_LINKING: "true" }, { FOUNDRY_DYNAMIC_TEST_LINKING: "" }]) {
+        const staged = yield* stagedJob(harness)
+        const context = yield* Effect.provideService(preparedHarness(staged, "secret"), WorkerEnvironment, { ...ofTheWorker, PATH: "/bin/of/the/worker" })
+        expect(Object.entries(context.env).filter(([name]) => name.startsWith("FOUNDRY_"))).toEqual([["FOUNDRY_DYNAMIC_TEST_LINKING", "false"]])
+      }
+    }))
+}
+
 live("a profile config fragment wins over the generated configuration, as docs/profiles.md says", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

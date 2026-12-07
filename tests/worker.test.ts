@@ -5,6 +5,7 @@ import { closeSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import { parse } from "yaml"
 import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate, Result } from "effect"
+import { adapterOf } from "../src/harness-adapters"
 import type { StopSignal } from "../src/runtime"
 import { type Command, exitCode, Subprocess } from "../src/subprocess"
 import type { RunRecord, WorkerJob } from "../src/types"
@@ -776,6 +777,36 @@ live("a Claude Code run on a subscription starts the harness with CLAUDE_CODE_OA
     expect(yield* fs.readFileString(join(staged.job.output_dir, "usage.yml"))).toContain("cost_usd: 0.5\n")
     expect(yield* fs.readFileString(join(staged.job.output_dir, "run.yml"))).toContain("  provider: anthropic\n  auth: subscription\n")
   }), 20_000)
+
+const SESSION_STARTS = {
+  opencode: SESSION,
+  codex: CODEX_THREAD,
+  "claude-code": `echo '{"type":"system","session_id":"${CLAUDE_SESSION}"}'`
+} as const
+
+const LINKING_SEEN = `{ printenv FOUNDRY_DYNAMIC_TEST_LINKING || echo unset; }`
+
+for (const [harness, variable] of ROUTE_VARIABLES) {
+  live(`the ${harness} harness runs its version check, its first call and its continuation with the dynamic test linking of Forge switched off, also when the worker holds another value`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* stagedRun({
+        harness,
+        afterVersion: ({ root, raw }) =>
+          ["cat >/dev/null", SESSION_STARTS[harness], `if [ -s '${root}/linking.txt' ]; then ${reportIn(raw)}; fi`, `${LINKING_SEEN} >> '${root}/linking.txt'`].join("\n")
+      })
+      const started: Array<{ readonly command: ReadonlyArray<string>; readonly env: Readonly<Record<string, string | undefined>> | undefined }> = []
+      const record = yield* workerOn(staged, { credentials: { [variable]: FIXTURE_KEY, FOUNDRY_DYNAMIC_TEST_LINKING: "true" }, spawned: (spawn) => started.push(spawn) })
+      expect(record).toMatchObject({ status: "succeeded", continuation: { initial_exit_code: 0, exit_code: 0, report_after: true } })
+      const calls = started.filter((spawn) => spawn.command[0] === adapterOf(harness).executable)
+      expect(calls.map((spawn) => [spawn.command[1] === "--version" ? "version check" : "call", spawn.env?.["FOUNDRY_DYNAMIC_TEST_LINKING"]])).toEqual([
+        ["version check", "false"],
+        ["call", "false"],
+        ["call", "false"]
+      ])
+      expect(yield* fs.readFileString(join(staged.root, "linking.txt"))).toBe("false\nfalse\n")
+    }), 20_000)
+}
 
 const LOGIN = chatGptLogin({ refreshedAt: "2026-12-03T11:00:00.000Z" })
 
