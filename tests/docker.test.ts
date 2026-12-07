@@ -9,7 +9,7 @@ import type { Config } from "../src/config"
 import { CleanupTimeLimit } from "../src/docker"
 import { type DockerAnswer, DockerCli, DockerCliFailure, type DockerCommand } from "../src/docker-cli"
 import { Engine, HostEnvironment } from "../src/engine"
-import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, WORKER_COMMAND } from "../src/executor"
+import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, LaunchUnconfirmed, type RunResource, type StoreIdentity, WORKER_COMMAND } from "../src/executor"
 import { settled } from "../src/reconciler"
 import { RunRegistry } from "../src/store"
 import { Subprocess } from "../src/subprocess"
@@ -36,6 +36,7 @@ import {
   tarOf,
   tarWithFile,
   textOfRegularFiles,
+  VOLUME_CREATED_AT,
   withoutImage,
   withResources
 } from "./support/docker"
@@ -63,7 +64,7 @@ const config: Config = {
 }
 
 const launchOf = Effect.fn("launchOf")(function*(executor: Executor, record: RunRecord) {
-  return yield* executor.launch({ record, stagingDirectory: yield* stagedRun(record), apiKey: KEY })
+  return (yield* executor.launch({ record, stagingDirectory: yield* stagedRun(record), apiKey: KEY })).runtimeId
 })
 
 const argsOf = (calls: ReadonlyArray<DockerCall>): ReadonlyArray<ReadonlyArray<string>> => calls.map((call) => call.args)
@@ -123,6 +124,14 @@ live("a launch makes a labelled volume and a container that mounts only it, give
     }])
     expect(argsOf(docker.find("start"))).toEqual([["start", NAME]])
     expect(docker.containers.get(NAME)?.status).toBe("running")
+  }))
+
+live("a launch on Docker answers with the container ID alone, and the record in the store gets no Volume ID: Docker gives a volume no ID", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun()
+    expect(yield* executor.launch({ record: run, stagingDirectory: yield* stagedRun(run), apiKey: KEY })).toEqual({ runtimeId: CONTAINER_ID })
+    expect(docker.uploads.at(-1)?.run?.executor).toEqual(run.executor)
   }))
 
 live("a launch uploads the staged inputs and then the job with a new deadline, as archives owned by root, and leaves no archive on the host", () =>
@@ -507,7 +516,7 @@ live("an interruption before the container is created ends the launch at once al
     const handedBack: Array<string> = []
     const stagingDirectory = yield* stagedRun(dockerRun())
     const launch = executor.launch({ record: dockerRun(), stagingDirectory, apiKey: KEY })
-    const fiber = yield* Effect.forkChild(Effect.uninterruptible(Effect.tap(launch, (runtimeId) => Effect.sync(() => handedBack.push(runtimeId)))))
+    const fiber = yield* Effect.forkChild(Effect.uninterruptible(Effect.tap(launch, (launched) => Effect.sync(() => handedBack.push(launched.runtimeId)))))
     yield* volume.reached
     const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)))
     expect(Exit.hasInterrupts(exit)).toBe(true)
@@ -1100,6 +1109,209 @@ live("a cancel asks Docker for nothing more when the container is gone, ended or
     expect(docker.verbs().every((verb) => verb === "container inspect")).toBe(true)
   }))
 
+const STORE_FORMAT = '{{.Name}} {{.CreatedAt}} {{index .Labels "ultrafuzz.run"}} {{index .Labels "ultrafuzz.schema"}}'
+const STORE: StoreIdentity = { kind: "docker-volume", name: NAME, id: `${NAME}@${VOLUME_CREATED_AT}`, createdAt: VOLUME_CREATED_AT }
+const CONTAINER: RunResource = { kind: "docker-container", name: NAME, id: CONTAINER_ID }
+const VOLUME: RunResource = { kind: "docker-volume", name: NAME, id: STORE.id }
+const READERS_HINT = `Remove reader containers of the run: docker ps -aq --filter label=ultrafuzz.reader=${RUN}`
+const NOT_OF_THE_RUN = `Docker volume ${NAME} does not carry the label of run ${RUN}. It is left alone.`
+
+const recorded = withResources({ runtime_id: CONTAINER_ID })
+
+const hostWithEndedRun = Effect.map(dockerHost(), (host) => {
+  host.docker.ended(recorded)
+  return host
+})
+
+live("the look at the store of a run asks docker once, for the name, the creation time and both labels of the volume, and a run without a volume has no store", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* hostWithEndedRun
+    expect(yield* executor.inspectStore(recorded)).toEqual(Option.some(STORE))
+    expect(docker.calls).toEqual([{ args: ["volume", "inspect", "--format", STORE_FORMAT, NAME] }])
+    docker.volumeFacts.set(NAME, { createdAt: "" })
+    expect(yield* executor.inspectStore(recorded)).toEqual(Option.some({ kind: "docker-volume", name: NAME, id: `${NAME}@`, createdAt: null }))
+    docker.volumes.clear()
+    expect(yield* executor.inspectStore(recorded)).toEqual(Option.none())
+    expect(docker.verbs()).toEqual(["volume inspect", "volume inspect", "volume inspect"])
+  }))
+
+live("the removal of a store asks for the container, removes it by its full ID without force, looks at the volume again and removes it by name: four docker commands, in this order", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* hostWithEndedRun
+    const removed = yield* executor.removeStore({ record: recorded, expected: STORE })
+    expect(argsOf(docker.calls)).toEqual([
+      ["container", "inspect", "--format", '{{.Id}} {{.State.Status}} {{.State.ExitCode}} {{index .Config.Labels "ultrafuzz.run"}}', NAME],
+      ["rm", CONTAINER_ID],
+      ["volume", "inspect", "--format", STORE_FORMAT, NAME],
+      ["volume", "rm", NAME]
+    ])
+    expect(removed).toEqual([{ ...CONTAINER, outcome: "deleted" }, { ...VOLUME, outcome: "deleted" }])
+    expect(docker.containers.size + docker.volumes.size).toBe(0)
+    expect([...docker.images]).toEqual(["example/worker:1"])
+  }))
+
+live("a volume that docker refuses to remove, as one that a reader container still uses, is retained with the words of docker and the command that lists the readers", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* hostWithEndedRun
+    const inUse = `Error response from daemon: remove ${NAME}: volume is in use - [${"ab".repeat(32)}]`
+    docker.scripts.set("volume rm", exits({ code: 1, stderr: `${inUse}\n` }))
+    expect(yield* executor.removeStore({ record: recorded, expected: STORE })).toEqual([
+      { ...CONTAINER, outcome: "deleted" },
+      { ...VOLUME, outcome: "retained", error: `docker volume rm failed (exit 1): ${inUse} ${READERS_HINT}` }
+    ])
+    expect(docker.verbs()).toEqual(["container inspect", "rm", "volume inspect", "volume rm"])
+    expect(docker.volumes.has(NAME)).toBe(true)
+  }))
+
+type FakeDocker = Effect.Success<ReturnType<typeof dockerHost>>["docker"]
+
+const volumesOfSomeoneElse: ReadonlyArray<readonly [name: string, change: (docker: FakeDocker) => void, reason: string]> = [
+  ["lost the label of the run", (docker) => docker.volumes.set(NAME, ""), NOT_OF_THE_RUN],
+  ["carries the label of another run", (docker) => docker.volumes.set(NAME, OTHER_RUN), NOT_OF_THE_RUN],
+  [
+    "carries another schema label",
+    (docker) => docker.volumeFacts.set(NAME, { schema: "ultrafuzz.run.v3" }),
+    `Docker volume ${NAME} does not carry the label ultrafuzz.schema=ultrafuzz.run.v2. It is left alone.`
+  ],
+  [
+    "has another creation time",
+    (docker) => docker.volumeFacts.set(NAME, { createdAt: "2026-12-01T08:00:00Z" }),
+    `Docker volume ${NAME} has the identity ${NAME}@2026-12-01T08:00:00Z, not ${STORE.id}. It is left alone.`
+  ],
+  [
+    "carries a run label that holds the run ID, a space and the schema, and no schema label",
+    (docker) => {
+      docker.volumes.set(NAME, `${RUN} ultrafuzz.run.v2`)
+      docker.volumeFacts.set(NAME, { schema: "" })
+    },
+    `docker volume inspect returned an unexpected answer for ${NAME}.`
+  ]
+]
+
+for (const [name, change, reason] of volumesOfSomeoneElse) {
+  live(`a volume that ${name} at the second look is left alone with the reason, and docker is not asked to remove it`, () =>
+    Effect.gen(function*() {
+      const { docker, executor } = yield* hostWithEndedRun
+      const expected = Option.getOrThrow(yield* executor.inspectStore(recorded))
+      change(docker)
+      const removed = yield* executor.removeStore({ record: recorded, expected })
+      expect(removed).toEqual([{ ...CONTAINER, outcome: "deleted" }, { ...VOLUME, outcome: "retained", error: reason }])
+      expect(docker.verbs()).toEqual(["volume inspect", "container inspect", "rm", "volume inspect"])
+      expect(docker.volumes.has(NAME)).toBe(true)
+    }))
+}
+
+live("a container with the label of another run stops the removal: docker is asked for nothing more, and the container and the volume are retained with that reason", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* hostWithEndedRun
+    docker.holds(recorded, { status: "exited", run: OTHER_RUN })
+    const error = `Docker container ${NAME} does not carry the label of run ${RUN}. It is left alone.`
+    expect(yield* executor.removeStore({ record: recorded, expected: STORE })).toEqual([
+      { ...CONTAINER, outcome: "retained", error },
+      { ...VOLUME, outcome: "retained", error }
+    ])
+    expect(docker.verbs()).toEqual(["container inspect"])
+    expect([docker.containers.has(NAME), docker.volumes.has(NAME)]).toEqual([true, true])
+  }))
+
+live("a container that still runs, pauses or restarts stops the removal with the words that it still runs, and it is not stopped", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* hostWithEndedRun
+    for (const status of ["running", "paused", "restarting"]) {
+      docker.holds(recorded, { status })
+      expect(yield* executor.removeStore({ record: recorded, expected: STORE })).toEqual([
+        { ...CONTAINER, outcome: "retained", error: "the container still runs" },
+        { ...VOLUME, outcome: "retained", error: "the container still runs" }
+      ])
+    }
+    expect(docker.verbs()).toEqual(["container inspect", "container inspect", "container inspect"])
+    expect([docker.containers.has(NAME), docker.volumes.has(NAME)]).toEqual([true, true])
+  }))
+
+live("a container with another ID than the full ID in the record stops the removal, and a container that never started is removed as one that ended", () =>
+  Effect.gen(function*() {
+    const other = yield* hostWithEndedRun
+    const otherId = "f".repeat(64)
+    other.docker.holds(recorded, { status: "exited", id: otherId })
+    const error = `Docker container ${NAME} has ID ${otherId}, not ${CONTAINER_ID}. It is left alone.`
+    expect(yield* other.executor.removeStore({ record: recorded, expected: STORE })).toEqual([
+      { ...CONTAINER, id: otherId, outcome: "retained", error },
+      { ...VOLUME, outcome: "retained", error }
+    ])
+    expect(other.docker.verbs()).toEqual(["container inspect"])
+    const unstarted = yield* hostWithEndedRun
+    unstarted.docker.holds(recorded, { status: "created" })
+    const byName = withResources({ runtime_id: NAME })
+    expect((yield* unstarted.executor.removeStore({ record: byName, expected: STORE })).map((resource) => resource.outcome)).toEqual(["deleted", "deleted"])
+    expect(argsOf(unstarted.docker.find("rm"))).toEqual([["rm", CONTAINER_ID]])
+  }))
+
+live("a run without a container has its volume removed, and a container or a volume that docker no longer has is absent, also when it goes between the look and the removal", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* hostWithEndedRun
+    docker.containers.clear()
+    expect(yield* executor.removeStore({ record: recorded, expected: STORE })).toEqual([{ ...CONTAINER, outcome: "absent" }, { ...VOLUME, outcome: "deleted" }])
+    expect(docker.verbs()).toEqual(["container inspect", "volume inspect", "volume rm"])
+    expect(yield* executor.removeStore({ record: withResources({}), expected: STORE })).toEqual([{ ...CONTAINER, id: null, outcome: "absent" }, { ...VOLUME, outcome: "absent" }])
+    expect(docker.verbs().slice(3)).toEqual(["container inspect", "volume inspect"])
+    const racing = yield* hostWithEndedRun
+    racing.docker.scripts.set("rm", exits({ code: 1, stderr: `Error response from daemon: No such container: ${CONTAINER_ID}` }))
+    racing.docker.scripts.set("volume rm", exits({ code: 1, stderr: `Error response from daemon: get ${NAME}: no such volume` }))
+    expect(yield* racing.executor.removeStore({ record: recorded, expected: STORE })).toEqual([{ ...CONTAINER, outcome: "absent" }, { ...VOLUME, outcome: "absent" }])
+  }))
+
+live("a container that docker refuses to remove is retained with the words of docker, and its volume is not looked at", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* hostWithEndedRun
+    docker.scripts.set("rm", exits({ code: 1, stderr: "Error response from daemon: removal of the container is already in progress" }))
+    const error = "docker rm failed (exit 1): Error response from daemon: removal of the container is already in progress"
+    expect(yield* executor.removeStore({ record: recorded, expected: STORE })).toEqual([
+      { ...CONTAINER, outcome: "retained", error },
+      { ...VOLUME, outcome: "retained", error }
+    ])
+    expect(docker.verbs()).toEqual(["container inspect", "rm"])
+    expect(docker.volumes.has(NAME)).toBe(true)
+  }))
+
+live("a docker that cannot be asked for the container or for the volume fails the look and the removal, and a volume that cannot be looked at after its container went is retained with the words of docker", () =>
+  Effect.gen(function*() {
+    const absent = yield* executorOver(withoutDockerCommand, yield* packageRoot())
+    for (const failure of [yield* Effect.flip(absent.inspectStore(recorded)), yield* Effect.flip(absent.removeStore({ record: recorded, expected: STORE }))]) {
+      expect(failure).toBeInstanceOf(ExecutorFailure)
+      expect(failure.message).toBe(NO_DOCKER_COMMAND)
+    }
+    const { docker, executor } = yield* hostWithEndedRun
+    docker.scripts.set("volume inspect", exits({ code: 1, stderr: "Error response from daemon: driver failed" }))
+    expect((yield* Effect.flip(executor.inspectStore(recorded))).message).toBe("docker volume inspect failed (exit 1): Error response from daemon: driver failed")
+    expect(yield* executor.removeStore({ record: recorded, expected: STORE })).toEqual([
+      { ...CONTAINER, outcome: "deleted" },
+      { ...VOLUME, outcome: "retained", error: "docker volume inspect failed (exit 1): Error response from daemon: driver failed" }
+    ])
+    docker.scripts.set("container inspect", exits({ code: 1, stderr: "Error response from daemon: driver failed" }))
+    expect((yield* Effect.flip(executor.removeStore({ record: recorded, expected: STORE }))).message).toBe("docker container inspect failed (exit 1): Error response from daemon: driver failed")
+    expect(docker.verbs()).not.toContain("volume rm")
+    const ofModal = dockerRun({ executor: { name: "modal", app: "a", cpu: 1, memory_mib: 1, timeout_seconds: 1, volume_name: RUN, runtime_id: null } })
+    expect((yield* Effect.flip(executor.inspectStore(ofModal))).message).toBe(`Run ${RUN} belongs to the modal executor, not Docker.`)
+  }))
+
+live("an answer about a volume that does not start with the name of the volume and hold four fields fails the look, and at the removal the volume is retained", () =>
+  Effect.gen(function*() {
+    const { docker, executor } = yield* hostWithEndedRun
+    const unexpected = `docker volume inspect returned an unexpected answer for ${NAME}.`
+    for (const stdout of ["", "\n", `other ${STORE.createdAt} ${RUN} ultrafuzz.run.v2\n`, `${NAME} ${STORE.createdAt} ${RUN}\n`]) {
+      docker.scripts.set("volume inspect", exits({ stdout }))
+      const failure = yield* Effect.flip(executor.inspectStore(recorded))
+      expect(failure).toBeInstanceOf(ExecutorFailure)
+      expect(failure.message).toBe(unexpected)
+    }
+    expect(yield* executor.removeStore({ record: recorded, expected: STORE })).toEqual([
+      { ...CONTAINER, outcome: "deleted" },
+      { ...VOLUME, outcome: "retained", error: unexpected }
+    ])
+    expect(docker.verbs()).not.toContain("volume rm")
+    expect(docker.volumes.has(NAME)).toBe(true)
+  }))
+
 const twoStores = Effect.map(dockerHost(), (host) => {
   const done = dockerRun({ state: "finished", status: "succeeded", end: "completed" })
   const active = dockerRun({ id: OTHER_RUN, state: "running" })
@@ -1322,6 +1534,7 @@ live("through the engine, launch, status, collection and recover use docker comm
     const run = yield* engine.launch({ repository: "example", label: "local" }).pipe(Effect.provideService(HostEnvironment, ENVIRONMENT))
     const name = `ultrafuzz-${run.id}`
     expect(run).toMatchObject({ state: "running", executor: { name: "docker", runtime_id: CONTAINER_ID, container_name: name, volume_name: name } })
+    expect(Object.keys(run.executor).at(-1)).toBe("runtime_id")
     expect((yield* engine.status(run.id)).state).toBe("running")
 
     const stored = docker.uploads.at(-1)?.run

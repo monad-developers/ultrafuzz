@@ -10,10 +10,13 @@ import {
   type ExecutorRefused,
   ExecutorRegistry,
   LaunchNotStarted,
+  LaunchUnconfirmed,
   notConfigured,
   type RecoveredRecords,
   RUN_ID_REFUSED,
-  RUN_STORE_MOUNT
+  RUN_STORE_MOUNT,
+  withHandlesOf,
+  withStoreId
 } from "./executor"
 import { failInSystemWords, type FileSystemFailure, ifPresent, isNonemptyFile } from "./files"
 import { WorkspaceHome } from "./home"
@@ -496,7 +499,7 @@ export class Engine extends Context.Service<Engine, {
           if (launching.state === "finished") return launching
           handOver.reachedExecutor = true
           return yield* Effect.uninterruptible(Effect.gen(function*() {
-            const runtimeId = yield* platform.launch({ record: launching, stagingDirectory, apiKey })
+            const launched = yield* platform.launch({ record: launching, stagingDirectory, apiKey })
             const acceptedAt = yield* nowIso
             const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
               ...current,
@@ -507,7 +510,7 @@ export class Engine extends Context.Service<Engine, {
               started_at: acceptedAt,
               finished_at: null,
               collection: { ...NOTHING_COLLECTED },
-              executor: { ...current.executor, runtime_id: runtimeId }
+              executor: withHandlesOf(current.executor, launched)
             }))
             if (running.end === "cancelled") yield* platform.cancel(running)
             return running
@@ -518,10 +521,11 @@ export class Engine extends Context.Service<Engine, {
           const detail = redactText(redactedSentence(failure), [apiKey]).text
           const platformMayHaveAcceptedRun = handOver.reachedExecutor && !(failure instanceof LaunchNotStarted)
           const at = yield* nowIso
+          const storeLeft = failure instanceof LaunchUnconfirmed ? failure.storeId : undefined
           yield* registry.update(id, (current) => {
             if (!handOver.reachedExecutor && current.state === "finished" && current.end !== "cancelled") return current
             return {
-              ...(platformMayHaveAcceptedRun ? current : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
+              ...(platformMayHaveAcceptedRun ? { ...current, executor: withStoreId(current.executor, storeLeft) } : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
               error: detail
             }
           })

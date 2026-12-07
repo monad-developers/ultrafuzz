@@ -46,7 +46,9 @@ const executorWithoutStore: Executor = {
   observe: () => storeFailure,
   downloadOutputs: () => storeFailure,
   cancel: () => storeFailure,
-  recoverRecords: () => storeFailure
+  recoverRecords: () => storeFailure,
+  inspectStore: () => storeFailure,
+  removeStore: () => storeFailure
 }
 
 export const executorThat = (answers: Partial<Executor>): Layer.Layer<ExecutorRegistry> =>

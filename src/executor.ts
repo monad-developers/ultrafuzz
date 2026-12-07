@@ -37,7 +37,10 @@ export class LaunchNotStarted extends Schema.TaggedError<LaunchNotStarted>()("La
   }
 }
 
-export class LaunchUnconfirmed extends Schema.TaggedError<LaunchUnconfirmed>()("LaunchUnconfirmed", { cause: Schema.Defect() }) {
+export class LaunchUnconfirmed extends Schema.TaggedError<LaunchUnconfirmed>()("LaunchUnconfirmed", {
+  cause: Schema.Defect(),
+  storeId: Schema.optional(Schema.String)
+}) {
   override get message() {
     return sentenceOf(this.cause)
   }
@@ -77,13 +80,44 @@ export interface RecoveredRecords {
   readonly failures: Array<StoreFailure>
 }
 
+export interface Launched {
+  readonly runtimeId: string
+  readonly storeId?: string | undefined
+}
+
+export interface StoreIdentity {
+  readonly kind: "modal-volume" | "docker-volume"
+  readonly name: string
+  readonly id: string
+  readonly createdAt: string | null
+}
+
+export interface RunResource {
+  readonly kind: StoreIdentity["kind"] | "docker-container"
+  readonly name: string
+  readonly id: string | null
+}
+
+type RemovedResource = RunResource & ({ readonly outcome: "deleted" | "absent" } | { readonly outcome: "retained"; readonly error: string })
+
+export const withOutcome = (resource: RunResource, outcome: "deleted" | "absent"): RemovedResource => ({ ...resource, outcome })
+
+export const retained = (resource: RunResource, error: string): RemovedResource => ({ ...resource, outcome: "retained", error })
+
+export interface StoreToRemove {
+  readonly record: RunRecord
+  readonly expected: StoreIdentity
+}
+
 export interface Executor {
   readonly prepare: (record: RunRecord) => Effect.Effect<void, ExecutorFailure>
-  readonly launch: (submission: Submission) => Effect.Effect<string, LaunchNotStarted | LaunchUnconfirmed>
+  readonly launch: (submission: Submission) => Effect.Effect<Launched, LaunchNotStarted | LaunchUnconfirmed>
   readonly observe: (record: RunRecord) => Effect.Effect<Observation, ExecutorFailure>
   readonly downloadOutputs: (request: { readonly record: RunRecord; readonly destination: string }) => Effect.Effect<Array<OmittedOutput>, ExecutorFailure>
   readonly cancel: (record: RunRecord) => Effect.Effect<CancelAnswer, ExecutorFailure>
   readonly recoverRecords: (request: { readonly config: Config; readonly id?: string | undefined }) => Effect.Effect<RecoveredRecords, ExecutorFailure>
+  readonly inspectStore: (record: RunRecord) => Effect.Effect<Option.Option<StoreIdentity>, ExecutorFailure>
+  readonly removeStore: (removal: StoreToRemove) => Effect.Effect<Array<RemovedResource>, ExecutorFailure>
 }
 
 type ExecutorLoader<R = never> = (name: ExecutorName) => Effect.Effect<Executor, ExecutorFailure | ExecutorRefused, R>
@@ -140,6 +174,12 @@ export const executorRecord = (plan: {
     runtime_id: null
   }
 }
+
+export const withStoreId = (executor: ExecutorRecord, storeId: string | undefined): ExecutorRecord =>
+  executor.name === "modal" && storeId !== undefined ? { ...executor, volume_id: storeId } : executor
+
+export const withHandlesOf = (executor: ExecutorRecord, launched: Launched): ExecutorRecord =>
+  withStoreId({ ...executor, runtime_id: launched.runtimeId }, launched.storeId)
 
 export const stageRuntime = Effect.fn("Executor.stageRuntime")(function*(place: {
   readonly stagingDirectory: string

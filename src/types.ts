@@ -40,7 +40,13 @@ const ExecutorHandles = {
 }
 
 export const ExecutorRecord = Schema.Union([
-  Schema.Struct({ ...ExecutorHandles, name: Schema.Literal("modal"), app: Schema.String, environment: Schema.optional(Schema.String) }),
+  Schema.Struct({
+    ...ExecutorHandles,
+    name: Schema.Literal("modal"),
+    app: Schema.String,
+    environment: Schema.optional(Schema.String),
+    volume_id: Schema.optional(Schema.String)
+  }),
   Schema.Struct({ ...ExecutorHandles, name: Schema.Literal("docker"), container_name: Schema.String })
 ])
 export type ExecutorRecord = Types.DeepMutable<typeof ExecutorRecord.Type>

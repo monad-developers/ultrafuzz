@@ -7,7 +7,7 @@ import { Clock, Console, Effect, Layer, Logger, Option } from "effect"
 import type { ModalClient, Sandbox } from "modal"
 import { ProcessConsole } from "../src/console"
 import { Engine, HostEnvironment } from "../src/engine"
-import { type Executor, ExecutorRegistry, PackageRoot } from "../src/executor"
+import { type Executor, ExecutorRegistry, PackageRoot, type RunResource } from "../src/executor"
 import { makeModalExecutor, ModalFailure, ModalSdk } from "../src/modal"
 import { sentenceOf } from "../src/thrown"
 import type { RunRecord } from "../src/types"
@@ -132,7 +132,7 @@ const twoWorkspacesOnOneExecutor = Effect.gen(function*() {
   writeFileSync(join(home, "ultrafuzz.toml"), configOf({ pinned, small }))
   yield* (yield* workspaceAt(listingHome)).init
   cpSync(join(home, "ultrafuzz.toml"), join(listingHome, "ultrafuzz.toml"))
-  return { ultrafuzz: yield* engineAt(home, executor), listing: yield* engineAt(listingHome, executor) }
+  return { executor, ultrafuzz: yield* engineAt(home, executor), listing: yield* engineAt(listingHome, executor) }
 }).pipe(Effect.provide(Layer.merge(BunFileSystem.layer, sdkOfThisAccount)))
 
 const engines = Effect.runSync(Effect.cached(twoWorkspacesOnOneExecutor))
@@ -164,7 +164,7 @@ const stopped = Effect.fn("stopped")(function*(sandbox: Sandbox) {
 
 const sandboxAndVolumeRemoved = Effect.fn("sandboxAndVolumeRemoved")(function*(id: string) {
   const sandbox = yield* Effect.option(asked(() => client().sandboxes.fromName(APP, id, { includeTerminated: true })))
-  if (progress.passed < 3) yield* reportOfUnfinishedRun(id, sandbox)
+  if (progress.passed < 4) yield* reportOfUnfinishedRun(id, sandbox)
   if (Option.isSome(sandbox)) yield* Effect.catch(stopped(sandbox.value), (error) => Console.error(`Could not stop the sandbox of run ${id}: ${error}`))
   yield* Effect.catch(asked(() => client().volumes.delete(id, { allowMissing: true })), (error) => Console.error(`Could not delete Modal Volume ${id}: ${error}`))
 })
@@ -277,3 +277,30 @@ onModal("a run that is cancelled in flight ends as cancelled and still collects 
     expect(yield* nameOfVolume(run.id)).toBe(run.id)
     progress.passed++
   }), 20 * MINUTE)
+
+const withRecordedVolume = (run: RunRecord, volumeId: string): RunRecord =>
+  run.executor.name === "modal" ? { ...run, executor: { ...run.executor, volume_id: volumeId } } : run
+
+onModal("the removal of a store deletes the Volume of the run by the ID that the launch recorded, and leaves the Volume alone for a record that names another ID", () =>
+  Effect.gen(function*() {
+    expect(progress.first).toBeDefined()
+    const { executor, ultrafuzz } = yield* engines
+    const run = yield* ultrafuzz.status(progress.first?.id ?? "")
+    const store = Option.getOrThrow(yield* executor.inspectStore(run))
+    const volume: RunResource = { kind: "modal-volume", name: run.id, id: store.id }
+    expect(store).toEqual({ kind: "modal-volume", name: run.id, id: store.id, createdAt: null })
+    expect(store.id).toMatch(/^vo-/)
+    expect(run.executor).toMatchObject({ name: "modal", volume_id: store.id })
+
+    const ofAnotherVolume = withRecordedVolume(run, "vo-not-the-volume-of-this-run")
+    expect(yield* executor.removeStore({ record: ofAnotherVolume, expected: store })).toEqual([
+      { ...volume, outcome: "retained", error: `Modal Volume ${run.id} has ID ${store.id}, not vo-not-the-volume-of-this-run. It is left alone.` }
+    ])
+    expect(yield* nameOfVolume(run.id)).toBe(run.id)
+
+    expect(yield* executor.removeStore({ record: run, expected: store })).toEqual([{ ...volume, outcome: "deleted" }])
+    expect(yield* executor.inspectStore(run)).toEqual(Option.none())
+    expect(yield* executor.removeStore({ record: run, expected: store })).toEqual([{ ...volume, outcome: "absent" }])
+    expect(readFileSync(run.collection.report ?? "", "utf8")).toContain("# Test report")
+    progress.passed++
+  }), 10 * MINUTE)

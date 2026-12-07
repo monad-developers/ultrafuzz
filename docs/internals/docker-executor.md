@@ -19,7 +19,7 @@ The Docker executor runs one container and one named volume for each run, throug
 
 - The container and the volume of a run are both named `ultrafuzz-<run-id>` and carry the label `ultrafuzz.run=<run-id>`, so both are found without the local registry. The label `ultrafuzz.schema` holds the schema of the run record.
 - Before a name is given to docker, the executor checks the run ID and both names. A name starts with a letter or a digit and holds only letters, digits, `_`, `.` and `-`. So docker cannot read a name as an option, and `docker cp` cannot read it as `container:path`.
-- A container or a volume that has the name of a run and not its label belongs to someone else. The executor fails and never touches it.
+- A container or a volume that has the name of a run and not its label belongs to someone else. The executor never touches it: an operation that reads it fails, and a removal reports it as retained.
 - The volume is the only mount of the container. No host directory and no Docker socket enter it.
 - The volume holds the workspace and the home of the harness. The harness user must be able to run a new file from each of them and to take an exclusive file lock there, because the build tools and package caches of an audit need both. The integration test (`bun run test:docker`) checks this on a Docker Engine.
 - The key reaches the container by name: the argument is `--env OPENROUTER_API_KEY`, and the value is in the environment of the one client that creates the container. The key is in no argument, no label and no uploaded file.
@@ -81,6 +81,23 @@ The Docker executor runs one container and one named volume for each run, throug
 - The stop client is started and left running. The code relies on the daemon to send SIGTERM at once and SIGKILL after 300 seconds also when the client and this process have ended. No test ends the stop client or this process before the container has stopped: the integration test (`bun run test:docker`) is the only test that cancels a run on a Docker Engine, and it ends neither.
 - A container that has ended or never started has nothing to stop, and the answer is still `stop-requested`. Without a container the answer is `runtime-unknown`, and the engine decides what that means.
 - The volume and the container stay.
+
+## Looking at a store and removing it
+
+- Docker gives a volume no ID. The identity of the store of a run is the name of the volume, its two labels and the creation time that Docker reports.
+- `inspectStore` sends one command: `docker volume inspect --format '{{.Name}} {{.CreatedAt}} {{index .Labels "ultrafuzz.run"}} {{index .Labels "ultrafuzz.schema"}}' <name>`. It answers for every volume that has the name in the record, whatever its labels are. The removal judges the labels. The answer must hold exactly four fields with one space between them, and the first must be the name that was asked for. Any other answer is the failure `docker volume inspect returned an unexpected answer for <name>.`, so a label value with a space in it cannot be read as two labels. At the second look of a removal this failure is the reason why the volume is `retained`.
+- The `id` of a Docker store is the name, an `@` and the creation time, for example `ultrafuzz-<run-id>@2026-11-03T12:00:00Z`. A volume that is made again under the same name has another creation time, so it has another `id`. Docker reports the creation time in whole seconds: a volume that is removed and made again in the same second with the same two labels cannot be told from the first one. For a volume without a creation time the `id` ends with the `@`, and the creation time of the identity is `null`.
+- `removeStore` sends at most four commands, in this order:
+  1. `docker container inspect` by name. Without a container the removal goes on. The removal stops, and nothing is removed, for a container without the label of the run, for a container that is `running`, `paused` or `restarting` (the reason is `the container still runs`), and for a container whose ID is not the ID in the record, when the record holds a full ID of 64 digits.
+  2. `docker rm <full id>`, without `--force`. The ID is the one that the first command printed, so the command cannot reach a container that got the name in between. Docker refuses a container that runs. A removal that Docker refuses stops here too.
+  3. The command of `inspectStore` again. The volume is removed only when it carries the label `ultrafuzz.run` with the ID of the run and the label `ultrafuzz.schema` with the schema of this version, and when its `id` is the expected one. Otherwise `docker volume rm` is not sent.
+  4. `docker volume rm <name>`.
+- The answer lists two resources in this order: the container and the volume. When the removal stops at the container, the volume is `retained` with the reason of the container.
+- The container goes first for two reasons: Docker refuses to remove a volume that a container refers to, and the configuration of the container holds the key.
+- `No such container` and `no such volume` in the answer of a removal mean `absent`: someone else removed it in between. Every other failure of `docker volume rm` is `retained` with the words of docker and this hint: `Remove reader containers of the run: docker ps -aq --filter label=ultrafuzz.reader=<run-id>`. The usual cause is a reader container that a killed command left. The removal does not look for that wording, so it does not depend on it. The wording of a Docker Engine for a volume in use is not verified on this host.
+- Reader containers and the worker image are never removed: another command can be reading through a reader, and all runs share the image.
+- The operation fails only when the record is not a usable Docker record, when docker cannot be asked for the container, or when the answer about the container cannot be read. From the second look at the volume on, what goes wrong is the reason of the volume, so the answer still says what happened to the container.
+- The two removals after a failed launch ("Launch" above) are older and do not use these steps: they remove by name what the same launch just made.
 
 ## Recover
 
