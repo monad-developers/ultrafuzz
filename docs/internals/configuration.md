@@ -1,0 +1,59 @@
+# Workspace and configuration
+
+A workspace is one directory with the configuration file, the profile catalog and the run registry. `src/config.ts` holds the `Workspace` service, which makes a workspace and loads its configuration. This page states the facts that the service rests on. [Configuration](../config.md) describes the file for a user.
+
+## The workspace directory
+
+- `WorkspaceHome` in `src/home.ts` holds the absolute path of the workspace. The services of a workspace read it from there, so two workspaces in one process do not share anything.
+- `resolveHome` gives the default: the value of `ULTRAFUZZ_HOME`, taken against the working directory when it is relative, or `.ultrafuzz` in the home directory of the user when the variable is unset or empty. Only the command line reads it, and only when `--home` is absent.
+
+## Init
+
+- `init` makes the workspace directory, `runs` and `prompts` with mode 0700. A directory that exists keeps its mode.
+- `init` installs the bundled profiles into `prompts`. It adds what is missing and changes nothing that exists. So a file that the user edited is kept, and a file that is new in the package is added, also inside a profile that the user edited.
+- Whether an entry exists is decided without following a symbolic link. An entry of any kind at the place of a bundled file or link is kept, and nothing is written through a link, also when the target of the link does not exist.
+- A bundled directory needs a real directory at its place, or nothing. A file or a symbolic link there makes `init` fail with a `ConfigError`, and nothing is installed through the link. A directory at the place of a bundled file or link fails in the same way. The rule holds for `prompts` itself. The message is frozen, because the command line prints it and a script can hold it. It is the sentence of the recursive copy (`cp`) of the runtime.
+- A new file and a new directory get the mode that they have in the package. A symbolic link of the package is installed as a link to the full path of its target. Files that tools leave in the package ([Profile catalog](profiles.md)) are not installed.
+- `init` writes the configuration template with mode 0600, and only when no `ultrafuzz.toml` exists. An existing file is never changed.
+- Two inits of one workspace at the same time both succeed.
+- `BundledProfiles` holds the directory of the bundled profiles. Its default is `profiles` next to the directory of the module, which is right both for `src/` and for the bundle in `dist/`.
+
+## Loading
+
+- The file is parsed as TOML. A syntax fault is reported in the words of the TOML parser.
+- The parsed document is decoded with a Schema. A key that the schema does not have is a fault: a typing error in a key must not be ignored, because `modle = "..."` would start a run with another model.
+- A file with a fault is refused with one sentence for one fault: `Config <table>.<key> must be <rule>.`, `Unknown config <table> field: <keys>`, `Invalid repository alias: <alias>` or `Config has no [<executor>] table, ...`.
+- Of several faults, one is reported, and which one is frozen. Scripts and stored run records hold these sentences, so a file with two faults must keep its sentence. The Schema reports the faults of the whole file in its own order, and `FROZEN_CHECK_ORDER` in `src/config.ts` puts them in the frozen order.
+- The order is:
+  1. The unknown keys of the root.
+  2. `defaults` is a table, then `openrouter` is a table.
+  3. The unknown keys of `defaults`, then the unknown keys of `openrouter`.
+  4. `defaults.harness`, then `defaults.executor`.
+  5. `[docker]`, then `[modal]`. For each: it is a table, its unknown keys, `timeout_seconds` is a positive integer, `timeout_seconds` is in its range, `cpu`, `memory_mib`, `image`.
+  6. The selected executor has a table.
+  7. `repositories` is a table.
+  8. Each repository, in the order of the file. For each: its alias, it is a table, its unknown keys, `results_repository`, `url`, `scope`, `revision`.
+  9. `openrouter.key_env`.
+  10. The profile catalog is a real directory.
+  11. `defaults.model`, `defaults.effort`, `defaults.audit_profile`, `modal.app`, `modal.environment`.
+- The five keys of step 11 are checked after the profile catalog. So a file with a fault in one of them and no other fault gives the sentence of the catalog when `<home>/prompts` is missing or is not a directory.
+- Every rule of the file is a check of the text as it is in the file. The Schema does not report a rule on a changed value when another key of the file has a fault. So the `owner/name` rule of `results_repository` tests the text without the address parts, and the change that removes them comes after it.
+- A table that is present is always checked, also the table of the executor that is not selected. Only the table of the selected executor must be present. A launch can name the other executor when its table is present.
+- Docker is the default executor. A file that has a `[modal]` table, no `[docker]` table and no `executor` key selects Modal.
+- A string value must have a character that is not white space. `defaults.model` is the exception: it can be empty, because a launch can name the model.
+- A number must be finite and greater than zero. TOML can write `inf` and `nan`, and both are refused.
+- `timeout_seconds` is between 3600 and 86400. It covers the continuation and the export of the results.
+- An omitted `defaults.audit_profile` selects `v2/pareto`. The template of `init` names `v2/property-specification-collaborative`, so a new workspace uses that profile, and a file without the key uses Pareto.
+- `results_repository` can be a GitHub address. The prefix `https://github.com/`, then a final `.git`, then a final `/` are removed, and the rest must be `owner/name`.
+- `<home>/prompts` must be a real directory. A symbolic link there is refused.
+
+## The loaded value
+
+- The keys of the loaded value have a fixed order, whatever the order in the file: `executor`, `harness`, `model`, `effort`, `audit_profile` in the defaults, and `cpu`, `memory_mib`, `timeout_seconds`, `image`, `app`, `environment` in an executor table. The executor table is copied into the `executor` block of each new run record, so this order is the key order in `run.json`. The repositories keep the order of the file.
+- An optional key that the file does not have is absent from the loaded value.
+- The table of the repositories has no inherited keys. A lookup of an alias such as `toString` or `constructor` finds nothing unless the file has that alias, so a launch for such a name is an unknown repository.
+
+## Failures
+
+- `ConfigError`: the file or the catalog is missing or has a fault, or an entry of the wrong kind is at the place of a bundled profile entry. The message is the sentence for the user.
+- `FileSystemFailure`: every other failure of the file system, in the words and with the code of the system.

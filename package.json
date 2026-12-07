@@ -7,19 +7,24 @@
   "bin": {
     "ultrafuzz": "dist/cli.js"
   },
-  "files": ["dist", "profiles", "plugins", "web", "docs", "Dockerfile", "README.md", "LICENSE.md"],
+  "files": ["dist", "profiles", "plugins", "docs", "Dockerfile", "README.md", "LICENSE.md"],
   "scripts": {
     "dev": "bun src/cli.ts",
     "build": "bun scripts/build.ts",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "bun --bun tsc --noEmit",
     "test": "bun test",
     "test:docker": "ULTRAFUZZ_DOCKER_TEST=1 bun test ./tests/docker.integration.test.ts --timeout 1800000",
     "test:modal": "ULTRAFUZZ_MODAL_TEST=1 bun test ./tests/modal.integration.test.ts --timeout 1800000",
     "test:pareto": "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s profiles/v2/pareto/skills/pareto-security-review/tests",
-    "check": "bun run typecheck && bun test && bun run test:pareto && bun run build"
+    "lint": "bun scripts/lint.ts",
+    "lint:effect": "bun scripts/effect-diagnostics.ts",
+    "check": "bun run typecheck && bun run lint && bun run lint:effect && CI=true bun test && bun run test:pareto && bun run build"
   },
+  "effectDiagnosticsBaseline": [],
   "dependencies": {
+    "@effect/platform-bun": "4.1.7",
     "@scure/bip39": "2.4.0",
+    "effect": "4.1.7",
     "modal": "0.11.1",
     "proper-lockfile": "4.1.2",
     "smol-toml": "1.9.0",
@@ -27,6 +32,7 @@
     "yaml": "2.8.1"
   },
   "devDependencies": {
+    "@effect/language-service": "0.87.5",
     "@types/bun": "1.3.10",
     "@types/proper-lockfile": "4.1.4",
     "typescript": "5.9.3"

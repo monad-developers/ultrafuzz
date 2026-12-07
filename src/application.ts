@@ -1,0 +1,26 @@
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { Effect, Layer } from "effect"
+import { DockerCli } from "./docker-cli"
+import { ExecutorFailure, ExecutorRegistry } from "./executor"
+import { Git } from "./git"
+import { GitHubCli } from "./github"
+import { Publisher } from "./publish"
+import { Subprocess } from "./subprocess"
+
+const loadedAtFirstUse = <Module>(load: () => Promise<Module>): Effect.Effect<Module, ExecutorFailure> =>
+  Effect.tryPromise({ try: load, catch: (cause) => new ExecutorFailure({ cause }) })
+
+const executorsOfThisMachine = ExecutorRegistry.loadedOnceBy((name) =>
+  ({
+    docker: Effect.flatMap(loadedAtFirstUse(() => import("./docker")), (docker) => docker.dockerExecutor),
+    modal: Effect.flatMap(loadedAtFirstUse(() => import("./modal")), (modal) =>
+      Effect.mapError(Effect.provide(modal.makeModalExecutor, modal.ModalSdk.layer), (cause) => new ExecutorFailure({ cause })))
+  })[name]
+)
+
+const hostTools = Layer.provideMerge(Layer.mergeAll(DockerCli.layer, Git.layer, GitHubCli.layer), Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
+
+export const applicationLayer = Layer.provideMerge(
+  Layer.mergeAll(executorsOfThisMachine, Publisher.layer),
+  hostTools
+)

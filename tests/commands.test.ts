@@ -1,0 +1,858 @@
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { expect } from "bun:test"
+import { join, resolve } from "node:path"
+import { Clock, Deferred, Effect, FileSystem, Layer } from "effect"
+import { FirstRetryDelayMs, HostEnvironment } from "../src/engine"
+import { ExecutorFailure, type Observation } from "../src/executor"
+import { signalExitCode, type StopSignal } from "../src/runtime"
+import { exitCode, Subprocess } from "../src/subprocess"
+import type { RunRecord } from "../src/types"
+import {
+  commandLineRun,
+  executorThat,
+  hostOfCommandTests,
+  KEY_VARIABLE,
+  publicationFails,
+  publisherThat,
+  refusal,
+  refusalAsJson,
+  STORE_FAILURE,
+  workspace,
+  writeRecord
+} from "./support/commands"
+import * as it from "./support/effect"
+import { stopOn } from "./support/stop"
+import { TestTime } from "./support/time"
+import { registryAt } from "./support/workspace"
+
+const host = Layer.merge(hostOfCommandTests, Subprocess.layer)
+const live = it.liveLayer(host)
+const timed = it.layer(host)
+
+const id = "20261103-120000-aabbccdd"
+const second = "20261103-130000-11223344"
+const third = "20261103-140000-55667788"
+const unknown = "20200101-000000-00000000"
+const repository = "https://github.com/example/source"
+const otherRepository = "https://github.com/example/other"
+const pullRequest = "https://github.com/owner/results/pull/7"
+
+const cli = (home: string, ...args: ReadonlyArray<string>) => commandLineRun([...args, "--home", home])
+
+const packageOf = (home: string, run = id): string => join(home, "runs", run, "artifacts")
+
+const reportOf = (home: string, run = id): string => join(packageOf(home, run), "raw/report.md")
+
+const linesOf = (out: string) => out.trimEnd().split("\n").map((line) => JSON.parse(line))
+
+const finished = (home: string, changes: Partial<RunRecord> = {}): RunRecord => ({
+  schema: "ultrafuzz.run.v2",
+  id,
+  label: "baseline",
+  ultrafuzz_version: "0.2.0",
+  source: { repository, commit: "a".repeat(40) },
+  profile: { name: "v2/pareto", sha256: "b".repeat(64) },
+  harness: { name: "opencode", model: "example/model" },
+  state: "finished",
+  status: "succeeded",
+  end: "completed",
+  exit_code: 0,
+  created_at: "2026-11-03T12:00:00Z",
+  started_at: "2026-11-03T12:00:01Z",
+  finished_at: "2026-11-03T13:00:00Z",
+  last_observed_at: null,
+  session_id: null,
+  continuation: null,
+  inputs: [],
+  omitted: [],
+  usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
+  executor: { name: "docker", cpu: 1, memory_mib: 1024, timeout_seconds: 3600, container_name: `ultrafuzz-${id}`, volume_name: `ultrafuzz-${id}`, runtime_id: "container-1" },
+  collection: { state: "collected", path: packageOf(home), report: reportOf(home) },
+  publication: { state: "disabled", repository: null, branch: `ultrafuzz/${id}`, path: `attempts/baseline/runs/${id}`, pr_url: null },
+  ...changes
+})
+
+const settledRun = Effect.fn("settledRun")(function*(home: string, changes: Partial<RunRecord> = {}) {
+  const fs = yield* FileSystem.FileSystem
+  const record = finished(home, changes)
+  yield* writeRecord(home, record)
+  yield* fs.makeDirectory(join(packageOf(home), "raw"), { recursive: true })
+  yield* fs.writeFileString(join(packageOf(home), "run.yml"), `id: ${id}\n`)
+  yield* fs.writeFileString(reportOf(home), "# Report\n")
+  return record
+})
+
+const NOT_ENDED = { status: "pending", end: null, exit_code: null, finished_at: null, collection: { state: "pending", path: null, report: null } } as const
+
+const FAILED_BEFORE = { state: "failed", path: null, report: null, error: "earlier failure" } as const
+
+const publicationTo = (state: "pending" | "published" | "failed", more: { readonly pr_url?: string; readonly error?: string } = {}): RunRecord["publication"] => ({
+  state,
+  repository: "owner/results",
+  branch: `ultrafuzz/${id}`,
+  path: `attempts/baseline/runs/${id}`,
+  pr_url: null,
+  ...more
+})
+
+const runningRuns = Effect.fn("runningRuns")(function*(home: string) {
+  const running = { ...NOT_ENDED, state: "running", label: "nightly" } as const
+  yield* writeRecord(home, { ...finished(home), ...running, id: second, created_at: "2026-11-03T13:00:00Z" })
+  yield* writeRecord(home, { ...finished(home), ...running, id: third, created_at: "2026-11-03T14:00:00Z", source: { repository: otherRepository, commit: "c".repeat(40) } })
+})
+
+const downloaded = (destination: string, report?: string) =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    yield* fs.makeDirectory(join(destination, "raw/profile"), { recursive: true })
+    yield* fs.writeFileString(join(destination, "prompt.txt"), "Audit this source.")
+    yield* fs.writeFileString(join(destination, "raw/transcript.jsonl"), '{"text":"work"}\n')
+    yield* fs.writeFileString(join(destination, "raw/profile/prompt.mdx"), "Audit.")
+    if (report !== undefined) yield* fs.writeFileString(join(destination, "raw/report.md"), report)
+    return []
+  }).pipe(Effect.orDie, Effect.provide(BunFileSystem.layer))
+
+const ALIVE: Observation = { _tag: "Alive", runtimeId: "container-1" }
+
+const completed = (record: RunRecord): Observation => ({
+  _tag: "Completed",
+  record: { ...record, state: "finished", status: "succeeded", end: "completed", exit_code: 0, finished_at: "2026-11-03T15:00:00Z" }
+})
+
+const endedRuns = (seen: { readonly withoutReport?: ReadonlyArray<string>; readonly observed?: (record: RunRecord) => Effect.Effect<unknown> } = {}) =>
+  executorThat({
+    observe: (record) => Effect.as(seen.observed?.(record) ?? Effect.void, completed(record)),
+    downloadOutputs: ({ record, destination }) => downloaded(destination, seen.withoutReport?.includes(record.id) ? undefined : "# Report\n")
+  })
+
+const endedRunsWithoutStore = executorThat({ observe: (record) => Effect.succeed(completed(record)) })
+
+const connectionLost = Effect.fail(new ExecutorFailure({ cause: new Error("connection lost") }))
+
+live("status, wait, collect and list show where the local report is", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const record = yield* settledRun(home)
+    const report = reportOf(home)
+    for (const command of ["status", "wait", "collect"]) {
+      expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${report}\n` })
+      const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+      expect(json).toMatchObject({
+        schema: `ultrafuzz.${command}.v2`,
+        id,
+        executor: "docker",
+        collection: "collected",
+        publication: "disabled",
+        package_path: packageOf(home),
+        report_path: report,
+        pr_url: null
+      })
+      expect(json.run.collection.report).toBe(report)
+    }
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  ${report}\n`)
+    expect(JSON.parse((yield* cli(home, "list", "--json")).out).runs[0].collection).toEqual(record.collection)
+  }))
+
+live("a collected run without a report says so and names the evidence, and its report path is null", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { status: "failed", collection: { state: "collected", path: packageOf(home), report: null } })
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  failed (completed)\nNo report was produced. Collected evidence: ${packageOf(home)}\n`)
+    expect(JSON.parse((yield* cli(home, "status", id, "--json")).out).report_path).toBeNull()
+  }))
+
+live("a collection that failed is tried again, and when it fails again wait and collect fail and status does not", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, finished(home, { collection: FAILED_BEFORE }))
+    const waited = yield* cli(home, "wait", id, "--json")
+    const json = JSON.parse(waited.out)
+    expect(json).toMatchObject({ collection: "failed", report_path: null, package_path: null })
+    expect(json.run.collection.error).toBe(STORE_FAILURE)
+    expect(waited.code).toBe(1)
+    const text = `${id}  baseline  succeeded (completed)\nCollection failed: ${STORE_FAILURE}\n`
+    expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: text })
+    yield* writeRecord(home, finished(home, { collection: FAILED_BEFORE }))
+    expect(yield* cli(home, "collect", id)).toEqual({ code: 1, err: "", out: text })
+  }))
+
+live("collect downloads again only with --force, and the new package takes the place of the earlier one", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    yield* settledRun(home)
+    const downloads = { count: 0 }
+    const store = executorThat({
+      downloadOutputs: ({ destination }) => Effect.suspend(() => downloaded(destination, `# Report\nDownload ${++downloads.count}.\n`))
+    })
+    expect((yield* Effect.provide(cli(home, "collect", id), store)).code).toBe(0)
+    expect(downloads.count).toBe(0)
+    const forced = yield* Effect.provide(cli(home, "collect", id, "--force", "--json"), store)
+    expect(forced.code).toBe(0)
+    expect(downloads.count).toBe(1)
+    expect(JSON.parse(forced.out)).toMatchObject({ schema: "ultrafuzz.collect.v2", collection: "collected", report_path: reportOf(home) })
+    expect(yield* fs.readFileString(reportOf(home))).toContain("Download 1.")
+  }))
+
+live("a forced collection that fails fails the command, and the earlier package and the record stay", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    yield* settledRun(home)
+    expect(yield* cli(home, "collect", id, "--force")).toEqual(
+      refusal(`Run ${id}: the forced collection failed (${STORE_FAILURE}). The earlier package is kept, and the record is not changed.`)
+    )
+    for (const command of ["status", "collect", "wait"]) {
+      expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n` })
+    }
+    expect(yield* fs.readFileString(reportOf(home))).toBe("# Report\n")
+  }))
+
+live("a run ID that the workspace does not have is refused with one sentence, and no command leaves a directory for it", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    const sentence = `Run ${unknown} was not found in ${join(home, "runs")}. Use ultrafuzz list to see the runs of this workspace.`
+    for (const command of ["status", "collect", "cancel", "wait"]) {
+      expect(yield* cli(home, command, unknown)).toEqual(refusal(sentence))
+      expect(yield* cli(home, command, unknown, "--json")).toEqual(refusalAsJson(sentence))
+    }
+    expect(yield* cli(home, "collect", unknown, "--force")).toEqual(refusal(sentence))
+    expect(yield* Effect.orElseSucceed(fs.readDirectory(join(home, "runs")), () => [])).toEqual([])
+    expect((yield* cli(home, "list")).out).toBe("No runs yet.\n")
+    yield* settledRun(home)
+    expect(yield* cli(home, "status", unknown)).toEqual(refusal(sentence))
+    expect(yield* fs.readDirectory(join(home, "runs"))).toEqual([id])
+  }))
+
+live("list names the repository of each run, between the label and the state, then the report and the pull request", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { publication: publicationTo("published", { pr_url: pullRequest }) })
+    yield* runningRuns(home)
+    expect(yield* cli(home, "list")).toEqual({
+      code: 0,
+      err: "",
+      out: [
+        `${third}  nightly  ${otherRepository}  running`,
+        `${second}  nightly  ${repository}  running`,
+        `${id}  baseline  ${repository}  succeeded (completed)  ${reportOf(home)}  ${pullRequest}`,
+        ""
+      ].join("\n")
+    })
+  }))
+
+live("recover prints each run that the executor holds without its repository: the ID, the label, the state, then the report", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const known = yield* settledRun(home, { publication: publicationTo("published", { pr_url: pullRequest }) })
+    const onlyOnTheExecutor = { ...known, id: second, label: "nightly" }
+    const found = yield* cli(home, "recover").pipe(Effect.provide(executorThat({ recoverRecords: () => Effect.succeed([known, onlyOnTheExecutor]) })))
+    expect(found).toEqual({
+      code: 0,
+      err: "",
+      out: `${id}  baseline  succeeded (completed)  ${reportOf(home)}  ${pullRequest}\n${second}  nightly  succeeded (completed)  ${pullRequest}\n`
+    })
+  }))
+
+const stoppable = executorThat({ cancel: () => Effect.succeed("stop-requested"), observe: () => Effect.succeed(ALIVE) })
+
+live("cancel of a run that runs records the stop request, and list, status and watch show it until the run ends", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, finished(home, { ...NOT_ENDED, state: "running" }))
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  running\n`)
+    expect(yield* cli(home, "cancel", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  running (stop requested)\n` })
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  running (stop requested)\n`)
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  running (stop requested)\n`)
+    expect((yield* cli(home, "watch", id, "--once")).out).toContain(`${id}  baseline  ${repository}  running (stop requested)  no report\n`)
+    expect(JSON.parse((yield* cli(home, "status", id, "--json")).out)).toMatchObject({ state: "running", status: "pending", end: "cancelled" })
+  }).pipe(Effect.provide(stoppable)))
+
+live("cancel of a run that was not handed to the executor records the stop request, and the next status ends the run as cancelled", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, finished(home, { ...NOT_ENDED, state: "prepared", started_at: null }))
+    expect((yield* cli(home, "cancel", id)).out).toBe(`${id}  baseline  prepared (stop requested)\n`)
+    expect((yield* cli(home, "status", id)).out).toStartWith(`${id}  baseline  failed (cancelled)\n`)
+  }).pipe(Effect.provide(stoppable)))
+
+live("cancel fails when the executor does not know a run that runs, and the record has no stop request", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, finished(home, { ...NOT_ENDED, state: "running" }))
+    expect(yield* cli(home, "cancel", id)).toEqual(
+      refusal(`Run ${id}: the docker executor does not know this run, so nothing was stopped. Check the credentials and the environment of this command.`)
+    )
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  running\n`)
+  }).pipe(Effect.provide(executorThat({ cancel: () => Effect.succeed("runtime-unknown") }))))
+
+live("a failed publication fails wait and collect and not status, and each of them tries the publication again", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { publication: publicationTo("pending") })
+    const attempts = { count: 0 }
+    const failing = publisherThat(() =>
+      Effect.suspend(() => {
+        attempts.count++
+        return publicationFails("Simulated publication failure")
+      })
+    )
+    const text = `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\nPublication failed: Simulated publication failure\n`
+    for (const command of ["wait", "collect"]) expect(yield* Effect.provide(cli(home, command, id), failing)).toEqual({ code: 1, err: "", out: text })
+    const json = yield* Effect.provide(cli(home, "wait", id, "--json"), failing)
+    expect(json.code).toBe(1)
+    expect(JSON.parse(json.out)).toMatchObject({ collection: "collected", publication: "failed", report_path: reportOf(home), pr_url: null })
+    expect(yield* Effect.provide(cli(home, "status", id), failing)).toEqual({ code: 0, err: "", out: text })
+    expect(attempts.count).toBe(4)
+    const published = yield* Effect.provide(cli(home, "collect", id), publisherThat(() => Effect.succeed({ pr_url: pullRequest })))
+    expect(published).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\nResults PR: ${pullRequest}\n` })
+  }))
+
+live("wait and collect do not publish a run whose publication is disabled", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home)
+    for (const command of ["wait", "collect"]) {
+      const local = yield* cli(home, command, id, "--json")
+      expect(local.code).toBe(0)
+      expect(JSON.parse(local.out).publication).toBe("disabled")
+    }
+  }))
+
+live("a run whose pull request was merged before a later collection stays published, and status, wait and collect say why it was not published again", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const reason = `Results for ${id} were already merged; these artifacts differ. Preserve the merged result and publish a new run.`
+    const summary = `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\nResults PR: ${pullRequest}\n`
+    yield* settledRun(home, { publication: publicationTo("published", { pr_url: pullRequest, error: reason }) })
+    for (const command of ["status", "wait", "collect"]) {
+      expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: `${summary}Not published again: ${reason}\n` })
+    }
+    yield* settledRun(home, { publication: publicationTo("published", { pr_url: pullRequest }) })
+    expect((yield* cli(home, "status", id)).out).toBe(summary)
+  }))
+
+live("a later publication that failed is shown as a failure next to the pull request of the earlier one", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { publication: publicationTo("failed", { pr_url: pullRequest, error: "push failed" }) })
+    for (const command of ["status", "wait", "collect"]) {
+      expect(yield* cli(home, command, id)).toEqual({
+        code: command === "status" ? 0 : 1,
+        err: "",
+        out: `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\nResults PR: ${pullRequest}\nPublication failed: push failed\n`
+      })
+    }
+  }).pipe(Effect.provide(publisherThat(() => publicationFails("push failed")))))
+
+const ENTRY = resolve(import.meta.dir, "../src/cli.ts")
+
+live("the real command line ends a command that an open request holds, with its output whole", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const subprocess = yield* Subprocess
+    const home = yield* workspace
+    const text = "long error text ".repeat(20_000)
+    yield* settledRun(home, { error: text })
+    const hold = join(home, "hold.ts")
+    yield* fs.writeFileString(hold, "setTimeout(() => process.exit(99), 15_000);\n")
+    const command = (...args: ReadonlyArray<string>) => [process.execPath, "--preload", hold, ENTRY, ...args, "--home", home] as const
+    const intoAPipe = (...args: ReadonlyArray<string>) =>
+      subprocess.run(["bash", "-c", '"$@" | cat; exit "${PIPESTATUS[0]}"', "bash", ...command(...args)]).pipe(
+        Effect.map((done) => ({ code: exitCode(done.ending), out: done.stdout }))
+      )
+    const list = yield* intoAPipe("list", "--json")
+    expect(list.code).toBe(0)
+    expect(list.out.length).toBeGreaterThan(300_000)
+    expect(JSON.parse(list.out)).toMatchObject({ schema: "ultrafuzz.list.v2", runs: [{ id, error: text }] })
+    expect(exitCode((yield* subprocess.run(command("status", unknown))).ending)).toBe(1)
+    for (const [args, expected] of [
+      [["watch", "--once"], "No runs to watch.\n"],
+      [["watch", id, "--once"], "Summary. Runs: 1. With a report: 1. Settled: 1. Watch failures: 0. Not settled: 0.\n"],
+      [["wait", id], `${id}  baseline  succeeded (completed)\n`]
+    ] as const) {
+      const printed = yield* intoAPipe(...args)
+      expect(printed.code).toBe(0)
+      expect(printed.out).toStartWith(expected)
+      if (args[0] === "wait") expect(printed.out.length).toBeGreaterThan(300_000)
+    }
+  }), 60_000)
+
+live("a run that failed before it started shows its cause and does not fail status, wait or collect", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(
+      home,
+      finished(home, { status: "failed", end: "error", started_at: null, error: "The docker command was not found.", collection: { state: "collected", path: null, report: null } })
+    )
+    for (const command of ["status", "wait", "collect"]) {
+      expect(yield* cli(home, command, id)).toEqual({
+        code: 0,
+        err: "",
+        out: `${id}  baseline  failed (error)\nError: The docker command was not found.\nThe run did not start, so there is nothing to collect.\n`
+      })
+    }
+    expect(JSON.parse((yield* cli(home, "collect", id, "--force", "--json")).out)).toMatchObject({ collection: "collected", package_path: null, report_path: null })
+  }))
+
+const summaryOfTheNightlyRuns = (home: string): ReadonlyArray<string> => [
+  "Summary. Runs: 2. With a report: 1. Settled: 2. Watch failures: 0. Not settled: 0.",
+  `${second}  nightly  ${repository}  succeeded (completed)  ${reportOf(home, second)}`,
+  `${third}  nightly  ${otherRepository}  failed (completed)  no report`,
+  ""
+]
+
+live("watch prints one line for each change, and then a summary with the report of each run", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    yield* settledRun(home)
+    yield* runningRuns(home)
+    const report = reportOf(home, second)
+    expect(yield* cli(home, "watch")).toEqual({
+      code: 0,
+      err: "",
+      out: [
+        `${second}  nightly  ${repository}  ended (completed)`,
+        `${second}  nightly  ${repository}  collected: ${report}`,
+        `${third}  nightly  ${otherRepository}  ended (completed)`,
+        `${third}  nightly  ${otherRepository}  collected, no report. Evidence: ${packageOf(home, third)}`,
+        ...summaryOfTheNightlyRuns(home)
+      ].join("\n")
+    })
+    expect(yield* fs.readFileString(report)).toBe("# Report\n")
+  }).pipe(Effect.provide(endedRuns({ withoutReport: [third] }))))
+
+live("watch takes the runs that are not settled, or the runs of a label, or the given runs in the given order", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home)
+    yield* runningRuns(home)
+    yield* cli(home, "watch")
+    expect(yield* cli(home, "watch")).toEqual({ code: 0, err: "", out: "No runs to watch.\n" })
+    expect(yield* cli(home, "watch", "--label", "nightly")).toEqual({ code: 0, err: "", out: summaryOfTheNightlyRuns(home).join("\n") })
+    expect((yield* cli(home, "watch", third, id)).out).toBe([
+      "Summary. Runs: 2. With a report: 1. Settled: 2. Watch failures: 0. Not settled: 0.",
+      `${third}  nightly  ${otherRepository}  failed (completed)  no report`,
+      `${id}  baseline  ${repository}  succeeded (completed)  ${reportOf(home)}`,
+      ""
+    ].join("\n"))
+  }).pipe(Effect.provide(endedRuns({ withoutReport: [third] }))))
+
+live("with --json, watch prints one line for each change and a summary line, each with the time and the fields of the run", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* runningRuns(home)
+    const report = reportOf(home, second)
+    const json = yield* cli(home, "watch", "--json")
+    expect([json.code, json.err]).toEqual([0, ""])
+    const lines = linesOf(json.out)
+    expect(lines.map((line) => [line.schema, line.type, line.id])).toEqual([
+      ["ultrafuzz.watch.v2", "ended", second],
+      ["ultrafuzz.watch.v2", "collected", second],
+      ["ultrafuzz.watch.v2", "ended", third],
+      ["ultrafuzz.watch.v2", "collected", third],
+      ["ultrafuzz.watch.v2", "summary", undefined]
+    ])
+    const now = yield* Clock.currentTimeMillis
+    expect(lines.every((line) => Math.abs(Date.parse(line.at) - now) < 60_000)).toBe(true)
+    expect(lines[1]).toEqual({
+      schema: "ultrafuzz.watch.v2",
+      type: "collected",
+      at: lines[1].at,
+      id: second,
+      state: "finished",
+      status: "succeeded",
+      end: "completed",
+      executor: "docker",
+      collection: "collected",
+      publication: "disabled",
+      package_path: packageOf(home, second),
+      report_path: report,
+      pr_url: null,
+      label: "nightly",
+      repository
+    })
+    expect(lines[4]).toMatchObject({
+      total: 2,
+      reports: 1,
+      settled: 2,
+      failed: 0,
+      not_settled: 0,
+      unknown: [],
+      runs: [
+        { id: second, label: "nightly", repository, status: "succeeded", collection: "collected", report_path: report, settled: true, gave_up: false },
+        { id: third, label: "nightly", repository: otherRepository, status: "failed", collection: "collected", package_path: packageOf(home, third), report_path: null, settled: true, gave_up: false }
+      ]
+    })
+    expect(JSON.parse((yield* cli(home, "watch", "--json")).out)).toEqual({
+      schema: "ultrafuzz.watch.v2",
+      type: "summary",
+      at: expect.any(String),
+      total: 0,
+      reports: 0,
+      settled: 0,
+      failed: 0,
+      not_settled: 0,
+      runs: [],
+      unknown: []
+    })
+  }).pipe(Effect.provide(endedRuns({ withoutReport: [third] }))))
+
+live("watch fails for a collection that failed", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* runningRuns(home)
+    expect(yield* cli(home, "watch", "--once")).toEqual({
+      code: 1,
+      err: "",
+      out: [
+        `${second}  nightly  ${repository}  ended (completed)`,
+        `${second}  nightly  ${repository}  collection failed (attempt 1 of 5): ${STORE_FAILURE}`,
+        `${third}  nightly  ${otherRepository}  ended (completed)`,
+        `${third}  nightly  ${otherRepository}  collection failed (attempt 1 of 5): ${STORE_FAILURE}`,
+        "Summary. Runs: 2. With a report: 0. Settled: 0. Watch failures: 2. Not settled: 0.",
+        `${second}  nightly  ${repository}  succeeded (completed)  collection failed  no report`,
+        `${third}  nightly  ${otherRepository}  succeeded (completed)  collection failed  no report`,
+        ""
+      ].join("\n")
+    })
+    const again = yield* cli(home, "watch", second, "--once", "--json")
+    expect(again.code).toBe(1)
+    const lines = linesOf(again.out)
+    expect(lines.every((line) => line.schema === "ultrafuzz.watch.v2")).toBe(true)
+    expect(lines).toMatchObject([
+      { type: "collection_failed", id: second, collection: "failed", attempt: 1, attempts: 5, error: STORE_FAILURE, report_path: null },
+      { type: "summary", total: 1, reports: 0, settled: 0, failed: 1, not_settled: 0, runs: [{ id: second, settled: false, gave_up: false }] }
+    ])
+  }).pipe(Effect.provide(endedRunsWithoutStore)))
+
+live("watch fails for a publication that failed, and a later watch that publishes the run names the pull request", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { publication: publicationTo("pending") })
+    const report = reportOf(home)
+    const failing = publisherThat(() => publicationFails("Simulated publication failure"))
+    expect(yield* Effect.provide(cli(home, "watch", id, "--once"), failing)).toEqual({
+      code: 1,
+      err: "",
+      out: [
+        `${id}  baseline  ${repository}  publication failed (attempt 1 of 5): Simulated publication failure`,
+        "Summary. Runs: 1. With a report: 1. Settled: 0. Watch failures: 1. Not settled: 0.",
+        `${id}  baseline  ${repository}  succeeded (completed)  publication failed  ${report}`,
+        ""
+      ].join("\n")
+    })
+    expect(linesOf((yield* Effect.provide(cli(home, "watch", id, "--once", "--json"), failing)).out)).toMatchObject([
+      { type: "publication_failed", id, collection: "collected", publication: "failed", attempt: 1, attempts: 5, error: "Simulated publication failure", report_path: report },
+      { type: "summary", reports: 1, settled: 0, failed: 1 }
+    ])
+    expect(yield* Effect.provide(cli(home, "watch", id), publisherThat(() => Effect.succeed({ pr_url: pullRequest })))).toEqual({
+      code: 0,
+      err: "",
+      out: [
+        `${id}  baseline  ${repository}  published: ${pullRequest}`,
+        "Summary. Runs: 1. With a report: 1. Settled: 1. Watch failures: 0. Not settled: 0.",
+        `${id}  baseline  ${repository}  succeeded (completed)  ${report}  ${pullRequest}`,
+        ""
+      ].join("\n")
+    })
+  }))
+
+live("watch fails for an ID that the workspace does not have, and an ID that is given twice is one run", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home, { publication: publicationTo("published", { pr_url: pullRequest }) })
+    expect(yield* cli(home, "watch", unknown, id, unknown)).toEqual({
+      code: 1,
+      err: `Run ${unknown}: this workspace has no such run.\n`,
+      out: [
+        "Summary. Runs: 2. With a report: 1. Settled: 1. Watch failures: 1. Not settled: 0.",
+        `${unknown}  unknown run`,
+        `${id}  baseline  ${repository}  succeeded (completed)  ${reportOf(home)}  ${pullRequest}`,
+        ""
+      ].join("\n")
+    })
+    const json = yield* cli(home, "watch", unknown, "--json")
+    expect([json.code, JSON.parse(json.out)]).toEqual([
+      1,
+      { schema: "ultrafuzz.watch.v2", type: "summary", at: expect.any(String), total: 1, reports: 0, settled: 0, failed: 1, not_settled: 0, runs: [], unknown: [unknown] }
+    ])
+  }))
+
+live("watch does not fail for a run that is still active, also when its status check failed", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* runningRuns(home)
+    expect(yield* cli(home, "watch", "--once")).toEqual({
+      code: 0,
+      err: `Run ${third}: the status check failed (connection lost). The watch tries again at each cycle.\n`,
+      out: [
+        "Summary. Runs: 2. With a report: 0. Settled: 0. Watch failures: 0. Not settled: 2.",
+        `${second}  nightly  ${repository}  running  no report`,
+        `${third}  nightly  ${otherRepository}  running  no report`,
+        ""
+      ].join("\n")
+    })
+  }).pipe(Effect.provide(executorThat({ observe: (record) => record.id === third ? connectionLost : Effect.succeed<Observation>({ _tag: "Alive" }) }))))
+
+live("watch checks its arguments before it works on a run, and an option of one command is not an option of another", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* runningRuns(home)
+    for (const [sentence, ...args] of [
+      ["Invalid run ID: not-an-id", "watch", "not-an-id"],
+      ["watch takes run IDs or --label, not both.", "watch", second, "--label", "nightly"],
+      ["--interval must be between 5 and 86400 seconds.", "watch", "--interval", "4"],
+      ["--interval must be between 5 and 86400 seconds.", "watch", "--interval", "86401"],
+      ["--interval must be a positive integer.", "watch", "--interval", "soon"],
+      ["Unrecognized flag: --force in command ultrafuzz watch\n\n  Did you mean this?\n    --once", "watch", "--force"],
+      ["Unrecognized flag: --once in command ultrafuzz status", "status", second, "--once"],
+      ["Unrecognized flag: --publish in command ultrafuzz status", "status", second, "--publish"],
+      ["Unrecognized flag: --force in command ultrafuzz status", "status", second, "--force"],
+      ["Unrecognized flag: --interval in command ultrafuzz list", "list", "--interval", "60"],
+      ["Unrecognized flag: --executor in command ultrafuzz list", "list", "--executor", "docker"],
+      [`Unexpected positional argument: "${third}"`, "status", second, third]
+    ] as const) expect([args.join(" "), yield* cli(home, ...args)]).toEqual([args.join(" "), refusal(sentence)])
+    for (const command of ["status", "collect", "watch"]) {
+      expect((yield* cli(home, command, second, "--revision", "main")).err).toStartWith(`Error: Unrecognized flag: --revision in command ultrafuzz ${command}\n`)
+    }
+    expect(yield* cli(home, "watch", "--interval", "4", "--json")).toEqual(refusalAsJson("--interval must be between 5 and 86400 seconds."))
+  }).pipe(Effect.provide(endedRuns({ observed: () => Effect.die(new Error("No run may be refreshed")) }))))
+
+const stoppedDuringARefresh = (signal: StopSignal) =>
+  Effect.map(Deferred.make<StopSignal>(), (received) => Layer.merge(endedRuns({ observed: () => Deferred.succeed(received, signal) }), stopOn(received)))
+
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  live(`${signal} stops watch after the run that is being refreshed: it prints the summary and ends with ${signalExitCode(signal)} when a run is left, and with 0 when none is`, () =>
+    Effect.gen(function*() {
+      const home = yield* workspace
+      yield* runningRuns(home)
+      const report = reportOf(home, second)
+      expect(yield* Effect.provide(cli(home, "watch", "--interval", "3600"), yield* stoppedDuringARefresh(signal))).toEqual({
+        code: signalExitCode(signal),
+        err: "",
+        out: [
+          `${second}  nightly  ${repository}  ended (completed)`,
+          `${second}  nightly  ${repository}  collected: ${report}`,
+          "Summary. Runs: 2. With a report: 1. Settled: 1. Watch failures: 0. Not settled: 1.",
+          `${second}  nightly  ${repository}  succeeded (completed)  ${report}`,
+          `${third}  nightly  ${otherRepository}  running  no report`,
+          ""
+        ].join("\n")
+      })
+      expect((yield* Effect.provide(cli(home, "watch", third), yield* stoppedDuringARefresh(signal))).code).toBe(0)
+    }))
+}
+
+timed("watch pauses for the interval between two cycles, and gives a run up after 5 failed attempts in a row", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const home = yield* workspace
+    yield* runningRuns(home)
+    const pauses: Array<number> = []
+    const watched = (every: number, ...args: ReadonlyArray<string>) =>
+      time.intercept(cli(home, "watch", second, ...args), { every, between: (_cycle, ms) => Effect.sync(() => pauses.push(ms)) })
+    const row = `${second}  nightly  ${repository}`
+    expect(yield* watched(60_000)).toEqual({
+      code: 1,
+      err: "Runs watched: 1. Not settled: 1. A cycle starts every 60 seconds.\n",
+      out: [
+        `${row}  ended (completed)`,
+        ...[1, 2, 3, 4, 5].map((attempt) => `${row}  collection failed (attempt ${attempt} of 5): ${STORE_FAILURE}`),
+        `${row}  gave up after 5 failed attempts; use collect to try again`,
+        "Summary. Runs: 1. With a report: 0. Settled: 0. Watch failures: 1. Not settled: 0.",
+        `${row}  succeeded (completed)  collection failed  no report`,
+        ""
+      ].join("\n")
+    })
+    expect(pauses.splice(0)).toEqual(Array(4).fill(60_000))
+    const lines = linesOf((yield* watched(3_600_000, "--interval", "3600", "--json")).out)
+    expect(pauses).toEqual(Array(4).fill(3_600_000))
+    expect(lines.slice(5)).toMatchObject([
+      { type: "gave_up", id: second, attempt: 5, attempts: 5, error: STORE_FAILURE },
+      { type: "summary", total: 1, settled: 0, failed: 1, not_settled: 0, runs: [{ id: second, settled: false, gave_up: true }] }
+    ])
+  }).pipe(Effect.provide(endedRunsWithoutStore), Effect.provideService(FirstRetryDelayMs, 0)))
+
+timed("watch gives a run up when its status check has failed for too long", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const home = yield* workspace
+    yield* runningRuns(home)
+    const watched = (...args: ReadonlyArray<string>) => time.intercept(cli(home, "watch", third, ...args), { every: 60_000, between: () => time.advance("3 hours") })
+    const stuck = yield* watched()
+    expect([stuck.code, stuck.out]).toEqual([
+      1,
+      [
+        `${third}  nightly  ${otherRepository}  gave up, the status check failed for too long: connection lost`,
+        "Summary. Runs: 1. With a report: 0. Settled: 0. Watch failures: 1. Not settled: 0.",
+        `${third}  nightly  ${otherRepository}  running  status check failed  no report`,
+        ""
+      ].join("\n")
+    ])
+    expect(linesOf((yield* watched("--json")).out)[0]).toMatchObject({ type: "gave_up", id: third, state: "running", error: "connection lost" })
+  }).pipe(Effect.provide(executorThat({ observe: () => connectionLost }))))
+
+live("watch names a run that started and a run that never started", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const pending = { ...NOT_ENDED, label: "nightly" } as const
+    yield* writeRecord(home, { ...finished(home), ...pending, id: second, state: "launching" })
+    yield* writeRecord(home, { ...finished(home), ...pending, id: third, state: "prepared", end: "cancelled", started_at: null })
+    expect(yield* cli(home, "watch", "--once")).toEqual({
+      code: 0,
+      err: "",
+      out: [
+        `${second}  nightly  ${repository}  started`,
+        `${third}  nightly  ${repository}  ended (cancelled)`,
+        `${third}  nightly  ${repository}  did not start, nothing to collect`,
+        "Summary. Runs: 2. With a report: 0. Settled: 1. Watch failures: 0. Not settled: 1.",
+        `${second}  nightly  ${repository}  running  no report`,
+        `${third}  nightly  ${repository}  failed (cancelled)  no report`,
+        ""
+      ].join("\n")
+    })
+  }).pipe(Effect.provide(executorThat({ observe: () => Effect.succeed<Observation>({ _tag: "Alive" }) }))))
+
+const WITH_KEY = { [KEY_VARIABLE]: "not-a-real-key" }
+
+const configOf = (home: string): string => join(home, "ultrafuzz.toml")
+
+const changedConfig = Effect.fn("changedConfig")(function*(home: string, change: (config: string) => string) {
+  const fs = yield* FileSystem.FileSystem
+  yield* fs.writeFileString(configOf(home), change(yield* fs.readFileString(configOf(home))))
+})
+
+live("launch --revision audits the named commit, and without it the head of the default branch", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const subprocess = yield* Subprocess
+    const home = yield* workspace
+    const source = join(home, "source-repository")
+    yield* fs.makeDirectory(source)
+    const git = Effect.fn("git")(function*(...args: ReadonlyArray<string>) {
+      const done = yield* subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: source })
+      expect(exitCode(done.ending)).toBe(0)
+      return done.stdout.trim()
+    })
+    const committed = Effect.fn("committed")(function*(contract: string) {
+      yield* fs.writeFileString(join(source, "contract.sol"), `contract ${contract} {}\n`)
+      yield* git("add", ".")
+      yield* git("commit", "-qm", contract)
+      return yield* git("rev-parse", "HEAD")
+    })
+    yield* git("init", "-q", "--initial-branch=main")
+    const old = yield* committed("Old")
+    const head = yield* committed("New")
+    yield* changedConfig(home, (config) => config.replace(`"${repository}"`, JSON.stringify(source)))
+    const auditedCommit = Effect.fn("auditedCommit")(function*(...flags: ReadonlyArray<string>) {
+      const launched = yield* cli(home, "launch", "example", "--label", "pinned", ...flags, "--json")
+      expect(launched.code).toBe(0)
+      return (yield* (yield* registryAt(home)).read(JSON.parse(launched.out).id)).source.commit
+    })
+    expect(yield* auditedCommit("--revision", old)).toBe(old)
+    expect(yield* auditedCommit()).toBe(head)
+    expect((yield* cli(home, "launch", "example", "--label", "bad", "--revision=--upload-pack=x")).err).toContain("Invalid repository revision")
+  }).pipe(Effect.provide(executorThat({ launch: () => Effect.succeed("container-1") })), Effect.provideService(HostEnvironment, WITH_KEY)))
+
+live("each documented launch rule refuses the launch with its own text, before a run is recorded, and the same repository named twice is not a conflict", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    yield* changedConfig(home, (config) => `${config}[repositories.other]\nurl = "${otherRepository}"\n`)
+    yield* fs.writeFileString(join(home, "object.json"), "{}\n")
+    const properties = join(home, "properties.md")
+    yield* fs.writeFileString(properties, "P-001\n")
+    const launches = { count: 0 }
+    const counted = executorThat({ launch: () => Effect.sync(() => `container-${++launches.count}`) })
+    const refusedWith = (environment: Readonly<Record<string, string>>) =>
+      Effect.fn("refused")(function*(sentence: string, ...args: ReadonlyArray<string>) {
+        const outcome = yield* cli(home, "launch", ...args).pipe(Effect.provide(counted), Effect.provideService(HostEnvironment, environment))
+        expect([args.join(" "), outcome]).toEqual([args.join(" "), refusal(sentence)])
+      })
+    const withoutKey = refusedWith({})
+    const refused = refusedWith(WITH_KEY)
+    const one = ["example", "--label", "one"] as const
+    yield* withoutKey(`Set ${KEY_VARIABLE} to an OpenRouter API key.`, ...one)
+    yield* withoutKey("Set OTHER_ULTRAFUZZ_TEST_KEY to an OpenRouter API key.", ...one, "--key-env", "OTHER_ULTRAFUZZ_TEST_KEY")
+    yield* withoutKey("Invalid key environment variable name", ...one, "--key-env", "NOT A NAME")
+    for (const bad of ["bad label", "a/b", "..", ".", "-leading", "x".repeat(121)]) {
+      yield* refused("--label is required; use letters, digits, dots, underscores or hyphens.", "example", `--label=${bad}`)
+    }
+    yield* refused("launch requires a repository alias and --label.", "example")
+    yield* refused("launch requires a repository alias and --label.", "--label", "one")
+    yield* refused("Unknown repository missing; add it to ultrafuzz.toml.", "missing", "--label", "one")
+    for (const seconds of ["100", "3599", "86401", "90000"]) {
+      yield* refused("Timeout must be between 3600 and 86400 seconds, including continuation and export time.", ...one, "--timeout", seconds)
+    }
+    yield* refused("--timeout must be a positive integer.", ...one, "--timeout", "1.5")
+    yield* refused("A model is required", ...one, "--model", "  ")
+    yield* refused("--harness must be one of claude-code, opencode, codex.", ...one, "--harness", "cursor")
+    yield* refused("--executor must be one of docker, modal.", ...one, "--executor", "kubernetes")
+    yield* refused("Executor modal is not configured. Add a [modal] table to ultrafuzz.toml.", ...one, "--executor", "modal")
+    yield* refused(
+      "--publish needs a results repository. Set results_repository under [repositories.example] in ultrafuzz.toml, or launch without --publish to keep the report on this machine.",
+      ...one,
+      "--publish"
+    )
+    yield* refused("Specify the repository once.", "example", "--repository", "other", "--label", "one")
+    yield* refused("Input names must be unique.", ...one, "--input", "notes=./a.md", "--input", "notes=./b.md")
+    yield* refused(
+      "Supply properties using either --properties or a named input, not both.",
+      ...one,
+      "--profile",
+      "v2/stateful-fuzzing",
+      "--properties",
+      properties,
+      "--input",
+      `properties=${properties}`
+    )
+    yield* refused("--inputs must name a JSON file containing an array.", ...one, "--inputs", join(home, "object.json"))
+    yield* refused("v2/stateful-fuzzing requires --properties <file | run-id>.", ...one, "--profile", "v2/stateful-fuzzing")
+    yield* changedConfig(home, (config) => config.replace('"example/model"', '""'))
+    yield* refused("A model is required", ...one)
+    yield* refused("A model is required", "example", "--repository", "example", "--label", "one")
+    expect(yield* Effect.orElseSucceed(fs.readDirectory(join(home, "runs")), () => [])).toEqual([])
+    expect(launches.count).toBe(0)
+  }))
+
+live("an executor that is not configured is refused by launch as a JSON error line, and by recover", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const sentence = "Executor modal is not configured. Add a [modal] table to ultrafuzz.toml."
+    expect(yield* cli(home, "launch", "example", "--label", "one", "--executor", "modal", "--json")).toEqual(refusalAsJson(sentence))
+    expect(yield* cli(home, "recover", "--executor", "modal")).toEqual(refusal(sentence))
+    expect((yield* cli(home, "list")).out).toBe("No runs yet.\n")
+  }).pipe(Effect.provideService(HostEnvironment, WITH_KEY)))
+
+live("collect refuses a run that still runs", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, finished(home, { ...NOT_ENDED, state: "running" }))
+    expect(yield* cli(home, "collect", id)).toEqual(refusal("Run is still active; use status or wait."))
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  running\n`)
+  }).pipe(Effect.provide(executorThat({ observe: () => Effect.succeed(ALIVE) }))))
+
+live("list marks a run whose collection failed and a run that was collected without a report", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* writeRecord(home, finished(home, { collection: { state: "failed", path: null, report: null, error: STORE_FAILURE } }))
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  collection failed\n`)
+    yield* writeRecord(home, finished(home, { status: "failed", collection: { state: "collected", path: packageOf(home), report: null } }))
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  failed (completed)  no report\n`)
+  }))
+
+live("profiles prints each profile with its harnesses and its description", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const profiles: ReadonlyArray<{ readonly name: string; readonly description: string; readonly harnesses: ReadonlyArray<string> }> =
+      JSON.parse((yield* cli(home, "profiles", "--json")).out).profiles
+    expect(profiles.map((profile) => profile.name)).toEqual(["v2/pareto", "v2/property-specification-collaborative", "v2/stateful-fuzzing"])
+    const text = (yield* cli(home, "profiles")).out
+    for (const profile of profiles) {
+      expect(profile.description.length).toBeGreaterThan(20)
+      expect(text).toContain(`${profile.name}  ${profile.harnesses.join(", ")}\n  ${profile.description}\n`)
+    }
+  }))

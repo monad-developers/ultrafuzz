@@ -1,0 +1,585 @@
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
+import { homedir } from "node:os"
+import { join, resolve } from "node:path"
+import { Effect, FileSystem, Layer, type PlatformError } from "effect"
+import { BundledProfiles, Workspace } from "../src/config"
+import { resolveHome, WorkspaceHome } from "../src/home"
+import { ProfileCatalog } from "../src/profiles"
+import * as it from "./support/effect"
+import { bundledProfiles, launchAt, temporaryDirectory, workspaceAt } from "./support/workspace"
+
+const live = it.liveLayer(BunFileSystem.layer)
+
+const base = `[defaults]\nharness = "opencode"\nmodel = "example/model"\naudit_profile = "v2/pareto"\n[openrouter]\nkey_env = "EXAMPLE_KEY"\n`
+const docker = `[docker]\ncpu = 2\nmemory_mib = 4096\ntimeout_seconds = 3600\n`
+const modal = `[modal]\napp = "ultrafuzz"\ncpu = 2\nmemory_mib = 4096\ntimeout_seconds = 86400\n`
+const repository = `[repositories.sample]\nurl = "https://github.com/example/source"\n`
+const everyKey = `[defaults]\nexecutor = "modal"\nharness = "codex"\nmodel = "m"\neffort = "high"\naudit_profile = "v2/stateful-fuzzing"\n[docker]\nimage = "example/worker:1"\ntimeout_seconds = 3600\nmemory_mib = 4096\ncpu = 2\n[modal]\nenvironment = "main"\nimage = "registry/worker:2"\ntimeout_seconds = 86400\nmemory_mib = 2048\ncpu = 0.5\napp = "ultrafuzz"\n[openrouter]\nkey_env = "EXAMPLE_KEY"\n[repositories.zeta]\nrevision = "v1.2.3"\nscope = "contracts/"\nresults_repository = "https://github.com/example/results.git"\nurl = "https://github.com/example/zeta"\n[repositories.alpha]\nurl = "https://github.com/example/alpha"\n`
+
+const inDefaults = (line: string): string => base.replace("[defaults]\n", `[defaults]\n${line}\n`)
+
+const dockerDefaults = `"defaults":{"executor":"docker","harness":"opencode","model":"example/model","audit_profile":"v2/pareto"}`
+const dockerTable = `"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600}`
+const modalTable = `"modal":{"cpu":2,"memory_mib":4096,"timeout_seconds":86400,"app":"ultrafuzz"}`
+const key = `"openrouter":{"key_env":"EXAMPLE_KEY"}`
+
+const loaded: ReadonlyArray<readonly [toml: string, config: string]> = [
+  [base + docker, `{${dockerDefaults},${dockerTable},${key},"repositories":{}}`],
+  [base + modal, `{"defaults":{"executor":"modal","harness":"opencode","model":"example/model","audit_profile":"v2/pareto"},${modalTable},${key},"repositories":{}}`],
+  [inDefaults(`executor = "modal"`) + modal, `{"defaults":{"executor":"modal","harness":"opencode","model":"example/model","audit_profile":"v2/pareto"},${modalTable},${key},"repositories":{}}`],
+  [base + docker + modal, `{${dockerDefaults},${dockerTable},${modalTable},${key},"repositories":{}}`],
+  [
+    everyKey,
+    `{"defaults":{"executor":"modal","harness":"codex","model":"m","effort":"high","audit_profile":"v2/stateful-fuzzing"},"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600,"image":"example/worker:1"},"modal":{"cpu":0.5,"memory_mib":2048,"timeout_seconds":86400,"image":"registry/worker:2","app":"ultrafuzz","environment":"main"},${key},"repositories":{"zeta":{"url":"https://github.com/example/zeta","results_repository":"example/results","scope":"contracts/","revision":"v1.2.3"},"alpha":{"url":"https://github.com/example/alpha"}}}`
+  ],
+  [base + docker + repository + `results_repository = "https://github.com/o/n.git/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n.git"}}}`],
+  [base.replace('audit_profile = "v2/pareto"\n', "") + docker, `{${dockerDefaults},${dockerTable},${key},"repositories":{}}`],
+  [base + docker.replace("cpu = 2", "cpu = 0.5"), `{${dockerDefaults},"docker":{"cpu":0.5,"memory_mib":4096,"timeout_seconds":3600},${key},"repositories":{}}`],
+  [base + docker + `[repositories.constructor]\nurl = "https://github.com/example/source"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"constructor":{"url":"https://github.com/example/source"}}}`],
+  [base.replace('model = "example/model"', 'model = ""') + docker, `{"defaults":{"executor":"docker","harness":"opencode","model":"","audit_profile":"v2/pareto"},${dockerTable},${key},"repositories":{}}`],
+  [base + docker + `image = "example/worker:1"\n`, `{${dockerDefaults},"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600,"image":"example/worker:1"},${key},"repositories":{}}`]
+]
+
+const noTable = (executor: string): string =>
+  `Config has no [${executor}] table, but defaults.executor is "${executor}". Add a [${executor}] table, or set executor under [defaults] to a configured executor.`
+
+const timeoutRange = (executor: string): string => `Config ${executor}.timeout_seconds must be between 3600 and 86400, including continuation and export time.`
+
+const refused: ReadonlyArray<readonly [toml: string, sentence: string]> = [
+  [base.replace('"v2/pareto"', '""') + docker, "Config defaults.audit_profile must be a non-empty string."],
+  [base.replace('"v2/pareto"', '"  "') + docker, "Config defaults.audit_profile must be a non-empty string."],
+  [base.replace('"v2/pareto"', "5") + docker, "Config defaults.audit_profile must be a non-empty string."],
+  [base, noTable("docker")],
+  [inDefaults(`executor = "docker"`) + modal, noTable("docker")],
+  [inDefaults(`executor = "modal"`) + docker, noTable("modal")],
+  [inDefaults(`executor = "kubernetes"`) + docker, "Config defaults.executor must be one of docker, modal."],
+  [inDefaults("executor = 5") + docker, "Config defaults.executor must be one of docker, modal."],
+  [base + docker.replace("3600", "86401"), timeoutRange("docker")],
+  [base + docker.replace("3600", "60"), timeoutRange("docker")],
+  [base + docker + modal.replace("86400", "120"), timeoutRange("modal")],
+  [base + docker.replace("3600", "3600.5"), "Config docker.timeout_seconds must be a positive integer."],
+  [base + docker.replace("3600", `"3600"`), "Config docker.timeout_seconds must be a positive integer."],
+  [base + docker.replace("3600", "inf"), "Config docker.timeout_seconds must be a positive integer."],
+  [base + docker.replace("timeout_seconds = 3600\n", ""), "Config docker.timeout_seconds must be a positive integer."],
+  [base + docker.replace("cpu = 2", "cpu = 0"), "Config docker.cpu must be a positive number."],
+  [base + docker.replace("cpu = 2", "cpu = -1"), "Config docker.cpu must be a positive number."],
+  [base + docker.replace("cpu = 2", `cpu = "2"`), "Config docker.cpu must be a positive number."],
+  [base + docker.replace("cpu = 2", "cpu = nan"), "Config docker.cpu must be a positive number."],
+  [base + docker.replace("cpu = 2", "cpu = inf"), "Config docker.cpu must be a positive number."],
+  [base + docker.replace("cpu = 2\n", ""), "Config docker.cpu must be a positive number."],
+  [base + docker.replace("memory_mib = 4096", "memory_mib = 1.5"), "Config docker.memory_mib must be a positive integer."],
+  [base + docker.replace("memory_mib = 4096\n", ""), "Config docker.memory_mib must be a positive integer."],
+  [base + docker + `app = "not-a-docker-key"\n`, "Unknown config docker field: app"],
+  [base + docker + modal.replace(`app = "ultrafuzz"\n`, ""), "Config modal.app must be a non-empty string."],
+  [base + docker + modal.replace(`"ultrafuzz"`, `""`), "Config modal.app must be a non-empty string."],
+  [base + docker + modal + `environment = ""\n`, "Config modal.environment must be a non-empty string."],
+  [base + docker + modal + `environment = 5\n`, "Config modal.environment must be a non-empty string."],
+  [base + docker + `image = ""\n`, "Config docker.image must be a non-empty string."],
+  [base + docker + `image = 5\n`, "Config docker.image must be a non-empty string."],
+  [base + `docker = 5\n`, "Unknown config openrouter field: docker"],
+  [base.replace("[defaults]", "docker = [1]\n[defaults]"), "Config docker must be a TOML table."],
+  [base + docker + repository + `results_repository = "not a repository"\n`, "Config repositories.sample.results_repository must be a GitHub owner/name."],
+  [base + docker + repository + `results_repository = ""\n`, "Config repositories.sample.results_repository must be a non-empty string."],
+  [base + docker + repository + `results_repository = 5\n`, "Config repositories.sample.results_repository must be a non-empty string."],
+  [base + docker + `[extra]\nvalue = 1\n`, "Unknown config root field: extra"],
+  [`first = 1\nsecond = 2\n` + base + docker, "Unknown config root field: first, second"],
+  [inDefaults(`modle = "example/other"`) + docker, "Unknown config defaults field: modle"],
+  [base + `timeout = 5\n` + docker, "Unknown config openrouter field: timeout"],
+  [base + docker + repository + `branch = "main"\n`, "Unknown config repositories.sample field: branch"],
+  [base + docker + repository + `branch = "main"\ntag = "x"\n`, "Unknown config repositories.sample field: branch, tag"],
+  [base + docker + `[repositories."bad alias"]\nurl = "https://github.com/example/source"\n`, "Invalid repository alias: bad alias"],
+  [base + docker + `[repositories."-option"]\nurl = "https://github.com/example/source"\n`, "Invalid repository alias: -option"],
+  [base + docker + `[repositories.__proto__]\nurl = "https://github.com/example/source"\n`, "Invalid repository alias: __proto__"],
+  [base.replace('"EXAMPLE_KEY"', '"EXAMPLE KEY"') + docker, "Config openrouter.key_env must name an environment variable."],
+  [base.replace('"EXAMPLE_KEY"', '"1KEY"') + docker, "Config openrouter.key_env must name an environment variable."],
+  [base.replace('"EXAMPLE_KEY"', '""') + docker, "Config openrouter.key_env must be a non-empty string."],
+  [base.replace('"EXAMPLE_KEY"', "5") + docker, "Config openrouter.key_env must be a non-empty string."],
+  [base.replace('key_env = "EXAMPLE_KEY"\n', "") + docker, "Config openrouter.key_env must be a non-empty string."],
+  [base.replace('harness = "opencode"', 'harness = "cursor"') + docker, "Config defaults.harness must be one of claude-code, opencode, codex."],
+  [base.replace('harness = "opencode"\n', "") + docker, "Config defaults.harness must be one of claude-code, opencode, codex."],
+  [base.replace('harness = "opencode"', "harness = 5") + docker, "Config defaults.harness must be one of claude-code, opencode, codex."],
+  [base.replace('model = "example/model"', "model = 5") + docker, "Config defaults.model must be a string."],
+  [base.replace('model = "example/model"\n', "") + docker, "Config defaults.model must be a string."],
+  [inDefaults(`effort = ""`) + docker, "Config defaults.effort must be a non-empty string."],
+  [inDefaults("effort = 5") + docker, "Config defaults.effort must be a non-empty string."],
+  [base + docker + `[repositories.sample]\nscope = "src/"\n`, "Config repositories.sample.url must be a non-empty string."],
+  [base + docker + `[repositories.sample]\nurl = ""\n`, "Config repositories.sample.url must be a non-empty string."],
+  [base + docker + repository + `scope = ""\n`, "Config repositories.sample.scope must be a non-empty string."],
+  [base + docker + repository + `revision = 5\n`, "Config repositories.sample.revision must be a non-empty string."],
+  [base + docker + `[repositories]\nsample = 5\n`, "Config repositories.sample must be a TOML table."],
+  [`repositories = 5\n` + base + docker, "Config repositories must be a TOML table."],
+  [docker + `[openrouter]\nkey_env = "EXAMPLE_KEY"\n`, "Config defaults must be a TOML table."],
+  [`defaults = 1\n` + docker, "Config defaults must be a TOML table."],
+  ["", "Config defaults must be a TOML table."],
+  [`[defaults]\nharness = "opencode"\nmodel = "example/model"\n` + docker, "Config openrouter must be a TOML table."],
+  [`openrouter = 1\n[defaults]\nharness = "opencode"\nmodel = "example/model"\n` + docker, "Config openrouter must be a TOML table."],
+  [base + docker + `this is not toml\n`, "Invalid TOML document: illegal character in key\n\n10:  timeout_seconds = 3600\n11:  this is not toml\n          ^\n"],
+  [base + docker + docker, "Invalid TOML document: trying to redefine an already defined table or value\n\n10:  timeout_seconds = 3600\n11:  [docker]\n      ^\n12:  cpu = 2\n"]
+]
+
+const configured = Effect.fn("configured")(function*(toml: string) {
+  const fs = yield* FileSystem.FileSystem
+  const home = yield* temporaryDirectory
+  yield* fs.makeDirectory(join(home, "prompts"))
+  yield* fs.writeFileString(join(home, "ultrafuzz.toml"), toml)
+  return home
+})
+
+const loadedFrom = Effect.fn("loadedFrom")(function*(toml: string) {
+  const workspace = yield* workspaceAt(yield* configured(toml))
+  return yield* workspace.loadConfig
+})
+
+const mode = Effect.fn("mode")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return ((yield* fs.stat(path)).mode & 0o777).toString(8)
+})
+
+const tree: (root: string) => Effect.Effect<ReadonlyArray<string>, PlatformError.PlatformError, FileSystem.FileSystem> = Effect.fn("tree")(
+  function*(root: string) {
+    const fs = yield* FileSystem.FileSystem
+    const found: Array<string> = []
+    for (const name of (yield* fs.readDirectory(root)).sort()) {
+      const path = join(root, name)
+      const info = yield* fs.stat(path)
+      found.push(`${name} ${info.type} ${(info.mode & 0o777).toString(8)}`)
+      if (info.type === "Directory") found.push(...(yield* tree(path)).map((entry) => `${name}/${entry}`))
+    }
+    return found
+  }
+)
+
+live("a configuration file loads to its frozen value, with its keys in the frozen order", () =>
+  Effect.gen(function*() {
+    for (const [toml, config] of loaded) {
+      expect([toml, JSON.stringify(yield* loadedFrom(toml))]).toEqual([toml, config])
+    }
+  }))
+
+live("a configuration file with one fault is refused with its frozen sentence", () =>
+  Effect.gen(function*() {
+    for (const [toml, sentence] of refused) {
+      expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])
+    }
+  }))
+
+const MARK = "\uFEFF"
+
+live("a byte order mark at the start of the configuration file reaches the TOML parser: one mark loads, two are refused, and a syntax error shows the mark", () =>
+  Effect.gen(function*() {
+    expect(JSON.stringify(yield* loadedFrom(MARK + base + docker))).toBe(`{${dockerDefaults},${dockerTable},${key},"repositories":{}}`)
+    expect((yield* Effect.flip(loadedFrom(MARK + MARK + base + docker))).message).toBe(
+      `Invalid TOML document: illegal character in key\n\n1:  ${MARK}${MARK}[defaults]\n     ^\n2:  harness = "opencode"\n`
+    )
+    expect((yield* Effect.flip(loadedFrom(`${MARK}version = = 1\n${base}${docker}`))).message).toBe(
+      `Invalid TOML document: invalid value\n\n1:  ${MARK}version = = 1\n               ^\n2:  [defaults]\n`
+    )
+  }))
+
+live("a repository alias with the name of an object method is an unknown repository unless the file has it", () =>
+  Effect.gen(function*() {
+    const config = yield* loadedFrom(base + docker + repository)
+    const inherited = ["constructor", "toString", "hasOwnProperty", "valueOf", "__proto__"]
+    expect(inherited.map((alias) => config.repositories[alias])).toEqual([undefined, undefined, undefined, undefined, undefined])
+    const named = yield* loadedFrom(base + docker + `[repositories.constructor]\nurl = "https://github.com/example/source"\n`)
+    expect(named.repositories["constructor"]).toEqual({ url: "https://github.com/example/source" })
+    expect(named.repositories["toString"]).toBeUndefined()
+  }))
+
+live("a launch for an alias with the name of an object method is refused as an unknown repository", () =>
+  Effect.gen(function*() {
+    const home = yield* configured(base + docker + repository)
+    for (const alias of ["constructor", "toString", "hasOwnProperty", "__proto__"]) {
+      const refusal = yield* Effect.flip(launchAt(home, { repository: alias, label: "alias" }))
+      expect(refusal.message).toBe(`Unknown repository ${alias}; add it to ultrafuzz.toml.`)
+    }
+  }))
+
+live("init makes the workspace open to the owner only and its configuration readable by the owner only", () =>
+  Effect.gen(function*() {
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* workspace.init
+    expect(yield* mode(home)).toBe("700")
+    expect(yield* mode(join(home, "runs"))).toBe("700")
+    expect(yield* mode(join(home, "prompts"))).toBe("700")
+    expect(yield* mode(join(home, "ultrafuzz.toml"))).toBe("600")
+  }))
+
+live("init keeps the mode of a workspace directory that exists", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = join(yield* temporaryDirectory, "home")
+    yield* fs.makeDirectory(home)
+    yield* fs.chmod(home, 0o755)
+    const workspace = yield* workspaceAt(home)
+    yield* workspace.init
+    expect(yield* mode(home)).toBe("755")
+  }))
+
+live("the configuration template is its frozen text", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* workspace.init
+    const template = yield* fs.readFile(join(home, "ultrafuzz.toml"))
+    expect(template.length).toBe(1505)
+    expect(createHash("sha256").update(template).digest("hex")).toBe("086bac9f40f7a8cebef2ef863b31fdd26bc7aff4c0b83c48d6604bffe7428af5")
+  }))
+
+live("init installs each bundled profile file and directory with the name, the type and the mode that it has in the package", () =>
+  Effect.gen(function*() {
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* workspace.init
+    const installed = yield* tree(join(home, "prompts"))
+    expect(installed.length).toBeGreaterThan(50)
+    expect(installed).toEqual(yield* tree(bundledProfiles))
+  }))
+
+live("a profile catalog that is a symbolic link is refused", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* temporaryDirectory
+    const elsewhere = yield* temporaryDirectory
+    yield* fs.writeFileString(join(home, "ultrafuzz.toml"), base + docker)
+    yield* fs.symlink(elsewhere, join(home, "prompts"))
+    const workspace = yield* workspaceAt(home)
+    expect((yield* Effect.flip(workspace.loadConfig)).message).toBe(`Profile catalog is not a directory: ${join(home, "prompts")}`)
+  }))
+
+live("two inits of one workspace at the same time both succeed", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* Effect.all([workspace.init, workspace.init, workspace.init], { concurrency: 3 })
+    expect(yield* tree(join(home, "prompts"))).toEqual(yield* tree(bundledProfiles))
+    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(1505)
+  }))
+
+const initFrom = Effect.fn("initFrom")(function*(bundle: string, home: string) {
+  const fs = yield* FileSystem.FileSystem
+  const layer = Layer.provide(Workspace.layer, Layer.mergeAll(Layer.succeed(FileSystem.FileSystem, fs), WorkspaceHome.at(home), Layer.succeed(BundledProfiles, bundle)))
+  yield* Effect.provide(Workspace.use((workspace) => workspace.init), layer)
+})
+
+live("a later init adds what the package has new, also inside a profile that the user edited, and keeps every file that exists", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = join(yield* temporaryDirectory, "profiles")
+    const home = join(yield* temporaryDirectory, "home")
+    yield* fs.makeDirectory(join(bundle, "one", "skills"), { recursive: true })
+    yield* fs.writeFileString(join(bundle, "one", "prompt.mdx"), "First prompt.")
+    yield* fs.writeFileString(join(bundle, "one", "skills", "guide.md"), "First guide.")
+    yield* initFrom(bundle, home)
+    yield* fs.writeFileString(join(home, "prompts", "one", "prompt.mdx"), "Edited by the user.")
+    yield* fs.writeFileString(join(home, "prompts", "one", "notes.md"), "Added by the user.")
+    yield* fs.writeFileString(join(bundle, "one", "prompt.mdx"), "Second prompt.")
+    yield* fs.writeFileString(join(bundle, "one", "skills", "new.md"), "New in the package.")
+    yield* fs.makeDirectory(join(bundle, "two"))
+    yield* fs.writeFileString(join(bundle, "two", "prompt.mdx"), "Another profile.")
+    yield* initFrom(bundle, home)
+    const read = (path: string) => fs.readFileString(join(home, "prompts", path))
+    expect(yield* read("one/prompt.mdx")).toBe("Edited by the user.")
+    expect(yield* read("one/notes.md")).toBe("Added by the user.")
+    expect(yield* read("one/skills/guide.md")).toBe("First guide.")
+    expect(yield* read("one/skills/new.md")).toBe("New in the package.")
+    expect(yield* read("two/prompt.mdx")).toBe("Another profile.")
+  }))
+
+live("init gives a new directory and a new file the mode of the package, keeps the mode of a directory that exists, and copies a link with its full target", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = join(yield* temporaryDirectory, "profiles")
+    const home = join(yield* temporaryDirectory, "home")
+    yield* fs.makeDirectory(join(bundle, "one", "scripts"), { recursive: true })
+    yield* fs.makeDirectory(join(bundle, "two"))
+    yield* fs.writeFileString(join(bundle, "one", "scripts", "run.sh"), "#!/bin/sh\n")
+    yield* fs.writeFileString(join(bundle, "one", "private.md"), "Private.")
+    yield* fs.symlink("scripts/run.sh", join(bundle, "one", "link"))
+    yield* fs.chmod(join(bundle, "one", "scripts", "run.sh"), 0o775)
+    yield* fs.chmod(join(bundle, "one", "private.md"), 0o600)
+    yield* fs.chmod(join(bundle, "one", "scripts"), 0o750)
+    yield* fs.chmod(join(bundle, "one"), 0o775)
+    yield* fs.chmod(join(bundle, "two"), 0o775)
+    yield* fs.makeDirectory(join(home, "prompts", "two"), { recursive: true })
+    yield* fs.chmod(join(home, "prompts", "two"), 0o711)
+    yield* initFrom(bundle, home)
+    const modes = yield* Effect.forEach(["one", "one/scripts", "one/scripts/run.sh", "one/private.md", "two"], (path) => mode(join(home, "prompts", path)), { concurrency: 1 })
+    expect(modes).toEqual(["775", "750", "775", "600", "711"])
+    expect(yield* fs.readLink(join(home, "prompts", "one", "link"))).toBe(join(bundle, "one", "scripts", "run.sh"))
+  }))
+
+const bundleOfOneProfile = Effect.fn("bundleOfOneProfile")(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const bundle = join(yield* temporaryDirectory, "profiles")
+  yield* fs.makeDirectory(join(bundle, "one", "skills"), { recursive: true })
+  yield* fs.writeFileString(join(bundle, "one", "prompt.mdx"), "Bundled prompt.")
+  yield* fs.writeFileString(join(bundle, "one", "skills", "guide.md"), "Bundled guide.")
+  return bundle
+})
+
+const directoryInTheWay = (bundled: string, installed: string) =>
+  `Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ${installed} with directory ${bundled}) ${installed}`
+
+const refusalOfInit = Effect.fn("refusalOfInit")(function*(bundle: string, home: string) {
+  const refusal = yield* Effect.flip(initFrom(bundle, home))
+  if (refusal._tag !== "ConfigError") return yield* refusal
+  return refusal.message
+})
+
+live("init refuses a profile catalog that is a link to a directory and installs nothing through the link", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    const outside = yield* temporaryDirectory
+    yield* fs.symlink(outside, join(home, "prompts"))
+    expect(yield* refusalOfInit(bundle, home)).toBe(directoryInTheWay(bundle, join(home, "prompts")))
+    expect(yield* fs.readDirectory(outside)).toEqual([])
+    expect(yield* fs.exists(join(home, "ultrafuzz.toml"))).toBe(false)
+  }))
+
+live("init refuses a link at the place of a bundled directory and installs nothing through the link", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    const outside = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(home, "prompts"))
+    yield* fs.symlink(outside, join(home, "prompts", "one"))
+    expect(yield* refusalOfInit(bundle, home)).toBe(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
+    expect(yield* fs.readDirectory(outside)).toEqual([])
+    yield* fs.remove(join(home, "prompts", "one"))
+    yield* fs.symlink(join(outside, "nothing"), join(home, "prompts", "one"))
+    expect(yield* refusalOfInit(bundle, home)).toBe(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
+    expect(yield* fs.readDirectory(outside)).toEqual([])
+  }))
+
+live("init refuses a file at the place of a bundled directory", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(home, "prompts"))
+    yield* fs.writeFileString(join(home, "prompts", "one"), "A file of the user.")
+    expect(yield* refusalOfInit(bundle, home)).toBe(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
+    expect(yield* fs.readFileString(join(home, "prompts", "one"))).toBe("A file of the user.")
+  }))
+
+live("init refuses a directory at the place of a bundled file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    const bundled = join(bundle, "one", "prompt.mdx")
+    const installed = join(home, "prompts", "one", "prompt.mdx")
+    yield* fs.makeDirectory(installed, { recursive: true })
+    expect(yield* refusalOfInit(bundle, home)).toBe(
+      `Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ${installed} with non-directory ${bundled}) ${installed}`
+    )
+    expect(yield* fs.readDirectory(installed)).toEqual([])
+  }))
+
+live("init keeps a link at the place of a bundled file and writes nothing through it, also when its target does not exist", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    const outside = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(home, "prompts", "one", "skills"), { recursive: true })
+    yield* fs.writeFileString(join(outside, "kept.md"), "Outside the workspace.")
+    yield* fs.symlink(join(outside, "nothing.md"), join(home, "prompts", "one", "prompt.mdx"))
+    yield* fs.symlink(join(outside, "kept.md"), join(home, "prompts", "one", "skills", "guide.md"))
+    yield* initFrom(bundle, home)
+    expect(yield* fs.readLink(join(home, "prompts", "one", "prompt.mdx"))).toBe(join(outside, "nothing.md"))
+    expect(yield* fs.readLink(join(home, "prompts", "one", "skills", "guide.md"))).toBe(join(outside, "kept.md"))
+    expect(yield* fs.readDirectory(outside)).toEqual(["kept.md"])
+    expect(yield* fs.readFileString(join(outside, "kept.md"))).toBe("Outside the workspace.")
+  }))
+
+const openrouter = `[openrouter]\nkey_env = "EXAMPLE_KEY"\n`
+const defaults = base.replace(openrouter, "")
+const badHarness = base.replace('"opencode"', '"cursor"')
+const badKey = base.replace('"EXAMPLE_KEY"', '"1KEY"')
+const badModel = base.replace('"example/model"', "5")
+const firstRepository = `[repositories.zeta]\nurl = "https://github.com/example/zeta"\n`
+const secondRepository = `[repositories.alpha]\nurl = "https://github.com/example/alpha"\n`
+
+const inCheckOrder: ReadonlyArray<readonly [toml: string, sentence: string]> = [
+  [`extra = 1\ndefaults = 1\n` + docker + openrouter, "Unknown config root field: extra"],
+  [docker, "Config defaults must be a TOML table."],
+  [defaults.replace("[defaults]\n", "[defaults]\nmodle = 1\n") + docker, "Config openrouter must be a TOML table."],
+  [inDefaults("modle = 1") + `timeout = 5\n` + docker, "Unknown config defaults field: modle"],
+  [badHarness + `timeout = 5\n` + docker, "Unknown config openrouter field: timeout"],
+  [inDefaults(`executor = "kubernetes"`).replace('"opencode"', '"cursor"') + docker, "Config defaults.harness must be one of claude-code, opencode, codex."],
+  [inDefaults(`executor = "kubernetes"`).replace("[defaults]", "docker = 5\n[defaults]"), "Config defaults.executor must be one of docker, modal."],
+  [base.replace("[defaults]", "docker = 5\n[defaults]") + modal.replace("86400", "5"), "Config docker must be a TOML table."],
+  [base + docker.replace("3600", "3600.5") + `app = "x"\n`, "Unknown config docker field: app"],
+  [base + docker.replace("3600", "3600.5").replace("cpu = 2", "cpu = 0"), "Config docker.timeout_seconds must be a positive integer."],
+  [base + docker.replace("3600", "60.5"), "Config docker.timeout_seconds must be a positive integer."],
+  [base + docker.replace("3600", "60").replace("cpu = 2", "cpu = 0"), timeoutRange("docker")],
+  [base + docker.replace("cpu = 2", "cpu = 0").replace("4096", "1.5"), "Config docker.cpu must be a positive number."],
+  [base + docker.replace("4096", "1.5") + `image = ""\n`, "Config docker.memory_mib must be a positive integer."],
+  [base + docker + `image = ""\n` + modal.replace("86400", "5"), "Config docker.image must be a non-empty string."],
+  [base + modal.replace("86400", "5") + docker.replace("cpu = 2", "cpu = 0"), "Config docker.cpu must be a positive number."],
+  [base + docker + modal.replace("86400", "5") + `zone = "x"\n`, "Unknown config modal field: zone"],
+  [base + docker + modal.replace("86400", "5").replace("cpu = 2", "cpu = 0"), timeoutRange("modal")],
+  [base + docker + modal.replace("cpu = 2", "cpu = 0").replace("4096", "1.5"), "Config modal.cpu must be a positive number."],
+  [base + docker + modal.replace("4096", "1.5") + `image = ""\n`, "Config modal.memory_mib must be a positive integer."],
+  [inDefaults(`executor = "docker"`) + modal + `image = ""\n`, "Config modal.image must be a non-empty string."],
+  [`repositories = 5\n` + inDefaults(`executor = "modal"`) + docker, noTable("modal")],
+  [inDefaults(`executor = "modal"`) + docker + `[repositories."bad alias"]\nurl = "u"\n`, noTable("modal")],
+  [`repositories = 5\n` + badKey + docker, "Config repositories must be a TOML table."],
+  [base + docker + firstRepository.replace('"https://github.com/example/zeta"', '""') + `[repositories."bad alias"]\nurl = "u"\n`, "Config repositories.zeta.url must be a non-empty string."],
+  [base + docker + `[repositories."bad alias"]\nurl = ""\n` + secondRepository + `scope = ""\n`, "Invalid repository alias: bad alias"],
+  [base + docker + `[repositories]\nzeta = 5\n` + secondRepository + `scope = ""\n`, "Config repositories.zeta must be a TOML table."],
+  [base + docker + firstRepository + `scope = ""\n` + secondRepository + `branch = "x"\n`, "Config repositories.zeta.scope must be a non-empty string."],
+  [base + docker + firstRepository + `results_repository = 5\nbranch = "x"\n`, "Unknown config repositories.zeta field: branch"],
+  [base + docker + `[repositories.zeta]\nurl = ""\nresults_repository = 5\n`, "Config repositories.zeta.results_repository must be a non-empty string."],
+  [base + docker + `[repositories.zeta]\nurl = ""\nresults_repository = "not a repository"\n`, "Config repositories.zeta.results_repository must be a GitHub owner/name."],
+  [base + docker + `[repositories.zeta]\nrevision = ""\nscope = ""\nurl = ""\n`, "Config repositories.zeta.url must be a non-empty string."],
+  [base + docker + `[repositories.zeta]\nrevision = ""\nscope = ""\nurl = "u"\n`, "Config repositories.zeta.scope must be a non-empty string."],
+  [badKey + docker + secondRepository + `revision = ""\n`, "Config repositories.alpha.revision must be a non-empty string."],
+  [badModel.replace('"EXAMPLE_KEY"', '"1KEY"') + docker, "Config openrouter.key_env must name an environment variable."],
+  [inDefaults(`effort = ""`).replace('"example/model"', "5") + docker, "Config defaults.model must be a string."],
+  [inDefaults(`effort = ""`).replace('"v2/pareto"', '""') + docker, "Config defaults.effort must be a non-empty string."],
+  [base.replace('"v2/pareto"', '""') + docker + modal.replace('"ultrafuzz"', '""'), "Config defaults.audit_profile must be a non-empty string."],
+  [base + docker + `[modal]\nenvironment = ""\ncpu = 2\nmemory_mib = 4096\ntimeout_seconds = 86400\n`, "Config modal.app must be a non-empty string."],
+  [badModel + docker.replace("cpu = 2", "cpu = 0"), "Config docker.cpu must be a positive number."],
+  [inDefaults(`executor = "docker"`) + modal.replace('"ultrafuzz"', '""'), noTable("docker")],
+  [badModel + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."]
+]
+
+live("of several faults in one file, the one that comes first in the frozen check order is reported", () =>
+  Effect.gen(function*() {
+    for (const [toml, sentence] of inCheckOrder) {
+      expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])
+    }
+  }))
+
+const lateFaults: ReadonlyArray<readonly [toml: string, sentence: string]> = [
+  [badModel + docker, "Config defaults.model must be a string."],
+  [inDefaults("effort = 5") + docker, "Config defaults.effort must be a non-empty string."],
+  [base.replace('"v2/pareto"', '""') + docker, "Config defaults.audit_profile must be a non-empty string."],
+  [base + docker + modal.replace('"ultrafuzz"', '""'), "Config modal.app must be a non-empty string."],
+  [base + docker + modal + `environment = ""\n`, "Config modal.environment must be a non-empty string."]
+]
+
+const earlyFaults: ReadonlyArray<readonly [toml: string, sentence: string]> = [
+  [badKey + docker, "Config openrouter.key_env must name an environment variable."],
+  [badModel + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."],
+  [badModel, noTable("docker")],
+  [badHarness + docker, "Config defaults.harness must be one of claude-code, opencode, codex."]
+]
+
+const refusalWith = Effect.fn("refusalWith")(function*(toml: string, catalog: "is-missing" | "is-a-file" | "is-a-directory") {
+  const fs = yield* FileSystem.FileSystem
+  const home = yield* temporaryDirectory
+  yield* fs.writeFileString(join(home, "ultrafuzz.toml"), toml)
+  if (catalog === "is-a-file") yield* fs.writeFileString(join(home, "prompts"), "no directory")
+  if (catalog === "is-a-directory") yield* fs.makeDirectory(join(home, "prompts"))
+  const workspace = yield* workspaceAt(home)
+  const refusal = yield* Effect.flip(workspace.loadConfig)
+  expect(refusal._tag).toBe("ConfigError")
+  return refusal.message.replace(home, "<home>")
+})
+
+live("a fault of the model, the effort, the audit profile, the Modal app or the Modal environment is reported only when the profile catalog is a directory", () =>
+  Effect.gen(function*() {
+    for (const [toml, sentence] of lateFaults) {
+      expect([toml, yield* refusalWith(toml, "is-missing")]).toEqual([toml, "No profile catalog at <home>/prompts. Run ultrafuzz init to install bundled profiles."])
+      expect([toml, yield* refusalWith(toml, "is-a-file")]).toEqual([toml, "Profile catalog is not a directory: <home>/prompts"])
+      expect([toml, yield* refusalWith(toml, "is-a-directory")]).toEqual([toml, sentence])
+    }
+  }))
+
+live("every other fault of the configuration file is reported before a profile catalog that is missing or no directory", () =>
+  Effect.gen(function*() {
+    for (const [toml, sentence] of earlyFaults) {
+      expect([toml, yield* refusalWith(toml, "is-missing")]).toEqual([toml, sentence])
+      expect([toml, yield* refusalWith(toml, "is-a-file")]).toEqual([toml, sentence])
+    }
+    expect(yield* refusalWith(base + docker, "is-missing")).toBe("No profile catalog at <home>/prompts. Run ultrafuzz init to install bundled profiles.")
+  }))
+
+live("init does not install the files that tools leave in the bundled profiles: Python bytecode and folder files", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(bundle, "one", "skills", "__pycache__"))
+    yield* fs.writeFile(join(bundle, "one", "skills", "__pycache__", "guide.cpython-311.pyc"), Uint8Array.from([0, 1, 2]))
+    yield* fs.writeFile(join(bundle, "one", "skills", "stray.pyc"), Uint8Array.from([0, 1, 2]))
+    yield* fs.writeFile(join(bundle, "one", ".DS_Store"), Uint8Array.from([0, 0, 0, 1]))
+    yield* initFrom(bundle, home)
+    expect((yield* fs.readDirectory(join(home, "prompts"), { recursive: true })).sort()).toEqual(["one", "one/prompt.mdx", "one/skills", "one/skills/guide.md"])
+  }))
+
+live("a later init keeps the configuration file as the user edited it, and the edited file loads", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* workspace.init
+    const file = join(home, "ultrafuzz.toml")
+    const added = `\n[repositories.sample]\nurl = "https://github.com/example/source"\nresults_repository = "https://github.com/example/results"\nrevision = "v1.2.3"\n`
+    const edited = `${yield* fs.readFileString(file)}${added}`
+    yield* fs.writeFileString(file, edited)
+    yield* workspace.init
+    expect(yield* fs.readFileString(file)).toBe(edited)
+    expect((yield* workspace.loadConfig).repositories["sample"]).toEqual({ url: "https://github.com/example/source", results_repository: "example/results", revision: "v1.2.3" })
+  }))
+
+live("the configuration of a new workspace selects Docker with its table and the collaborative profile, has a Modal table, and names no repository", () =>
+  Effect.gen(function*() {
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* workspace.init
+    const loaded = yield* workspace.loadConfig
+    expect(loaded.defaults).toMatchObject({ executor: "docker", audit_profile: "v2/property-specification-collaborative" })
+    expect(loaded.docker).toEqual({ cpu: 4, memory_mib: 8192, timeout_seconds: 21600 })
+    expect(loaded.modal?.app).toBe("ultrafuzz")
+    expect(loaded.repositories).toEqual({})
+  }))
+
+live("the profiles of a new workspace are the three bundled profiles, each in the prompts directory of the workspace", () =>
+  Effect.gen(function*() {
+    const home = join(yield* temporaryDirectory, "home")
+    const workspace = yield* workspaceAt(home)
+    yield* workspace.init
+    const profiles = yield* Effect.provide(ProfileCatalog.use((catalog) => catalog.list), Layer.provide(ProfileCatalog.layer, WorkspaceHome.at(home)))
+    expect(profiles.map((profile) => profile.directory).sort()).toEqual(
+      ["v2/pareto", "v2/property-specification-collaborative", "v2/stateful-fuzzing"].map((name) => join(home, "prompts", name))
+    )
+  }))
+
+live("a workspace without a configuration file says to run init", () =>
+  Effect.gen(function*() {
+    const home = yield* temporaryDirectory
+    const workspace = yield* workspaceAt(home)
+    expect((yield* Effect.flip(workspace.loadConfig)).message).toBe(`No config at ${join(home, "ultrafuzz.toml")}. Run ultrafuzz init first.`)
+  }))
+
+const withHomeVariable = (value: string | undefined): string => {
+  const before = process.env["ULTRAFUZZ_HOME"]
+  if (value === undefined) delete process.env["ULTRAFUZZ_HOME"]
+  else process.env["ULTRAFUZZ_HOME"] = value
+  try {
+    return resolveHome()
+  } finally {
+    if (before === undefined) delete process.env["ULTRAFUZZ_HOME"]
+    else process.env["ULTRAFUZZ_HOME"] = before
+  }
+}
+
+test("the default workspace is ULTRAFUZZ_HOME against the working directory, or .ultrafuzz in the home directory when it is unset or empty", () => {
+  expect(withHomeVariable(undefined)).toBe(join(homedir(), ".ultrafuzz"))
+  expect(withHomeVariable("")).toBe(join(homedir(), ".ultrafuzz"))
+  expect(withHomeVariable("/srv/audits/")).toBe("/srv/audits")
+  expect(withHomeVariable("audits/main")).toBe(resolve("audits/main"))
+})

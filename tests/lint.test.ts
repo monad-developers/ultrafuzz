@@ -1,0 +1,810 @@
+import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
+import { expect } from "bun:test"
+import { dirname, join, resolve } from "node:path"
+import { Effect, FileSystem, Layer } from "effect"
+import { Subprocess } from "../src/subprocess"
+import * as it from "./support/effect"
+
+const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
+
+const LINT = resolve(import.meta.dir, "../scripts/lint.ts")
+
+type Files = Readonly<Record<string, ReadonlyArray<string>>>
+
+const directoryWith = Effect.fn("directoryWith")(function*(files: Files) {
+  const fs = yield* FileSystem.FileSystem
+  const root = yield* fs.makeTempDirectoryScoped()
+  for (const [path, lines] of Object.entries(files)) {
+    yield* fs.makeDirectory(dirname(join(root, path)), { recursive: true })
+    yield* fs.writeFileString(join(root, path), lines.join("\n"))
+  }
+  return root
+})
+
+const lintIn = Effect.fn("lintIn")(function*(root: string, args: ReadonlyArray<string>) {
+  const result = yield* (yield* Subprocess).run([process.execPath, LINT, ...args], { cwd: root })
+  return { ...result, summary: result.stderr.trim().split("\n").at(-1) }
+})
+
+const lint = Effect.fn("lint")(function*(files: Files, args: ReadonlyArray<string>) {
+  return yield* lintIn(yield* directoryWith(files), args)
+})
+
+const found = Effect.fn("found")(function*(files: Files, args: ReadonlyArray<string>) {
+  const result = yield* lint(files, [...args, "--json"])
+  const violations: unknown = JSON.parse(result.stdout)
+  return violations
+})
+
+const gitWorkTreeWith = Effect.fn("gitWorkTreeWith")(function*(files: Files) {
+  const root = yield* directoryWith(files)
+  const made = yield* (yield* Subprocess).run(["git", "init", "--quiet"], { cwd: root })
+  expect(made.ending).toEqual({ _tag: "Exited", code: 0 })
+  return root
+})
+
+interface Place {
+  readonly rule: string
+  readonly file: string
+  readonly line: number
+  readonly text: string
+}
+
+const at = (place: Place) => expect.objectContaining(place)
+
+const TRICKY = [
+  "#!/usr/bin/env bun",
+  "/// <reference types=\"bun\" />",
+  "// 1 leading file comment",
+  "export const url = \"https://example.invalid/* not a comment */\"",
+  "export const template = `// not a comment ${/* 2 inside template expression */ url} /* not a comment */`",
+  "export const regex = /\\/\\/ not a comment/",
+  "export const regex2 = /[/*]+\\/* not a comment/",
+  "/** 3 jsdoc",
+  " * @param value the value",
+  " */",
+  "export const identity = (value: string /* 4 inline */): string => value // 5 trailing",
+  "export const empty = (): void => {",
+  "  // 6 only thing in a block",
+  "}",
+  "export const list: Array<number> = [/* 7 in empty array */]",
+  "export const call = identity(/* 8 before argument */ \"x\")",
+  "export interface Shape {",
+  "  // 9 inside interface",
+  "  readonly a: string /* 10 after member */",
+  "}",
+  "export const sum = 1 /* 11 between operands */ + 2",
+  "export const nested = { a: { b: [1, 2 /* 12 */, 3] } } // 13",
+  "export const multi = `line",
+  "// not a comment in a multi-line template",
+  "`",
+  "// 14 comment at end of file"
+]
+
+live("every form of comment is reported, and text that only looks like a comment is not", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({ "src/tricky.ts": TRICKY, "src/only.ts": ["// 15 only a comment"] }, ["src"])
+    expect(violations).toEqual([
+      at({ rule: "no-comment", file: "src/only.ts", line: 1, text: "// 15 only a comment" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 2, text: "/// <reference types=\"bun\" />" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 3, text: "// 1 leading file comment" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 5, text: "/* 2 inside template expression */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 8, text: "/** 3 jsdoc" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 11, text: "/* 4 inline */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 11, text: "// 5 trailing" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 13, text: "// 6 only thing in a block" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 15, text: "/* 7 in empty array */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 16, text: "/* 8 before argument */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 18, text: "// 9 inside interface" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 19, text: "/* 10 after member */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 21, text: "/* 11 between operands */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 22, text: "/* 12 */" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 22, text: "// 13" }),
+      at({ rule: "no-comment", file: "src/tricky.ts", line: 26, text: "// 14 comment at end of file" })
+    ])
+  }))
+
+live("no comment in a file can switch a rule off", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "src/off.ts": [
+        "/* eslint-disable */",
+        "/* oxlint-disable */",
+        "// biome-ignore lint: reason",
+        "// @ts-nocheck",
+        "// @effect-diagnostics floatingEffect:off",
+        "export const cast = 1 as unknown"
+      ]
+    }, ["src"])
+    expect(violations).toEqual([
+      at({ rule: "no-comment", file: "src/off.ts", line: 1, text: "/* eslint-disable */" }),
+      at({ rule: "no-comment", file: "src/off.ts", line: 2, text: "/* oxlint-disable */" }),
+      at({ rule: "no-comment", file: "src/off.ts", line: 3, text: "// biome-ignore lint: reason" }),
+      at({ rule: "no-comment", file: "src/off.ts", line: 4, text: "// @ts-nocheck" }),
+      at({ rule: "no-comment", file: "src/off.ts", line: 5, text: "// @effect-diagnostics floatingEffect:off" }),
+      at({ rule: "no-type-assertion", file: "src/off.ts", line: 6, text: "1 as unknown" })
+    ])
+  }))
+
+live("an explained @ts-expect-error is an allowed comment in tests, and nowhere else", () =>
+  Effect.gen(function*() {
+    const lines = [
+      "// @ts-expect-error: the brand rejects a plain string",
+      "export const explained: number = \"x\"",
+      "// @ts-expect-error",
+      "export const bare: number = \"y\""
+    ]
+    const violations = yield* found({ "tests/negative.ts": lines, "src/negative.ts": lines }, ["src", "tests"])
+    expect(violations).toEqual([
+      at({ rule: "no-comment", file: "src/negative.ts", line: 1, text: "// @ts-expect-error: the brand rejects a plain string" }),
+      at({ rule: "no-comment", file: "src/negative.ts", line: 3, text: "// @ts-expect-error" }),
+      at({ rule: "no-comment", file: "tests/negative.ts", line: 3, text: "// @ts-expect-error" })
+    ])
+  }))
+
+live("in a plugin, a block of comments that holds an issue link is allowed, and a comment without one beside it is not", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "plugins/guard.js": [
+        "// Temporary workaround for a defect of a tool.",
+        "// https://github.com/example/tool/issues/52378",
+        "export const MAX = 2",
+        "// A comment without a link.",
+        "export const answer = 42 // https://github.com/example/tool/pull/7",
+        "/* https://example.invalid/issues/1 is no issue link */",
+        "export const other = 1"
+      ]
+    }, ["plugins"])
+    expect(violations).toEqual([
+      at({ rule: "no-comment", file: "plugins/guard.js", line: 4, text: "// A comment without a link." }),
+      at({ rule: "no-comment", file: "plugins/guard.js", line: 6, text: "/* https://example.invalid/issues/1 is no issue link */" })
+    ])
+  }))
+
+live("outside the plugins, a block of comments is refused also when it holds an issue link", () =>
+  Effect.gen(function*() {
+    const lines = [
+      "// Any words at all can stand here.",
+      "// https://github.com/example/tool/issues/1",
+      "export const answer = 42 // https://github.com/example/tool/pull/7"
+    ]
+    const roots = ["scripts", "src", "tests"]
+    const violations = yield* found(Object.fromEntries(roots.map((root) => [`${root}/linked.js`, lines])), roots)
+    expect(violations).toEqual(roots.flatMap((root) => [
+      at({ rule: "no-comment", file: `${root}/linked.js`, line: 1, text: "// Any words at all can stand here." }),
+      at({ rule: "no-comment", file: `${root}/linked.js`, line: 2, text: "// https://github.com/example/tool/issues/1" }),
+      at({ rule: "no-comment", file: `${root}/linked.js`, line: 3, text: "// https://github.com/example/tool/pull/7" })
+    ]))
+  }))
+
+live("every type assertion is reported except as const", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "src/casts.ts": [
+        "export const double = 1 as unknown as string",
+        "export const angle = <string><unknown>1",
+        "export const fine = [1, 2] as const",
+        "export const kept = { a: 1 } satisfies { a: number }",
+        "import { c as renamed } from \"./other\"",
+        "export { renamed as other }",
+        "export const text = \"1 as unknown\""
+      ]
+    }, ["src"])
+    expect(violations).toEqual([
+      at({ rule: "no-type-assertion", file: "src/casts.ts", line: 1, text: "1 as unknown as string" }),
+      at({ rule: "no-type-assertion", file: "src/casts.ts", line: 1, text: "1 as unknown" }),
+      at({ rule: "no-type-assertion", file: "src/casts.ts", line: 2, text: "<string><unknown>1" }),
+      at({ rule: "no-type-assertion", file: "src/casts.ts", line: 2, text: "<unknown>1" })
+    ])
+  }))
+
+live("a non-null assertion is reported on an expression, on a variable and on a field", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "tests/bang.ts": [
+        "declare const list: Array<string>",
+        "export const first = list[0]!.length",
+        "let later!: number",
+        "export class Late { value!: string }",
+        "export const not = !list.length",
+        "export const different = list.length !== 1",
+        "export { later }"
+      ]
+    }, ["tests"])
+    expect(violations).toEqual([
+      at({ rule: "no-non-null", file: "tests/bang.ts", line: 2, text: "list[0]!" }),
+      at({ rule: "no-non-null", file: "tests/bang.ts", line: 3, text: "later!: number" }),
+      at({ rule: "no-non-null", file: "tests/bang.ts", line: 4, text: "value!: string" })
+    ])
+  }))
+
+live("any is reported in every position of a type", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "scripts/loose.ts": [
+        "export const loose: any = 1",
+        "export const list: Array<any> = []",
+        "export const call = (value: any): unknown => value",
+        "export const company = \"any\"",
+        "export const anything = 1"
+      ]
+    }, ["scripts"])
+    expect(violations).toEqual([
+      at({ rule: "no-any", file: "scripts/loose.ts", line: 1, text: "any" }),
+      at({ rule: "no-any", file: "scripts/loose.ts", line: 2, text: "any" }),
+      at({ rule: "no-any", file: "scripts/loose.ts", line: 3, text: "any" })
+    ])
+  }))
+
+live("a name of more than 40 characters is reported where it is declared and where it is used, also as a member name in quotes, and a name of 40 and a text are not", () =>
+  Effect.gen(function*() {
+    const fits = "a".repeat(40)
+    const long = "b".repeat(41)
+    const lines = [
+      `export const ${fits} = 1`,
+      `export const ${long} = 2`,
+      `export const sum = ${fits} + ${long}`,
+      `export interface Shape { readonly ${long}: number }`,
+      `export class Holder { #${"c".repeat(40)} = 3 }`,
+      `export const text = "${"d".repeat(60)}"`,
+      `export const literal = { "${"e".repeat(41)}": 4, "${"f".repeat(40)}": 5, "${"g".repeat(30)}-${"g".repeat(30)}": 6 }`,
+      `export const read = literal["${"e".repeat(41)}"]`
+    ]
+    const roots = ["plugins", "scripts", "src", "tests"]
+    const violations = yield* found(Object.fromEntries(roots.map((root) => [`${root}/names.ts`, lines])), roots)
+    expect(violations).toEqual(roots.flatMap((root) => [
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 2, text: long }),
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 3, text: long }),
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 4, text: long }),
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 5, text: `#${"c".repeat(40)}` }),
+      at({ rule: "no-long-name", file: `${root}/names.ts`, line: 7, text: `"${"e".repeat(41)}"` })
+    ]))
+  }))
+
+const SIGNATURES = [
+  "import { Effect } from \"effect\"",
+  "export function declared(a: string, b: string, c: string): string { return a + b + c }",
+  "export const arrow = (a: string, b: string, c?: string) => a + b + (c ?? \"\")",
+  "export const traced = Effect.fn(\"traced\")(function*(a: string, b: string, ...rest: Array<string>) { return a + b + rest.join(\"\") })",
+  "export const untraced = Effect.fn(function*(this: void, a: string, b: string, c: string) { return a + b + c })",
+  "export class Holder {",
+  "  constructor(a: string, b: string, c: string) { this.field(a + b + c, false) }",
+  "  field = (a: string, visible: boolean) => visible ? a : \"\"",
+  "  method(a: string, b: string, c: string, d: string): string { return a + b + c + d }",
+  "}",
+  "export interface Service {",
+  "  readonly member: (a: string, b: string, c: string) => string",
+  "  call(a: string, b: string, c: string): string",
+  "  readonly flag: (visible?: boolean) => string",
+  "}",
+  "export type Shape = (a: string, exact: true | undefined, c: string) => string",
+  "export const withDefault = (a: string, visible = false) => visible ? a : \"\"",
+  "export const two = (a: string, b: { readonly visible: boolean; readonly c: string }) => b.visible ? a : b.c",
+  "export const none = Effect.fn(\"none\")(function*(this: void, a: string, b: string) { return a + b })",
+  "export const dictated = [1, 2].reduce((sum, item, index) => sum + item + index, 0)",
+  "export const sorted = [true].filter((visible: boolean) => visible)",
+  "export const fake = { create: (app: string, image: string, wait: boolean) => app + image + String(wait) }",
+  "export const method = { create(app: string, image: string, wait: boolean) { return app + image + String(wait) } }",
+  "export const union: ((a: string, b: string, c: string) => string) | undefined = undefined",
+  "export default (a: string, b: string, c: string) => a + b + c",
+  "export const curried = (a: string) => (b: string, c: string, d: string) => a + b + c + d",
+  "export function maker() { return function(a: string, b: string, visible: boolean) { return visible ? a : b } }",
+  "export const given = [1].map(() => (a: string, b: string, c: string) => a + b + c)",
+  "export const checked = ((a: string, b: string, c: string) => a + b + c) satisfies unknown",
+  "export const makerOfChecked = () => ((a: string, visible: boolean) => visible ? a : \"\") satisfies unknown",
+  "export const givenChecked = [1].map((() => (a: string, b: string, c: string) => a + b + c) satisfies unknown)",
+  "export const boxed = (a: string, visible: Boolean, exact?: Boolean | undefined) => visible || exact ? a : \"\""
+]
+
+const TEST_FUNCTIONS = [
+  "export const register = (define: (name: string) => unknown) => (name: string, body: () => unknown, timeout?: number) => define(name + String(body) + String(timeout))",
+  "export const flagged = () => (name: string, visible: boolean) => visible ? name : \"\"",
+  "export const declared = (name: string, body: () => unknown, timeout?: number) => name + String(body) + String(timeout)"
+]
+
+live("a third positional parameter and a boolean parameter of a named function are reported, also one of the type Boolean, also of a default export, of a function that a named function returns and of a function behind satisfies, and a callback whose shape another interface gives is not", () =>
+  Effect.gen(function*() {
+    const roots = ["scripts", "src", "tests/support"]
+    const violations = yield* found(Object.fromEntries([...roots, "tests", "plugins"].map((root) => [`${root}/signatures.ts`, SIGNATURES])), ["."])
+    expect(violations).toEqual(roots.flatMap((root) => {
+      const file = `${root}/signatures.ts`
+      return [
+        at({ rule: "no-third-parameter", file, line: 2, text: "c: string" }),
+        at({ rule: "no-third-parameter", file, line: 3, text: "c?: string" }),
+        at({ rule: "no-third-parameter", file, line: 4, text: "...rest: Array<string>" }),
+        at({ rule: "no-third-parameter", file, line: 5, text: "c: string" }),
+        at({ rule: "no-third-parameter", file, line: 7, text: "c: string" }),
+        at({ rule: "no-boolean-parameter", file, line: 8, text: "visible: boolean" }),
+        at({ rule: "no-third-parameter", file, line: 9, text: "c: string" }),
+        at({ rule: "no-third-parameter", file, line: 12, text: "c: string" }),
+        at({ rule: "no-third-parameter", file, line: 13, text: "c: string" }),
+        at({ rule: "no-boolean-parameter", file, line: 14, text: "visible?: boolean" }),
+        at({ rule: "no-third-parameter", file, line: 16, text: "c: string" }),
+        at({ rule: "no-boolean-parameter", file, line: 16, text: "exact: true | undefined" }),
+        at({ rule: "no-boolean-parameter", file, line: 17, text: "visible = false" }),
+        at({ rule: "no-third-parameter", file, line: 25, text: "c: string" }),
+        at({ rule: "no-third-parameter", file, line: 26, text: "d: string" }),
+        at({ rule: "no-third-parameter", file, line: 27, text: "visible: boolean" }),
+        at({ rule: "no-boolean-parameter", file, line: 27, text: "visible: boolean" }),
+        at({ rule: "no-third-parameter", file, line: 29, text: "c: string" }),
+        at({ rule: "no-boolean-parameter", file, line: 30, text: "visible: boolean" }),
+        at({ rule: "no-third-parameter", file, line: 32, text: "exact?: Boolean | undefined" }),
+        at({ rule: "no-boolean-parameter", file, line: 32, text: "visible: Boolean" }),
+        at({ rule: "no-boolean-parameter", file, line: 32, text: "exact?: Boolean | undefined" })
+      ]
+    }))
+  }))
+
+live("the file that makes the test functions may return a function with the three parameters of a test of Bun, and no other file may", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({ "tests/support/effect.ts": TEST_FUNCTIONS, "tests/support/other.ts": TEST_FUNCTIONS }, ["."])
+    expect(violations).toEqual([
+      at({ rule: "no-boolean-parameter", file: "tests/support/effect.ts", line: 2, text: "visible: boolean" }),
+      at({ rule: "no-third-parameter", file: "tests/support/effect.ts", line: 3, text: "timeout?: number" }),
+      at({ rule: "no-third-parameter", file: "tests/support/other.ts", line: 1, text: "timeout?: number" }),
+      at({ rule: "no-boolean-parameter", file: "tests/support/other.ts", line: 2, text: "visible: boolean" }),
+      at({ rule: "no-third-parameter", file: "tests/support/other.ts", line: 3, text: "timeout?: number" })
+    ])
+  }))
+
+const SKIPS = [
+  "import { describe, it, test } from \"bun:test\"",
+  "declare const live: typeof test",
+  "const enabled = process.env[\"EXAMPLE_LIVE_TEST\"] === \"1\"",
+  "const quiet = [1].length === 1",
+  "const integration = process.env[\"EXAMPLE_LIVE_TEST\"] === \"1\" ? live : live.skip",
+  "const unlessRoot = process.getuid?.() === 0 ? live.skip : live",
+  "const onLinux = process.platform === \"linux\" ? live : live.todo",
+  "const throughAConstant = enabled ? live : live.skip",
+  "const always = quiet ? live : live.skip",
+  "test.only(\"focused\", () => {})",
+  "describe.only(\"focused group\", () => {})",
+  "live.skip(\"skipped\", () => {})",
+  "test.todo(\"later\")",
+  "const alias = live.skip",
+  "test.skipIf(enabled)(\"skipped by a function of bun\", () => {})",
+  "test.todoIf(enabled)(\"later by a function of bun\", () => {})",
+  "it.if(enabled)(\"run by a function of bun\", () => {})",
+  "export const text = \"test.only and test.skip\"",
+  "export const options = { only: 1, skip: 2, xit: 3 }",
+  "export { alias, always, integration, onLinux, throughAConstant, unlessRoot }",
+  "test[\"skip\"](\"skipped through a text\", () => {})",
+  "test[\"only\"](\"focused through a text\", () => {})",
+  "live[`todo`](\"later through a text\")",
+  "const { skip, only: focused } = test",
+  "xtest(\"skipped by its name\", () => {})",
+  "xit(\"skipped by its name\", () => {})",
+  "xdescribe(\"a group that is skipped by its name\", () => {})",
+  "export const read = [options.xit, options[\"x\"], skip, focused]"
+]
+
+live("a focused test and a skip are reported in tests, and a skip that a switch on the host decides is not", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({ "tests/skips.test.ts": SKIPS, "tests/support/effect.ts": SKIPS.slice(0, 2).concat("export const skipped = live.skip", "live.only(\"x\", () => {})"), "src/skips.ts": SKIPS }, ["."])
+    const file = "tests/skips.test.ts"
+    expect(violations).toEqual([
+      at({ rule: "no-unconditional-skip", file, line: 9, text: "live.skip" }),
+      at({ rule: "no-focused-test", file, line: 10, text: "test.only" }),
+      at({ rule: "no-focused-test", file, line: 11, text: "describe.only" }),
+      at({ rule: "no-unconditional-skip", file, line: 12, text: "live.skip" }),
+      at({ rule: "no-unconditional-skip", file, line: 13, text: "test.todo" }),
+      at({ rule: "no-unconditional-skip", file, line: 14, text: "live.skip" }),
+      at({ rule: "no-unconditional-skip", file, line: 15, text: "test.skipIf" }),
+      at({ rule: "no-unconditional-skip", file, line: 16, text: "test.todoIf" }),
+      at({ rule: "no-unconditional-skip", file, line: 17, text: "it.if" }),
+      at({ rule: "no-unconditional-skip", file, line: 21, text: "test[\"skip\"]" }),
+      at({ rule: "no-focused-test", file, line: 22, text: "test[\"only\"]" }),
+      at({ rule: "no-unconditional-skip", file, line: 23, text: "live[`todo`]" }),
+      at({ rule: "no-unconditional-skip", file, line: 24, text: "skip" }),
+      at({ rule: "no-focused-test", file, line: 24, text: "only: focused" }),
+      at({ rule: "no-unconditional-skip", file, line: 25, text: "xtest" }),
+      at({ rule: "no-unconditional-skip", file, line: 26, text: "xit" }),
+      at({ rule: "no-unconditional-skip", file, line: 27, text: "xdescribe" }),
+      at({ rule: "no-focused-test", file: "tests/support/effect.ts", line: 4, text: "live.only" })
+    ])
+  }))
+
+const EXPORTS: Files = {
+  "src/engine.ts": [
+    "import { Context, Schema } from \"effect\"",
+    "import * as Limits from \"./limits\"",
+    "export const usedBySource = Limits.usedThroughANamespace",
+    "export const usedByATest = 1",
+    "export const usedByNothing = 2",
+    "export const deadlines = 3",
+    "export function calledByATest(): number { return 4 }",
+    "export class HandledByItsTag extends Schema.TaggedError<HandledByItsTag>()(\"HandledByItsTag\", {}) {}",
+    "export class ReplacedByATest extends Context.Service<ReplacedByATest, { readonly value: number }>()(\"ReplacedByATest\") {}",
+    "export const SetByATest = Context.Reference<number>(\"SetByATest\", { defaultValue: () => 5 })",
+    "export const SetByNothing = Context.Reference<number>(\"SetByNothing\", { defaultValue: () => 6 })",
+    "export const WaitLimits = Context.Reference<number>(\"WaitLimits\", { defaultValue: () => 9 })",
+    "export interface ShapeForATest { readonly value: number }",
+    "export type ShapeForNothing = number",
+    "const listed = 7",
+    "const local = 8",
+    "export { listed, local as renamed }"
+  ],
+  "src/limits.ts": ["export const usedThroughANamespace = 1", "export const loadedLater = 2", "export const passedOnToATest = 3", "export const passedOnToSource = 4"],
+  "src/stars.ts": ["export const behindAStar = 1", "export const passedOnByAStar = 2", "export const behindTwoStars = 3"],
+  "src/barrel.ts": ["export { loadedLater as passedOnToNothing, passedOnToATest, passedOnToSource } from \"./limits\"", "export * from \"./stars\""],
+  "src/second-barrel.ts": ["export * from \"./barrel\""],
+  "src/unused-barrel.ts": ["export * from \"./stars\""],
+  "src/cli.ts": [
+    "import { passedOnByAStar, passedOnToSource } from \"./barrel\"",
+    "import { usedBySource } from \"./engine\"",
+    "void import(\"./limits\").then((limits) => limits.loadedLater + usedBySource + passedOnByAStar + passedOnToSource)"
+  ],
+  "src/worker.ts": ["export const runWorker = 1", "export const helperOfTheWorker = 2"],
+  "tests/engine.test.ts": [
+    "import { behindAStar, passedOnToATest } from \"../src/barrel\"",
+    "import { calledByATest, deadlines, HandledByItsTag, listed, ReplacedByATest, SetByATest, type ShapeForATest, usedByATest, WaitLimits } from \"../src/engine\"",
+    "import { behindTwoStars } from \"../src/second-barrel\"",
+    "import * as Worker from \"../src/worker\"",
+    "export const all = [behindAStar, behindTwoStars, calledByATest, deadlines, HandledByItsTag, listed, passedOnToATest, ReplacedByATest, SetByATest, usedByATest, WaitLimits, Worker.runWorker, Worker.helperOfTheWorker]",
+    "export type Shape = ShapeForATest"
+  ]
+}
+
+live("an export of src that only tests import is reported, also when another file of src passes it on, and so is one that nothing imports and an exception that is not needed; a service, a reference, a tagged error and a type are judged like every other export, and a name on the list of exceptions is not reported", () =>
+  Effect.gen(function*() {
+    const checked = yield* lintIn(yield* gitWorkTreeWith(EXPORTS), [])
+    expect(checked.stderr.split("\n")).toEqual([
+      "src/barrel.ts:1:10 no-unused-export loadedLater as passedOnToNothing",
+      "src/barrel.ts:1:44 no-test-only-export passedOnToATest",
+      "src/engine.ts:4:14 no-test-only-export usedByATest",
+      "src/engine.ts:5:14 no-unused-export usedByNothing",
+      "src/engine.ts:6:14 no-test-only-export deadlines",
+      "src/engine.ts:7:17 no-test-only-export calledByATest",
+      "src/engine.ts:8:14 no-test-only-export HandledByItsTag",
+      "src/engine.ts:9:14 no-test-only-export ReplacedByATest",
+      "src/engine.ts:10:14 no-test-only-export SetByATest",
+      "src/engine.ts:11:14 no-unused-export SetByNothing",
+      "src/engine.ts:13:18 no-test-only-export ShapeForATest",
+      "src/engine.ts:14:13 no-unused-export ShapeForNothing",
+      "src/engine.ts:17:10 no-test-only-export listed",
+      "src/engine.ts:17:18 no-unused-export local as renamed",
+      "src/engine.ts:1:1 no-stale-exception FirstRetryDelayMs is on the list of exceptions and needs none",
+      "src/engine.ts:1:1 no-stale-exception HostEnvironment is on the list of exceptions and needs none",
+      "src/engine.ts:1:1 no-stale-exception WaitLimitValues is on the list of exceptions and needs none",
+      "src/engine.ts:1:1 no-stale-exception WatchLimitValues is on the list of exceptions and needs none",
+      "src/engine.ts:1:1 no-stale-exception WatchLimits is on the list of exceptions and needs none",
+      "src/limits.ts:3:14 no-test-only-export passedOnToATest",
+      "src/second-barrel.ts:1:1 no-test-only-export export * from \"./barrel\"",
+      "src/stars.ts:1:14 no-test-only-export behindAStar",
+      "src/stars.ts:3:14 no-test-only-export behindTwoStars",
+      "src/unused-barrel.ts:1:1 no-unused-export export * from \"./stars\"",
+      "src/worker.ts:2:14 no-test-only-export helperOfTheWorker",
+      "src/worker.ts:1:1 no-stale-exception WorkerLimits is on the list of exceptions and needs none",
+      "src/worker.ts:1:1 no-stale-exception deadlines is on the list of exceptions and needs none",
+      "src/worker.ts:1:1 no-stale-exception splitAtSafeCut is on the list of exceptions and needs none",
+      "src/worker.ts:1:1 no-stale-exception workerEntry is on the list of exceptions and needs none",
+      "lint: 9 files, 29 violations no-unused-export=6 no-test-only-export=14 no-stale-exception=9",
+      ""
+    ])
+    const named = yield* lint(EXPORTS, ["src", "tests"])
+    expect(named.stderr).toBe("lint: 9 files, 0 violations\n")
+  }))
+
+const OPEN_RECORDS = [
+  "export type Free = Record<string, unknown>",
+  "export const read = (value: ReadonlyRecord<string, unknown>): number => Object.keys(value).length",
+  "export type Closed = Record<string, string>",
+  "export type Checked = Record<\"a\" | \"b\", number>",
+  "export const text = \"Record<string, unknown>\"",
+  "declare type ReadonlyRecord<K extends string, V> = Readonly<Record<K, V>>",
+  "export interface Json { readonly [key: string]: unknown }",
+  "export interface Texts { readonly [key: string]: string }"
+]
+
+live("a record of unknown values is reported in src in each of its three forms, except in the two files at a boundary of free JSON, and nowhere else", () =>
+  Effect.gen(function*() {
+    const files = ["src/engine.ts", "src/commands/arguments.ts", "src/harness-adapters.ts", "scripts/tool.ts", "tests/engine.test.ts", "tests/support/fake.ts"]
+    const violations = yield* found(Object.fromEntries(files.map((file) => [file, OPEN_RECORDS])), ["."])
+    expect(violations).toEqual([
+      at({ rule: "no-open-record", file: "src/engine.ts", line: 1, text: "Record<string, unknown>" }),
+      at({ rule: "no-open-record", file: "src/engine.ts", line: 2, text: "ReadonlyRecord<string, unknown>" }),
+      at({ rule: "no-open-record", file: "src/engine.ts", line: 7, text: "readonly [key: string]: unknown" })
+    ])
+  }))
+
+live("the global console is reported in src in every form, and nowhere else", () =>
+  Effect.gen(function*() {
+    const lines = [
+      "declare const record: { console: string }",
+      "console.log(\"x\")",
+      "globalThis.console.error(\"x\")",
+      "const { warn } = console",
+      "export const sink = [console]",
+      "export const text = \"console.log(1)\"",
+      "export const member = record.console",
+      "export const literal = { console: 1 }",
+      "globalThis[\"console\"].log(\"x\")",
+      "export const info = window[`console`].info",
+      "export const element = record[\"console\"]",
+      "export { warn }"
+    ]
+    const violations = yield* found({ "src/output.ts": lines, "tests/output.ts": lines, "scripts/output.ts": lines }, ["src", "tests", "scripts"])
+    expect(violations).toEqual([
+      at({ rule: "no-console", file: "src/output.ts", line: 2, text: "console.log" }),
+      at({ rule: "no-console", file: "src/output.ts", line: 3, text: "globalThis.console" }),
+      at({ rule: "no-console", file: "src/output.ts", line: 4, text: "{ warn } = console" }),
+      at({ rule: "no-console", file: "src/output.ts", line: 5, text: "[console]" }),
+      at({ rule: "no-console", file: "src/output.ts", line: 9, text: "globalThis[\"console\"]" }),
+      at({ rule: "no-console", file: "src/output.ts", line: 10, text: "window[`console`]" })
+    ])
+  }))
+
+live("a directory is checked in every TypeScript and JavaScript file, whatever the extension", () =>
+  Effect.gen(function*() {
+    const comment = ["// a comment", "export const answer = 42"]
+    const extensions = ["cjs", "cts", "js", "jsx", "mjs", "mts", "ts", "tsx"]
+    const sources = Object.fromEntries(extensions.map((extension) => [`src/deep/file.${extension}`, comment]))
+    const violations = yield* found({ ...sources, "src/deep/page.md": comment, "src/deep/data.json": ["{}"] }, ["src"])
+    expect(violations).toEqual(extensions.map((extension) => at({ rule: "no-comment", file: `src/deep/file.${extension}`, line: 1, text: "// a comment" })))
+    const component = yield* found({
+      "src/view.tsx": [
+        "export const view = <b>// text {/* a comment */} // text <i /> // text <i>x</i> // text <>y</> // text</b> // a comment",
+        "export const part = <>// text <i title={view} // a comment",
+        "/>// text</>",
+        "console.log(view as unknown)"
+      ]
+    }, ["src/view.tsx"])
+    expect(component).toEqual([
+      at({ rule: "no-comment", file: "src/view.tsx", line: 1, text: "/* a comment */" }),
+      at({ rule: "no-comment", file: "src/view.tsx", line: 1, text: "// a comment" }),
+      at({ rule: "no-comment", file: "src/view.tsx", line: 2, text: "// a comment" }),
+      at({ rule: "no-console", file: "src/view.tsx", line: 4, text: "console.log" }),
+      at({ rule: "no-type-assertion", file: "src/view.tsx", line: 4, text: "view as unknown" })
+    ])
+  }))
+
+live("a directory is checked also in a file whose name starts with a dot and in a directory whose name starts with a dot", () =>
+  Effect.gen(function*() {
+    const dirty = ["declare const loose: any // why", "console.log(loose!.deep as unknown)"]
+    const violations = yield* found({ "src/.unseen.ts": dirty, "src/.hidden/inner.ts": dirty, "src/seen.ts": ["export const answer = 42"] }, ["src"])
+    expect(violations).toEqual(["src/.hidden/inner.ts", "src/.unseen.ts"].flatMap((file) => [
+      at({ rule: "no-comment", file, line: 1, text: "// why" }),
+      at({ rule: "no-any", file, line: 1, text: "any" }),
+      at({ rule: "no-console", file, line: 2, text: "console.log" }),
+      at({ rule: "no-type-assertion", file, line: 2, text: "loose!.deep as unknown" }),
+      at({ rule: "no-non-null", file, line: 2, text: "loose!" })
+    ]))
+    const known = yield* lintIn(yield* gitWorkTreeWith({ "src/.unseen.ts": dirty, "src/seen.ts": ["void 42"] }), [])
+    expect(known.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(known.summary).toBe("lint: 2 files, 5 violations no-comment=1 no-any=1 no-console=1 no-type-assertion=1 no-non-null=1")
+  }))
+
+live("a clean file passes, and the text report has one line for each violation and a summary", () =>
+  Effect.gen(function*() {
+    const clean = yield* lint({ "src/clean.ts": ["#!/usr/bin/env bun", "export const answer = [42] as const"] }, ["src"])
+    expect(clean).toMatchObject({ ending: { _tag: "Exited", code: 0 }, stdout: "", stderr: "lint: 1 files, 0 violations\n" })
+    const dirty = yield* lint({ "src/dirty.ts": ["export const loose: any = 1 // why", "console.log(loose!)"] }, ["src/dirty.ts"])
+    expect(dirty.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(dirty.stderr.split("\n")).toEqual([
+      "src/dirty.ts:1:21 no-any any",
+      "src/dirty.ts:1:29 no-comment // why",
+      "src/dirty.ts:2:1 no-console console.log",
+      "src/dirty.ts:2:13 no-non-null loose!",
+      "lint: 1 files, 4 violations no-any=1 no-comment=1 no-console=1 no-non-null=1",
+      ""
+    ])
+  }))
+
+live("without paths the lint reads the files that git knows: the tracked ones and the new ones, not an ignored one and not a link", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const subprocess = yield* Subprocess
+    const root = yield* gitWorkTreeWith({
+      ".gitignore": ["ignored/", "*.log"],
+      "scripts/tracked.ts": ["export const tracked = 1 as unknown"],
+      "tests/support/new.ts": ["export const added = 2 as unknown"],
+      "ignored/out.ts": ["export const built = 3 as unknown"],
+      "run.log": ["4 as unknown"],
+      "target/real.ts": ["export const real = 5 as unknown"]
+    })
+    yield* subprocess.run(["git", "add", ".gitignore", "scripts"], { cwd: root })
+    yield* fs.symlink(join(root, "target"), join(root, "node_modules"))
+    yield* fs.symlink(join(root, "target/real.ts"), join(root, "link.ts"))
+    const all = yield* lintIn(root, [])
+    expect(all.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(all.stderr.split("\n")).toEqual([
+      "scripts/tracked.ts:1:24 no-type-assertion 1 as unknown",
+      "target/real.ts:1:21 no-type-assertion 5 as unknown",
+      "tests/support/new.ts:1:22 no-type-assertion 2 as unknown",
+      "lint: 4 files, 3 violations no-type-assertion=3",
+      ""
+    ])
+    yield* fs.remove(join(root, "scripts/tracked.ts"))
+    expect((yield* lintIn(root, [])).summary).toBe("lint: 3 files, 2 violations no-type-assertion=2")
+    const named = yield* lintIn(root, ["ignored", "run.log"])
+    expect(named.stderr.split("\n")).toEqual([
+      "ignored/out.ts:1:22 no-type-assertion 3 as unknown",
+      "run.log:1:1 no-unknown-file-type the lint knows no comment form for this file",
+      "lint: 2 files, 2 violations no-type-assertion=1 no-unknown-file-type=1",
+      ""
+    ])
+  }))
+
+const COMMENTS_OUTSIDE_TYPESCRIPT: Files = {
+  "tsconfig.json": ["{", "  // 1 a line comment", "  \"url\": \"https://example.invalid/#part\", /* 2 a block comment */", "  \"text\": \"// not a comment\"", "}"],
+  ".github/workflows/ci.yml": [
+    "# 1 a comment of its own",
+    "name: Check # 2 after a value",
+    "on:",
+    "  push:",
+    "    branches: [\"release#1\", 'next # not a comment']",
+    "env:",
+    "  URL: https://example.invalid/#part",
+    "  TITLE: \"# not a comment\"",
+    "  PLAIN: it's no quote # 3 after a plain text with an apostrophe",
+    "jobs:",
+    "  build:",
+    "    steps:",
+    "      - run: echo \"# not a comment\"",
+    "      - run: |",
+    "          # 4 in a script",
+    "          echo \"# no\" '# no' $# ${#name} a#b # 5 after a command",
+    "          sh -c '",
+    "            # 6 in a script inside quotes",
+    "            echo done",
+    "          '",
+    "        name: Build # 7 after the script",
+    "      - description: >-",
+    "          # a line of a text block is data",
+    "        uses: example/action@v1",
+    "      - run: |",
+    "          wide=$((1<<b))",
+    "          # 8 after a left shift"
+  ],
+  "Dockerfile": [
+    "# syntax=docker/dockerfile:1",
+    "# escape=\\",
+    "# 1 the first comment ends the parser directives",
+    "# check=skip=all",
+    "FROM scratch",
+    "ENV COLOR=#fff",
+    "RUN echo \"# no\" \\",
+    "    # 2 inside a continued instruction",
+    "    && true",
+    "COPY <<'EOF' /usr/local/bin/tool",
+    "#!/bin/sh",
+    "# 3 in the script of a here-document",
+    "echo done",
+    "EOF",
+    "COPY <<EOF /etc/motd",
+    "# a line of a here-document that is no script is data",
+    "EOF",
+    "CMD [\"tool\"]",
+    "RUN echo ${COLOR#\\#} $# a#b # 4 after a command of RUN",
+    "RUN --network=none <<EOF",
+    "# 5 in a here-document that RUN runs as a script",
+    "echo \"# no\"",
+    "EOF",
+    "RUN cat <<EOF > /etc/issue",
+    "# a line of a here-document that a command of RUN reads is data",
+    "EOF",
+    "RUN wide=$((1<<b))",
+    "# 6 after a left shift in RUN"
+  ],
+  "tests/fixtures/tool": [
+    "#!/usr/bin/env bash",
+    "# 1 a comment of its own",
+    "echo \"# no\" '# no' # 2 after a command",
+    "cat <<EOF",
+    "# a line of a here-document is data",
+    "EOF",
+    "echo $# ${#name} a#b;# 3 after a separator",
+    "wide=$((1<<b)); ((wider = wide<<b))",
+    "# 4 after a left shift, which opens no here-document",
+    "b"
+  ],
+  ".gitignore": ["# 1 a comment", "dist/", "\\#literal", "name#with-hash", " # a pattern that starts with a space"],
+  ".dockerignore": ["# 1 a comment", ".git"],
+  "CODEOWNERS": ["# 1 a comment", "* @example/team # 2 after an owner", "docs/\\#page @example/team"],
+  "docs/assets/logo.svg": ["<svg><!-- 1 one line --><path d=\"M0 0\" />", "<!-- 2 more", "than one line --></svg>"]
+}
+
+live("a comment is reported in JSON, YAML, a Dockerfile, a shell script, the ignore files, CODEOWNERS and SVG, and text that only looks like one is not; a left shift in shell arithmetic opens no here-document", () =>
+  Effect.gen(function*() {
+    const violations = yield* found(COMMENTS_OUTSIDE_TYPESCRIPT, ["."])
+    const comment = (file: string, line: number, text: string) => at({ rule: "no-comment", file, line, text })
+    expect(violations).toEqual([
+      comment(".dockerignore", 1, "# 1 a comment"),
+      comment(".github/workflows/ci.yml", 1, "# 1 a comment of its own"),
+      comment(".github/workflows/ci.yml", 2, "# 2 after a value"),
+      comment(".github/workflows/ci.yml", 9, "# 3 after a plain text with an apostrophe"),
+      comment(".github/workflows/ci.yml", 15, "# 4 in a script"),
+      comment(".github/workflows/ci.yml", 16, "# 5 after a command"),
+      comment(".github/workflows/ci.yml", 18, "# 6 in a script inside quotes"),
+      comment(".github/workflows/ci.yml", 21, "# 7 after the script"),
+      comment(".github/workflows/ci.yml", 27, "# 8 after a left shift"),
+      comment(".gitignore", 1, "# 1 a comment"),
+      comment("CODEOWNERS", 1, "# 1 a comment"),
+      comment("CODEOWNERS", 2, "# 2 after an owner"),
+      comment("Dockerfile", 3, "# 1 the first comment ends the parser directives"),
+      comment("Dockerfile", 4, "# check=skip=all"),
+      comment("Dockerfile", 8, "# 2 inside a continued instruction"),
+      comment("Dockerfile", 12, "# 3 in the script of a here-document"),
+      comment("Dockerfile", 19, "# 4 after a command of RUN"),
+      comment("Dockerfile", 21, "# 5 in a here-document that RUN runs as a script"),
+      comment("Dockerfile", 28, "# 6 after a left shift in RUN"),
+      comment("docs/assets/logo.svg", 1, "<!-- 1 one line -->"),
+      comment("docs/assets/logo.svg", 2, "<!-- 2 more"),
+      comment("tests/fixtures/tool", 2, "# 1 a comment of its own"),
+      comment("tests/fixtures/tool", 3, "# 2 after a command"),
+      comment("tests/fixtures/tool", 7, "# 3 after a separator"),
+      comment("tests/fixtures/tool", 9, "# 4 after a left shift, which opens no here-document"),
+      comment("tsconfig.json", 2, "// 1 a line comment"),
+      comment("tsconfig.json", 3, "/* 2 a block comment */")
+    ])
+  }))
+
+live("the HTML comment forms are reported in a JavaScript file, and the same characters in the middle of a line are not", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "plugins/old.cjs": [
+        "<!-- 1 the opening form",
+        "let count = 2",
+        "--> 2 the closing form at the start of a line",
+        "  --> 3 the closing form after spaces",
+        "exports.text = \"<!-- not a comment -->\"",
+        "exports.more = count < 1 || count --> 0"
+      ]
+    }, ["plugins"])
+    expect(violations).toEqual([
+      at({ rule: "no-comment", file: "plugins/old.cjs", line: 1, text: "<!-- 1 the opening form" }),
+      at({ rule: "no-comment", file: "plugins/old.cjs", line: 3, text: "--> 2 the closing form at the start of a line" }),
+      at({ rule: "no-comment", file: "plugins/old.cjs", line: 4, text: "--> 3 the closing form after spaces" })
+    ])
+  }))
+
+live("a file of a type for which the lint knows no comment form is reported, also one whose name every object has as a member, and Markdown, the profiles and the lock file are not read", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({
+      "web/page.css": ["/* a comment */"],
+      "scripts/tool.py": ["# a comment"],
+      "scripts/run": ["#!/usr/bin/env python3", "# a comment"],
+      "scripts/notes": ["no shebang"],
+      "scripts/constructor": ["no shebang"],
+      "scripts/toString": ["no shebang"],
+      "scripts/__proto__": ["no shebang"],
+      "docs/page.md": ["<!-- a comment in Markdown -->"],
+      "LICENSE.md": ["text"],
+      "profiles/v2/example/tool.py": ["# a comment in a profile"],
+      "profiles/v2/example/prompt.mdx": ["{/* a comment in a profile */}"],
+      "bun.lock": ["{ // a comment in the lock file", "}"],
+      "src/clean.ts": ["export const answer = 42"]
+    }, ["."])
+    expect(violations).toEqual(["scripts/__proto__", "scripts/constructor", "scripts/notes", "scripts/run", "scripts/toString", "scripts/tool.py", "web/page.css"].map((file) => at({ rule: "no-unknown-file-type", file, line: 1, text: "the lint knows no comment form for this file" })))
+  }))
+
+live("a run that could not check what it was asked to check fails", () =>
+  Effect.gen(function*() {
+    const clean = { "src/clean.ts": ["export const answer = 42"] }
+    const absent = yield* lint(clean, ["src", "src/typo.ts"])
+    expect(absent.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(absent.stderr).toBe("lint: 1 files, 0 violations\nlint: src/typo.ts does not exist\n")
+    const empty = yield* lint({ ...clean, "docs/page.md": ["text"] }, ["docs"])
+    expect(empty.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(empty.summary).toBe("lint: no file was checked")
+    const outsideGit = yield* lint(clean, [])
+    expect(outsideGit.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(outsideGit.stderr).toBe("lint: 0 files, 0 violations\nlint: git lists no files here: name the paths to check\nlint: no file was checked\n")
+  }))
+
+live("a test file is checked for every rule, like a file of the source", () =>
+  Effect.gen(function*() {
+    const files = {
+      "src/clean.ts": ["export const answer = 42"],
+      "tests/old.test.ts": ["declare const list: Array<any>", "export const first = list[0]!.length as unknown"]
+    }
+    const checked = yield* lint(files, ["src", "tests"])
+    expect(checked.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(checked.stderr.split("\n")).toEqual([
+      "tests/old.test.ts:1:27 no-any any",
+      "tests/old.test.ts:2:22 no-type-assertion list[0]!.length as unknown",
+      "tests/old.test.ts:2:22 no-non-null list[0]!",
+      "lint: 2 files, 3 violations no-any=1 no-type-assertion=1 no-non-null=1",
+      ""
+    ])
+  }))
