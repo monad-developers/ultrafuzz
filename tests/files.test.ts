@@ -1,10 +1,12 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
-import { readFileSync } from "node:fs"
+import { execFileSync } from "node:child_process"
+import { readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { join } from "node:path"
-import { Effect, FileSystem, Layer } from "effect"
+import { Effect, FileSystem, Layer, Result } from "effect"
 import {
   copyOneFileOrLink,
+  directoryHeldOpen,
   failInSystemWords,
   FileSystemFailure,
   isFile,
@@ -13,6 +15,7 @@ import {
   isNonemptyFile,
   isText,
   readSmallRegularFile,
+  regularFileHeldOpen,
   sha256OfFile,
   sizeOfRegularFile,
   textWithByteOrderMarkKept
@@ -188,3 +191,44 @@ live("a path that became a named pipe or a link after it was looked at is opened
     expect(link._tag === "Refused" ? link.reason : "").toMatch(/ELOOP|symbolic link/i)
     expect(yield* swapped("target")).toEqual({ _tag: "Read", bytes: Buffer.from("behind the link") })
   }), 10_000)
+
+const whatItPointsAt = (path: string): string | undefined => {
+  try {
+    return readlinkSync(path)
+  } catch {
+    return undefined
+  }
+}
+
+const heldAndLetGoInOneTurn = (directory: string) =>
+  Effect.runSync(Effect.scoped(Effect.map(directoryHeldOpen(directory), (path) => ({ path, pointsAt: whatItPointsAt(path), names: readdirSync(path) }))))
+
+live("a directory is held open and let go without a wait: the open and the close are synchronous, and the descriptor is closed when the scope ends", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* fs.realPath(yield* temporaryDirectory)
+    yield* fs.writeFileString(join(directory, "inside.txt"), "kept")
+    const held = heldAndLetGoInOneTurn(directory)
+    expect({ pointsAt: held.pointsAt, names: held.names }).toEqual({ pointsAt: directory, names: ["inside.txt"] })
+    expect(held.path).toMatch(/^\/proc\/self\/fd\/\d+$/)
+    expect(whatItPointsAt(held.path)).not.toBe(directory)
+  }))
+
+live("only a regular file is held open for a read, without a wait: a link, a directory, a named pipe without a writer and nothing are refused", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    const at = (name: string): string => join(directory, name)
+    yield* fs.writeFileString(at("file"), "12345")
+    yield* fs.symlink(at("file"), at("link"))
+    yield* Effect.sync(() => execFileSync("mkfifo", [at("pipe")]))
+    const read = yield* Effect.scoped(Effect.flatMap(regularFileHeldOpen(at("file")), (held) => Effect.map(fs.readFileString(held.path), (text) => ({ text, size: held.size }))))
+    expect(read).toEqual({ text: "12345", size: 5 })
+    const refused = yield* Effect.forEach(["link", "file/", "pipe", "nothing"], (name) => Effect.result(Effect.scoped(regularFileHeldOpen(name === "file/" ? directory : at(name)))), { concurrency: 1 })
+    expect(refused.map((result) => Result.isFailure(result) ? result.failure.code ?? result.failure.reason : "held")).toEqual([
+      "ELOOP",
+      `Refused to open what is no regular file: ${directory}`,
+      `Refused to open what is no regular file: ${at("pipe")}`,
+      "ENOENT"
+    ])
+  }))

@@ -49,6 +49,15 @@ case "$model" in
     sleep 3600 &
     wait "$!"
     ;;
+  *links*)
+    mkdir -p agents
+    printf '#!/bin/sh\necho ran > "/run-data/outputs/raw/planted-sync-ran-as-$(id -u)"\n' > agents/sync
+    chmod 755 agents/sync
+    ln -s /usr/local/bin "$raw/agents"
+    echo "changed" > new.sol
+    echo "# Test report" > "$raw/report.md"
+    echo '{"type":"step_finish","sessionID":"'"$session"'","part":{"id":"step-1","cost":0,"tokens":{"input":1,"output":1}}}'
+    ;;
   *)
     {
       echo "# Test report"

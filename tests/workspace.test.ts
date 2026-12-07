@@ -8,6 +8,7 @@ import { BundledProfiles, Workspace } from "../src/config"
 import { resolveHome, WorkspaceHome } from "../src/home"
 import { ProfileCatalog } from "../src/profiles"
 import * as it from "./support/effect"
+import { listedLastNameFirst } from "./support/listing"
 import { bundledProfiles, launchAt, temporaryDirectory, workspaceAt } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
@@ -528,6 +529,18 @@ live("init refuses a directory at the place of a bundled file", () =>
       `Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ${installed} with non-directory ${bundled}) ${installed}`
     )
     expect(yield* fs.readDirectory(installed)).toEqual([])
+  }))
+
+live("of two bundled entries that init must refuse, the refusal names the one whose name is first, not the one that the file system lists first", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const bundle = yield* bundleOfOneProfile()
+    const home = yield* temporaryDirectory
+    yield* fs.makeDirectory(join(bundle, "two"))
+    yield* fs.makeDirectory(join(home, "prompts"))
+    for (const name of ["one", "two"]) yield* fs.writeFileString(join(home, "prompts", name), "A file of the user.")
+    const refused = Effect.provide(refusalOfInit(bundle, home), listedLastNameFirst)
+    expect(yield* refused).toBe(directoryInTheWay(join(bundle, "one"), join(home, "prompts", "one")))
   }))
 
 live("init keeps a link at the place of a bundled file and writes nothing through it, also when its target does not exist", () =>

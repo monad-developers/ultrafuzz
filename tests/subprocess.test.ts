@@ -447,6 +447,20 @@ live("the lead can exit while a descendant keeps the pipe open: exited comes fir
     expect({ output, closed }).toEqual({ output: "lead\nlate\n", closed: { _tag: "Exited", code: 4 } })
   }))
 
+live("a caller that leaves the output of a child that has ended gets closed at once, with what the child wrote, while a process outside the group holds the pipe", () =>
+  Effect.gen(function*() {
+    const subprocess = yield* Subprocess
+    const handle = yield* subprocess.spawn(["sh", "-c", "setsid sleep 300 </dev/null & echo $!; echo lead; exit 4"])
+    expect(yield* handle.exited).toEqual({ _tag: "Exited", code: 4 })
+    yield* Effect.sleep(100)
+    yield* handle.leaveOutput
+    const closed = yield* Effect.timeoutOption(handle.closed, 2_000)
+    const [holder, ...written] = (yield* Stream.mkString(Stream.decodeText(handle.stdout))).trim().split("\n")
+    yield* Effect.addFinalizer(() => Effect.sync(() => killOne(Number(holder))))
+    expect({ closed, written }).toEqual({ closed: Option.some({ _tag: "Exited", code: 4 }), written: ["lead"] })
+    expect(isAlive(Number(holder))).toBe(true)
+  }))
+
 live("when the scope closes the group gets SIGTERM, so descendants do not outlive it", () =>
   Effect.gen(function*() {
     const subprocess = yield* Subprocess

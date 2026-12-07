@@ -1,7 +1,7 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
-import { createHash } from "node:crypto"
-import { dirname, join, relative, resolve } from "node:path"
+import { basename, dirname, join, relative, resolve } from "node:path"
 import { StringDecoder } from "node:string_decoder"
+import { fileURLToPath } from "node:url"
 import {
   Cause,
   Clock,
@@ -24,7 +24,27 @@ import {
 } from "effect"
 import { stringify as yaml } from "yaml"
 import { secretValuesOf, valuesReplacedLive } from "./codex-login"
-import { copyOneFileOrLink, failInSystemWords, type FileSystemFailure, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
+import {
+  digest,
+  directoriesThatAreNotSource,
+  eachWorkspaceFile,
+  EXPORT_CHILD_FLAG,
+  type ExportChild,
+  exportChildEntry,
+  type FileStep,
+  workspaceByChild,
+  writeByChild
+} from "./export-child"
+import {
+  copyOneFileOrLink,
+  directoryHeldOpen,
+  failInSystemWords,
+  FileSystemFailure,
+  ifPresent,
+  notRegularFile,
+  regularFileHeldOpen,
+  TEMPORARY_FILE_REMOVAL_LIMIT
+} from "./files"
 import { type HarnessEvent, isAccountingEvent, jsonObjectOfLine, sessionFromEvent, usageFromEvents } from "./harness-adapters"
 import {
   asThrownByTheSystem,
@@ -49,7 +69,7 @@ import { exactSecretsReplaced, exactSecretsReplacedInFile, redactDirectory, reda
 import { isLoginFile, routeOf } from "./routes"
 import { FAILURE_EXIT_CODE, ProcessExit, runMain, Stop } from "./runtime"
 import { extractSourceArchive } from "./source-archive"
-import { type Command, exitCode, type Handle, type PipeError, Subprocess } from "./subprocess"
+import { exitCode, type Handle, type PipeError, Subprocess } from "./subprocess"
 import { defectAsFailure, parsedJson, sentenceOf } from "./thrown"
 import { checked, type Continuation, Harness, type HarnessEnd, type RunRecord, type WorkerJob } from "./types"
 
@@ -59,6 +79,7 @@ interface WorkerLimitValues {
   readonly stopGrace: Duration.Duration
   readonly syncTimeout: Duration.Duration
   readonly exportYieldInterval: Duration.Duration
+  readonly exportWrite: Duration.Duration
   readonly heartbeatInterval: Duration.Duration
   readonly exitAfterGrace: (code: number) => void
 }
@@ -68,6 +89,7 @@ export const WorkerLimits = Context.Reference<WorkerLimitValues>("ultrafuzz/Work
     stopGrace: Duration.minutes(5),
     syncTimeout: Duration.seconds(20),
     exportYieldInterval: Duration.millis(200),
+    exportWrite: Duration.seconds(20),
     heartbeatInterval: Duration.seconds(10),
     exitAfterGrace: (code) => {
       process.exit(code)
@@ -79,6 +101,7 @@ const VERSION_CHECK_LIMIT_MS = 10_000
 const STOP_OR_CUTOFF_LOOK_MS = 200
 const KILL_AFTER_UNHEEDED_TERMINATE_MS = 5_000
 const KILL_GROUP_AFTER_LEAD_EXIT_MS = 1_000
+const LAST_LOG_LINE_LIMIT_MS = 1_000
 const SESSION_EXPORT_SHARE_MS = 8 * MINUTE_MS
 const SESSION_EXPORT_SHARE_AFTER_STOP_MS = 4 * MINUTE_MS
 const EXPORT_SHARE_OF_GRACE = 1 / 2
@@ -105,6 +128,9 @@ interface Deadlines {
 class WorkerFailure extends Schema.TaggedError<WorkerFailure>()("WorkerFailure", { message: Schema.String }) {}
 
 const failed = (message: string): WorkerFailure => new WorkerFailure({ message })
+
+const THIS_PROGRAM = [process.execPath, fileURLToPath(import.meta.url)] as const
+const SYNC = "/usr/bin/sync"
 
 export const deadlines = (run: { readonly start: number; readonly end: number; readonly configuredDuration: number }): Result.Result<Deadlines, WorkerFailure> => {
   const { start, end, configuredDuration } = run
@@ -159,15 +185,14 @@ const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 const nonemptyReport = Effect.fn("Worker.nonemptyReport")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem
   const written = Effect.gen(function*() {
-    const info = yield* fs.lstat(path)
-    return info.type === "File" && Number(info.size) > 0 && (yield* fs.readFileString(path)).trim().length > 0
+    const held = yield* regularFileHeldOpen(path)
+    return held.size > 0 && (yield* fs.readFileString(held.path)).trim().length > 0
   })
-  return yield* Effect.orElseSucceed(written, () => false)
+  return yield* Effect.orElseSucceed(Effect.scoped(written), () => false)
 })
 
 const autoDiscoveredDirectoryNames = new Set([".claude", ".codex", ".opencode", ".agents"])
 const autoDiscoveredFileNames = new Set(["CLAUDE.md", "AGENTS.md", "AGENTS.override.md", "opencode.json", "opencode.jsonc", ".mcp.json"])
-const directoriesThatAreNotSource = new Set([".git", "node_modules"])
 
 const removeHarnessAutoDiscoveryInputs: (snapshotRoot: string) => Effect.Effect<void, FileSystemFailure, FileSystem.FileSystem> = Effect.fn(
   "Worker.removeHarnessAutoDiscoveryInputs"
@@ -213,42 +238,26 @@ const makeReadOnlyForHarness: (path: string) => Effect.Effect<void, FileSystemFa
   failInSystemWords
 )
 
-const eachWorkspaceFile = <E, R>(walk: {
-  readonly root: string
-  readonly onUnreadable: (failure: FileSystemFailure) => Effect.Effect<void, E, R>
-  readonly visit: (path: string) => Effect.Effect<WalkStep, E, R>
-}): Effect.Effect<WalkStep, E, R | FileSystem.FileSystem> => {
-  const below: (directory: string) => Effect.Effect<WalkStep, E, R | FileSystem.FileSystem> = Effect.fn("Worker.eachWorkspaceFile")(function*(directory: string) {
-    const fs = yield* FileSystem.FileSystem
-    const listed = yield* Effect.result(failInSystemWords(fs.readDirectory(directory)))
-    if (Result.isFailure(listed)) yield* walk.onUnreadable(listed.failure)
-    for (const name of Result.isSuccess(listed) ? listed.success : []) {
-      if (directoriesThatAreNotSource.has(name)) continue
-      const path = join(directory, name)
-      const info = yield* Effect.result(failInSystemWords(fs.lstat(path)))
-      if (Result.isFailure(info)) {
-        yield* walk.onUnreadable(info.failure)
-        continue
-      }
-      const step = info.success.type === "Directory" ? yield* below(path) : info.success.type === "File" ? yield* walk.visit(path) : "continue"
-      if (step === "stop") return "stop"
-    }
-    return "continue"
-  })
-  return below(walk.root)
+const typesLeftToTheOpen = new Set<FileSystem.File.Type>(["File", "SymbolicLink", "Directory"])
+
+const namedByItsPath = (path: string, below: string) => (failure: FileSystemFailure): FileSystemFailure => {
+  if (!failure.reason.includes(below)) return failure
+  const reason = failure.reason.replaceAll(below, path)
+  return new FileSystemFailure({ reason, code: failure.code, cause: new Error(reason) })
 }
-
-const digest = Effect.fn("Worker.digest")(function*(path: string) {
-  const fs = yield* FileSystem.FileSystem
-  return createHash("sha256").update(yield* fs.readFile(path)).digest("hex")
-}, failInSystemWords)
-
-const storeOnlyDirectoryNames = new Set(["corpus", "corpus-replay", "cache", "cache_forge", "out", "artifacts", "crytic-export", "typechain-types", ".venv", "venv", ".tox", "__pycache__", "site-packages"])
 
 const openAppendRefusingLinks = Effect.fn("Worker.openAppendRefusingLinks")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem
-  return yield* fs.open(path, { flag: "a", mode: 0o644, noFollow: true })
-}, failInSystemWords)
+  const below = join(yield* directoryHeldOpen(dirname(path)), basename(path))
+  const opened = Effect.gen(function*() {
+    const seen = yield* ifPresent(fs.lstat(below))
+    if (Option.isSome(seen) && !typesLeftToTheOpen.has(seen.value.type)) return yield* notRegularFile(path)
+    const log = yield* fs.open(below, { flag: "a+", mode: 0o644, noFollow: true })
+    if ((yield* log.stat).type !== "File") return yield* notRegularFile(path)
+    return log
+  })
+  return yield* Effect.mapError(failInSystemWords(opened), namedByItsPath(path, below))
+})
 
 const HIGH_SURROGATE_MASK = 0xfc00
 const HIGH_SURROGATE = 0xd800
@@ -407,6 +416,13 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   const running: { harness: Handle | undefined } = { harness: undefined }
   const reached: { plan: Deadlines | undefined; context: HarnessContext | undefined; lastCall: InvocationResult | undefined } = { plan: undefined, context: undefined, lastCall: undefined }
   const groupKills: Array<Fiber.Fiber<void>> = []
+  const outputs: { owner: "worker" | "harness" } = { owner: "worker" }
+  const exportChild = (): ExportChild => ({ program: THIS_PROGRAM, below: job.output_dir, user: outputs.owner === "harness" ? harnessUser() : {} })
+  const writeAsOwner = (steps: ReadonlyArray<FileStep>, until = 0) =>
+    Effect.gen(function*() {
+      const limit = Duration.max(limits.exportWrite, Duration.millis(until - (yield* Clock.currentTimeMillis)))
+      return yield* writeByChild(exportChild(), { steps, limit })
+    }).pipe(Effect.provideService(Subprocess, subprocess))
   const events: Array<HarnessEvent> = []
   const baseline = new Map<string, string>()
   const stopRequested = (): boolean => stop.requestedAt !== undefined
@@ -441,10 +457,12 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
 
   const saveRecord = replaceJsonFile(join(root, "run.json"), () => redactedCopy(record, secrets))
 
-  const selfExitAfterGrace = Effect.sleep(limits.stopGrace).pipe(
-    Effect.andThen(logBestEffort("The grace period ended before the worker finished. The worker exits now.")),
-    Effect.andThen(Effect.sync(() => limits.exitAfterGrace(1)))
-  )
+  const selfExitAfterGrace = Effect.gen(function*() {
+    yield* Effect.sleep(limits.stopGrace)
+    const abandonedWhenLate = yield* Effect.forkDetach(logBestEffort("The grace period ended before the worker finished. The worker exits now."))
+    yield* Effect.raceFirst(Fiber.join(abandonedWhenLate), Effect.sleep(LAST_LOG_LINE_LIMIT_MS))
+    limits.exitAfterGrace(1)
+  })
 
   const requestStop = Effect.gen(function*() {
     const now = yield* Clock.currentTimeMillis
@@ -574,6 +592,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       })
     })
     for (const directory of [job.workspace, context.home, job.output_dir]) yield* giveToHarnessUser(directory)
+    outputs.owner = "harness"
     yield* makeReadOnlyForHarness(job.reference_dir)
     yield* fs.chmod(root, 0o755)
     for (const ancestor of [join(root, "state"), dirname(job.workspace)]) if (yield* pathExists(ancestor)) yield* fs.chmod(ancestor, 0o755)
@@ -607,7 +626,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       `Continue. Your run stopped before report.md was written. About ${Math.floor(usableMinutes)} minutes remain. Subagents that were running when you stopped may have been stopped; rerun any whose results you do not have. Finish the task as originally instructed and write report.md before time runs out. report.md must be a regular file with the report text, not a link to another file.`
     const continuation: Continuation = { trigger: "missing-report", sent_at: yield* nowIso, minutes_left: Math.floor(usableMinutes), exit_code: null, report_after: false, ...firstCallOutcome }
     record.continuation = continuation
-    yield* fs.writeFileString(join(raw, "continuation.txt"), message)
+    yield* writeAsOwner([{ _tag: "WriteText", path: join(raw, "continuation.txt"), text: message }])
     yield* saveRecord
     const second = yield* invoke({ context, prompt: message, cutoff: plan.continuation, sessionId })
     reached.lastCall = second
@@ -632,7 +651,8 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
 
   const replaceInLiveLogs = Effect.fn("Worker.replaceInLiveLogs")(function*(values: ReadonlyArray<string>) {
     for (const name of LIVE_LOGS) {
-      const replaced = yield* Effect.result(defectAsFailure(Effect.timeoutOption(exactSecretsReplacedInFile(join(raw, name), values), LIVE_LOGS_REDACTED_AGAIN_WITHIN)))
+      const belowRawItself = Effect.scoped(Effect.flatMap(directoryHeldOpen(raw), (held) => exactSecretsReplacedInFile(join(held, name), values)))
+      const replaced = yield* Effect.result(defectAsFailure(Effect.timeoutOption(belowRawItself, LIVE_LOGS_REDACTED_AGAIN_WITHIN)))
       if (Result.isSuccess(replaced) && Option.isSome(replaced.success)) {
         record.redactions = (record.redactions ?? 0) + replaced.success.value
         continue
@@ -665,7 +685,9 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       noticeStopMarker,
       Effect.sync(() => Math.min(currentExportDeadline(), exportStart + (stopRequested() ? SESSION_EXPORT_SHARE_AFTER_STOP_MS : SESSION_EXPORT_SHARE_MS)))
     )
-    const exported = yield* Effect.result(defectAsFailure(exportSessions({ context, currentDeadline, omit: (path, reason) => record.omitted.push({ path, reason }) })))
+    const copiesATree = (steps: ReadonlyArray<FileStep>): boolean => steps.some((step) => step._tag === "CopyTree")
+    const writeInTime = (steps: ReadonlyArray<FileStep>) => copiesATree(steps) ? Effect.flatMap(currentDeadline, (deadline) => writeAsOwner(steps, deadline)) : writeAsOwner(steps)
+    const exported = yield* Effect.result(defectAsFailure(exportSessions({ context, currentDeadline, omit: (path, reason) => record.omitted.push({ path, reason }), write: writeInTime })))
     if (Result.isSuccess(exported)) record.usage = Option.getOrElse(exported.success, () => record.usage)
     else {
       yield* logBestEffort(`Session export incomplete; native state retained in the run store: ${asTheSystemPrintsIt(exported.failure)}`)
@@ -677,59 +699,31 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   })
 
   const exportWorkspace = Effect.fn("Worker.exportWorkspace")(function*(currentExportDeadline: () => number) {
-    const yieldEveryMs = Duration.toMillis(limits.exportYieldInterval)
-    const keptInStore = new Map<string, number>()
-    const copyFailures: { count: number; first: string | undefined } = { count: 0, first: undefined }
-    const countFailure = (failure: unknown) =>
-      Effect.sync(() => {
-        copyFailures.count++
-        copyFailures.first ??= asTheSystemPrintsIt(failure)
-      })
-    const yielded = { at: yield* Clock.currentTimeMillis }
-    const unchangedSinceBaseline = (name: string, path: string) => {
-      const before = baseline.get(name)
-      return before === undefined ? Effect.succeed(false) : Effect.map(digest(path), (now) => now === before)
+    const isDue = Effect.andThen(noticeStopMarker, Effect.map(Clock.currentTimeMillis, (now) => now >= currentExportDeadline()))
+    const asked = yield* Effect.result(workspaceByChild(exportChild(), {
+      path: job.workspace,
+      raw,
+      baseline,
+      stopAt: currentExportDeadline(),
+      stop: { isDue, lookEvery: limits.exportYieldInterval, killAfter: Duration.millis(KILL_AFTER_UNHEEDED_TERMINATE_MS) }
+    }))
+    if (Result.isFailure(asked)) {
+      yield* logBestEffort(`Workspace export incomplete; source remains in the run store: ${asTheSystemPrintsIt(asked.failure)}`)
+      record.omitted.push({ path: "raw/workspace", reason: "Export incomplete; the workspace stays in the run store" })
+      return
     }
-    const copyOne = Effect.fn("Worker.copyOne")(function*(path: string) {
-      const name = relative(job.workspace, path)
-      const parts = name.split("/")
-      const storeOnlyAt = parts.findIndex((part) => storeOnlyDirectoryNames.has(part))
-      if (yield* unchangedSinceBaseline(name, path)) return
-      if (storeOnlyAt >= 0) {
-        const directory = parts.slice(0, storeOnlyAt + 1).join("/")
-        keptInStore.set(directory, (keptInStore.get(directory) ?? 0) + 1)
-        return
-      }
-      const destination = join(raw, "workspace", name)
-      yield* failInSystemWords(fs.makeDirectory(dirname(destination), { recursive: true }))
-      yield* copyOneFileOrLink(path, destination)
-    })
-    const walked = yield* eachWorkspaceFile({
-      root: job.workspace,
-      onUnreadable: countFailure,
-      visit: (path) =>
-        Effect.gen(function*() {
-          if ((yield* Clock.currentTimeMillis) - yielded.at >= yieldEveryMs) {
-            yield* Effect.yieldNow
-            yield* noticeStopMarker
-            yielded.at = yield* Clock.currentTimeMillis
-          }
-          if ((yield* Clock.currentTimeMillis) >= currentExportDeadline()) return "stop"
-          yield* Effect.catch(defectAsFailure(copyOne(path)), countFailure)
-          return "continue"
-        })
-    })
-    const stopped = walked === "stop"
-    const agentsCopied = stopped ? Result.succeed(undefined) : yield* Effect.result(defectAsFailure(copyDirectory(join(job.workspace, "agents"), join(raw, "agents"))))
-    if (Result.isFailure(agentsCopied)) {
-      yield* logBestEffort(`Export of the agents directory incomplete; it remains in the run store: ${asTheSystemPrintsIt(agentsCopied.failure)}`)
+    const { stopped, agents } = asked.success
+    const copyFailures = { count: asked.success.uncopied, first: asked.success.firstFailure }
+    const keptInStore = asked.success.keptInStore
+    if (agents !== undefined) {
+      yield* logBestEffort(`Export of the agents directory incomplete; it remains in the run store: ${agents.printed}`)
     }
     const entries = counted(copyFailures.count, { one: "entry", many: "entries" })
     if (copyFailures.count > 0) yield* logBestEffort(`Workspace export incomplete; source remains in the run store: ${entries} could not be copied. First error: ${copyFailures.first}`)
     if (copyFailures.count > 0 && !stopped) {
       record.omitted.push({ path: "raw/workspace", reason: `Export incomplete: ${entries} could not be copied; the workspace stays in the run store` })
     }
-    if (Result.isFailure(agentsCopied)) record.omitted.push({ path: "raw/agents", reason: "Export incomplete; the workspace stays in the run store" })
+    if (agents !== undefined) record.omitted.push({ path: "raw/agents", reason: "Export incomplete; the workspace stays in the run store" })
     for (const [directory, count] of keptInStore) {
       record.omitted.push({ path: `raw/workspace/${directory}`, reason: `Generated cache/corpus retained in the run store (${counted(count, { one: "new or changed file", many: "new or changed files" })})` })
     }
@@ -771,19 +765,13 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (writtenByHarness.length > 0) record.omitted.push({ path: ".", reason: NEW_TOKENS_ONLY_OUT_OF_LIVE_LOGS })
   })
 
-  const flushDockerVolume: Command = ["sync", "-f", root]
-  const commitModalVolume: Command = ["sync", root]
+  const flushDockerVolume = ["-f", root]
+  const commitModalVolume = [root]
 
   const syncStore = Effect.gen(function*() {
-    for (const command of [flushDockerVolume, commitModalVolume]) {
-      const result = yield* capture({
-        command,
-        cwd: root,
-        env: { PATH: environment["PATH"] ?? "/usr/bin:/bin" },
-        limitMs: Duration.toMillis(limits.syncTimeout),
-        runAs: "worker"
-      })
-      if (!exitedWithZero(result)) yield* logBestEffort(`Unable to synchronize run output (${command.join(" ")}): ${errorOutputOf(result).trim() || "time limit reached"}`)
+    for (const args of [flushDockerVolume, commitModalVolume]) {
+      const result = yield* capture({ command: [SYNC, ...args], cwd: root, env: {}, limitMs: Duration.toMillis(limits.syncTimeout), runAs: "worker" })
+      if (!exitedWithZero(result)) yield* logBestEffort(`Unable to synchronize run output (sync ${args.join(" ")}): ${errorOutputOf(result).trim() || "time limit reached"}`)
     }
   })
 
@@ -814,8 +802,10 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (!isTrustedAsRunRecord(sanitized)) return yield* Effect.die(new Error("The redacted run record is not a run record."))
     Object.assign(record, sanitized)
     boundRecord(record)
-    yield* failInSystemWords(fs.writeFileString(join(job.output_dir, "usage.yml"), yaml(record.usage)))
-    yield* failInSystemWords(fs.writeFileString(join(job.output_dir, "run.yml"), yaml(record)))
+    yield* writeAsOwner([
+      { _tag: "WriteText", path: join(job.output_dir, "usage.yml"), text: yaml(record.usage) },
+      { _tag: "WriteText", path: join(job.output_dir, "run.yml"), text: yaml(record) }
+    ])
     yield* saveRecord
     yield* publishCompletionRecord
   })
@@ -845,4 +835,7 @@ export const workerEntry = Effect.gen(function*() {
   )
 )
 
-if (import.meta.main) runMain(Effect.provide(workerEntry, WorkerPlatform), { repeatedSignal: "is-ignored" })
+const startedAsExportChild = process.argv.includes(EXPORT_CHILD_FLAG)
+
+if (import.meta.main && startedAsExportChild) runMain(Effect.provide(exportChildEntry, BunFileSystem.layer), { repeatedSignal: "is-ignored" })
+if (import.meta.main && !startedAsExportChild) runMain(Effect.provide(workerEntry, WorkerPlatform), { repeatedSignal: "is-ignored" })

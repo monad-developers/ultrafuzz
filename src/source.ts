@@ -5,6 +5,7 @@ import { create as createTar } from "tar"
 import { RUN_STORE_MOUNT } from "./executor"
 import {
   ANY_EXECUTE_BIT,
+  byName,
   failInSystemWords,
   type FileSystemFailure,
   ifPresent,
@@ -179,7 +180,7 @@ export const stagingOperations = Effect.gen(function*() {
     function*(directory) {
       const children = yield* fs.readDirectoryEntries(directory)
       const roots = children.some((child) => child.name === GIT_METADATA) ? [directory] : []
-      for (const child of children) {
+      for (const child of [...children].sort(byName)) {
         if (child.type === "Directory" && !NAMES_LEFT_OUT_AT_ANY_DEPTH.has(child.name)) roots.push(...(yield* gitRootsBelow(join(directory, child.name))))
       }
       return roots

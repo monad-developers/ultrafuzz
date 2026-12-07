@@ -11,6 +11,7 @@ import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
 import { fakeTool, withEnvironment } from "./support/host-tools"
+import { listedLastNameFirst } from "./support/listing"
 import { isTrustedAsRecordToPublish } from "./support/publication"
 
 const ID = "20261103-120000-aabbccdd"
@@ -66,6 +67,7 @@ interface Script {
   readonly pullsAtEachLookup?: ReadonlyArray<ReadonlyArray<PullRequest>>
   readonly creation?: PullRequestCreation
   readonly removalOfTheTemporaryDirectory?: "refused"
+  readonly files?: FileSystem.FileSystem
 }
 
 const keepingItsTemporaryDirectories = (fs: FileSystem.FileSystem): FileSystem.FileSystem => ({
@@ -138,7 +140,7 @@ const resultsRepository = Effect.gen(function*() {
     return Effect.flatMap(Publisher, (publisher) => publisher.publish({ record, packageDirectory })).pipe(
       Effect.provide(Layer.provide(
         Publisher.layer,
-        Layer.mergeAll(gh, Layer.succeed(FileSystem.FileSystem, script.removalOfTheTemporaryDirectory === "refused" ? keepingItsTemporaryDirectories(fs) : fs))
+        Layer.mergeAll(gh, Layer.succeed(FileSystem.FileSystem, script.removalOfTheTemporaryDirectory === "refused" ? keepingItsTemporaryDirectories(fs) : script.files ?? fs))
       )),
       Effect.match({
         onSuccess: (pullRequest) => ({ answer: pullRequest.pr_url, calls, failure: undefined }),
@@ -297,12 +299,38 @@ live("a link in the results repository at the place of a file of the package is 
     expect(yield* fixtureGit(["ls-remote", "--heads", results.remote], results.root)).not.toContain(BRANCH)
   }))
 
-live("a git command that fails in a publication is reported as 'git -c failed' with its exit code", () =>
+live("a git command that fails in a publication is reported with its verb and its exit code", () =>
   Effect.gen(function*() {
     const results = yield* resultsRepository
     const failed = yield* results.publishWith({ defaultBranch: "a-branch-that-the-remote-does-not-have" })
-    expect(failed.answer).toStartWith("PublicationFailed: git -c failed (128): fatal: couldn't find remote ref a-branch-that-the-remote-does-not-have")
+    expect(failed.answer).toStartWith("PublicationFailed: git fetch failed (128): fatal: couldn't find remote ref a-branch-that-the-remote-does-not-have")
     expect(yield* results.leftInTemporary).toEqual([])
+  }))
+
+live("of two entries of a package that cannot be published, the refusal names the one whose name is first, not the one that the file system lists first", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const results = yield* resultsRepository
+    for (const name of ["m-link", "a-link", "z-link"]) yield* fs.symlink("report.md", join(results.packageDirectory, name))
+    const listedInReverse = yield* Effect.provide(Effect.flatMap(FileSystem.FileSystem, (files) => Effect.succeed(files)), listedLastNameFirst)
+    const answers = [(yield* results.publishWith()).answer, (yield* results.publishWith({ files: listedInReverse })).answer]
+    expect(answers).toEqual(["PublicationFailed: Cannot publish non-regular artifact: a-link", "PublicationFailed: Cannot publish non-regular artifact: a-link"])
+    expect(yield* fixtureGit(["ls-remote", "--heads", results.remote], results.root)).not.toContain(BRANCH)
+  }))
+
+live("a commit that fails in a publication is reported as a failed git commit, not by the settings that the call gives to git", () =>
+  Effect.gen(function*() {
+    const results = yield* resultsRepository
+    const git = yield* fakeTool({ name: "git" })
+    yield* git.behaves(
+      `for argument in "$@"; do if [ "$argument" = commit ]; then echo 'fatal: unable to write new index file' >&2; exit 128; fi; done; exec '${REAL_GIT}' "$@"`
+    )
+    const failed = yield* results.publishWith()
+    expect(failed.answer).toBe("PublicationFailed: git commit failed (128): fatal: unable to write new index file\n")
+    expect((yield* git.calls).map((call) => call.args.slice(-7)).filter((args) => args.includes("commit"))).toEqual([
+      ["-c", "user.name=Ultrafuzz", "-c", "user.email=ultrafuzz@localhost", "commit", "-m", `Collect run ${ID}`]
+    ])
+    expect(yield* fixtureGit(["ls-remote", "--heads", results.remote], results.root)).not.toContain(BRANCH)
   }))
 
 live("a failure before the clone is given whole; a failure from the clone on keeps its last 3000 characters, without a secret of the environment", () =>

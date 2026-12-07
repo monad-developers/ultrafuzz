@@ -1,5 +1,5 @@
 import { Context, Effect, Layer } from "effect"
-import { CommandFailed, commandFailed, type Completed, completedOnHost, redactedTail, whatTheCommandSaid } from "./host-command"
+import { CommandFailed, type Completed, completedOnHost, PUBLICATION_FAILURE_TAIL, redactedTail, whatTheCommandSaid } from "./host-command"
 import { type Command, Subprocess } from "./subprocess"
 
 type GitUse = "source-snapshot" | "results-publication"
@@ -7,6 +7,7 @@ type GitUse = "source-snapshot" | "results-publication"
 export interface GitCall {
   readonly use: GitUse
   readonly args: readonly [verb: string, ...rest: ReadonlyArray<string>]
+  readonly settings?: Readonly<Record<string, string>> | undefined
   readonly cwd: string
   readonly input?: string | undefined
   readonly allowFailure?: boolean | undefined
@@ -28,7 +29,7 @@ const SOURCE_FAILURE_TAIL = 2000
 interface Profile {
   readonly options: ReadonlyArray<string>
   readonly addedEnvironment: Readonly<Record<string, string>>
-  readonly failed: (call: { readonly command: Command; readonly verb: string; readonly completed: Completed }) => CommandFailed
+  readonly failed: (call: { readonly verb: string; readonly completed: Completed }) => CommandFailed
 }
 
 const PROFILES: Readonly<Record<GitUse, Profile>> = {
@@ -40,7 +41,8 @@ const PROFILES: Readonly<Record<GitUse, Profile>> = {
   "results-publication": {
     options: [...NO_HOOKS, ...NO_COMMIT_SIGNING, ...GITHUB_CREDENTIALS_FROM_GH_CLI],
     addedEnvironment: NEVER_ASK_AT_THE_TERMINAL,
-    failed: ({ command, completed }) => commandFailed(command, completed)
+    failed: ({ verb, completed }) =>
+      new CommandFailed({ message: `git ${verb} failed (${completed.code}): ${redactedTail(whatTheCommandSaid(completed), PUBLICATION_FAILURE_TAIL)}` })
   }
 }
 
@@ -53,14 +55,15 @@ export class Git extends Context.Service<Git, {
       const subprocess = yield* Subprocess
       const run = Effect.fn("Git.run")(function*(call: GitCall) {
         const profile = PROFILES[call.use]
-        const command: Command = ["git", ...profile.options, ...call.args]
+        const settings = Object.entries(call.settings ?? {}).flatMap(([name, value]) => ["-c", `${name}=${value}`])
+        const command: Command = ["git", ...profile.options, ...settings, ...call.args]
         const completed = yield* completedOnHost(subprocess, {
           command,
           cwd: call.cwd,
           addedEnvironment: profile.addedEnvironment,
           input: call.input
         })
-        if (completed.code !== 0 && call.allowFailure !== true) return yield* profile.failed({ command, verb: call.args[0], completed })
+        if (completed.code !== 0 && call.allowFailure !== true) return yield* profile.failed({ verb: call.args[0], completed })
         return completed
       })
       return Git.of({ run })

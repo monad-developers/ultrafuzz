@@ -1,7 +1,7 @@
 import { dirname, join, resolve } from "node:path"
 import { absurd, Context, Effect, FileSystem, Layer, Option, Order, type PlatformError, Predicate, Result, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { parse } from "smol-toml"
-import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, OWNER_ONLY_DIRECTORY, OWNER_ONLY_FILE, textWithByteOrderMarkKept } from "./files"
+import { byName, failInSystemWords, type FileSystemFailure, ifPresent, isMissing, OWNER_ONLY_DIRECTORY, OWNER_ONLY_FILE, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
 import { catalogOfWorkspace, isToolLitter } from "./profiles"
 import { AUTH_MODES, type CredentialSource } from "./routes"
@@ -475,7 +475,7 @@ export class Workspace extends Context.Service<Workspace, {
           })
         }
         if (Option.isNone(installed)) yield* fs.makeDirectory(to, { recursive: true })
-        for (const entry of yield* fs.readDirectoryEntries(from)) {
+        for (const entry of [...(yield* fs.readDirectoryEntries(from))].sort(byName)) {
           if (isToolLitter(entry.name)) continue
           const placed = { from: join(from, entry.name), to: join(to, entry.name) }
           if (entry.type === "Directory") yield* installDirectory(placed.from, placed.to)

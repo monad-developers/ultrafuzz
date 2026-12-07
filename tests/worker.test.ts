@@ -2,11 +2,11 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { Database } from "bun:sqlite"
 import { expect, spyOn } from "bun:test"
 import { closeSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { basename, dirname, join, resolve } from "node:path"
 import { parse } from "yaml"
 import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate, Result } from "effect"
 import type { StopSignal } from "../src/runtime"
-import { exitCode, Subprocess } from "../src/subprocess"
+import { type Command, exitCode, Subprocess } from "../src/subprocess"
 import type { RunRecord, WorkerJob } from "../src/types"
 import { deadlines, splitAtSafeCut, WorkerLimits } from "../src/worker"
 import { packaged } from "./support/artifacts"
@@ -22,6 +22,7 @@ const timed = it.layer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer))
 
 const WORKER_ENTRY = resolve(import.meta.dir, "../src/worker.ts")
 const ENTRY_WITH_A_READ_THAT_NEVER_ENDS = resolve(import.meta.dir, "fixtures/worker/entry-with-a-read-that-never-ends.ts")
+const ENTRY_WHERE_ONE_PATH_LOOKS_REGULAR = resolve(import.meta.dir, "fixtures/worker/entry-where-one-path-looks-regular.ts")
 
 const SESSION = `echo '{"type":"text","sessionID":"ses_test"}'`
 
@@ -43,6 +44,8 @@ const harnessProcess = Effect.fn("harnessProcess")(function*(raw: string) {
   const fs = yield* FileSystem.FileSystem
   return Number(yield* fs.readFileString(join(raw, "harness.pid")))
 })
+
+const reaches = (opened: string, path: string): boolean => basename(opened) === basename(path) && (opened === path || opened.startsWith("/proc/self/fd/"))
 
 const refusedForLackOfSpace = (method: string): PlatformError.PlatformError =>
   PlatformError.systemError({
@@ -304,7 +307,7 @@ live("a log write that the system refuses during a harness call stops the harnes
       FileSystem.FileSystem,
       Effect.map(FileSystem.FileSystem, (files) => ({
         ...files,
-        open: (path: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) => path === transcript ? Effect.map(files.open(path, options), refusingEveryWrite) : files.open(path, options)
+        open: (path: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) => reaches(path, transcript) ? Effect.map(files.open(path, options), refusingEveryWrite) : files.open(path, options)
       }))
     )
     const started = yield* Clock.currentTimeMillis
@@ -328,7 +331,7 @@ const whereTheCloseOfOneFileIsRefused = (path: string): Layer.Layer<FileSystem.F
       Effect.map(FileSystem.FileSystem, (files) => ({
         ...files,
         open: (opened: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) =>
-          opened === path
+          reaches(opened, path)
             ? Effect.tap(files.open(opened, options), (file) => {
               const descriptor = descriptorOf(file)
               return descriptor === undefined
@@ -924,6 +927,29 @@ live("a harness that writes new tokens into auth.json, as a refresh does, leaves
     expect(yield* isAbsent(join(staged.root, LOGIN_BELOW_ROOT))).toBe(true)
     expect(yield* namedAuthJsonBelow(staged.root)).toEqual([])
     expect(record.usage).toEqual(CHATGPT_USAGE)
+  }), 20_000)
+
+live("a link that the harness left at the raw directory after it wrote new tokens into auth.json is not followed: a log with that name behind the link keeps its text, and the record says that the values may remain", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const refreshed = chatGptLogin({ refreshedAt: "2026-12-03T12:30:00.000Z", tokens: REFRESHED_TOKENS })
+    const behindTheLink = `not a log of this run: ${REFRESHED_TOKENS.refresh_token}\n`
+    const staged = yield* codexOnChatGpt(({ root, raw }) => [
+      `cat '${root}/refreshed.json' > "$CODEX_HOME/auth.json"`,
+      `mkdir -p '${root}/outside'`,
+      `printf '%s' '${behindTheLink.trimEnd()}' > '${root}/outside/transcript.jsonl'`,
+      `echo >> '${root}/outside/transcript.jsonl'`,
+      `mv '${raw}' '${raw}-moved'`,
+      `ln -s '${root}/outside' '${raw}'`,
+      "exit 4"
+    ])
+    yield* fs.writeFileString(join(staged.root, "refreshed.json"), refreshed)
+    yield* Effect.exit(workerOn(staged, withLogin))
+    expect(yield* fs.readFileString(join(staged.root, "outside/transcript.jsonl"))).toBe(behindTheLink)
+    const stored = JSON.parse(yield* fs.readFileString(join(staged.root, "run.json")))
+    expect(stored.omitted.filter((item: { readonly path: string }) => item.path === "raw/transcript.jsonl").map((item: { readonly reason: string }) => item.reason.split(":")[0])).toEqual([
+      "Token values that the harness wrote into its login file may remain"
+    ])
   }), 20_000)
 
 const THREAD_LINE = '{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-00000000e902"}\n'
@@ -1783,3 +1809,739 @@ live("after a continuation the added exit code and line are those of the second 
     expect(once.error).toBe(MISSING_REPORT)
     expect("continuation_skipped" in once).toBe(false)
   }), 30_000)
+
+const linkedOutside = (root: string): string => join(root, "outside")
+
+const plantedLink = (at: string, to: { readonly root: string; readonly file?: string }): string =>
+  `mkdir -p '${linkedOutside(to.root)}' '${dirname(at)}'; ln -s '${join(linkedOutside(to.root), to.file ?? "")}' '${at}'`
+
+const refusedLink = (path: string): string => `Error: Refused to write through a link: ${path}`
+
+const INCOMPLETE_AGENTS = { path: "raw/agents", reason: "Export incomplete; the workspace stays in the run store" }
+const ONE_ENTRY_NOT_COPIED = { path: "raw/workspace", reason: "Export incomplete: 1 entry could not be copied; the workspace stays in the run store" }
+
+interface LinkedExport {
+  readonly place: string
+  readonly harness: (place: { readonly root: string; readonly raw: string }) => string
+  readonly omitted: ReadonlyArray<{ readonly path: string; readonly reason: string }>
+  readonly logged: string
+}
+
+const LINKED_EXPORTS: ReadonlyArray<LinkedExport> = [
+  {
+    place: "raw/workspace",
+    harness: ({ root, raw }) => `${plantedLink(`${raw}/workspace`, { root })}; echo changed > new.sol`,
+    omitted: [ONE_ENTRY_NOT_COPIED],
+    logged: "Workspace export incomplete; source remains in the run store: 1 entry could not be copied. First error: "
+  },
+  {
+    place: "raw/workspace/deep",
+    harness: ({ root, raw }) => `${plantedLink(`${raw}/workspace/deep`, { root })}; mkdir deep; echo changed > deep/new.sol`,
+    omitted: [ONE_ENTRY_NOT_COPIED],
+    logged: "Workspace export incomplete; source remains in the run store: 1 entry could not be copied. First error: "
+  },
+  {
+    place: "raw/workspace/new.sol",
+    harness: ({ root, raw }) => `${plantedLink(`${raw}/workspace/new.sol`, { root, file: "written.sol" })}; echo changed > new.sol`,
+    omitted: [ONE_ENTRY_NOT_COPIED],
+    logged: "Workspace export incomplete; source remains in the run store: 1 entry could not be copied. First error: "
+  },
+  {
+    place: "raw/agents",
+    harness: ({ root, raw }) => `${plantedLink(`${raw}/agents`, { root })}; mkdir agents; echo plan > agents/plan.md`,
+    omitted: [INCOMPLETE_AGENTS],
+    logged: "Export of the agents directory incomplete; it remains in the run store: "
+  },
+  {
+    place: "raw/agents/deep",
+    harness: ({ root, raw }) => `${plantedLink(`${raw}/agents/deep`, { root })}; mkdir -p agents/deep; echo plan > agents/deep/plan.md`,
+    omitted: [INCOMPLETE_AGENTS],
+    logged: "Export of the agents directory incomplete; it remains in the run store: "
+  }
+]
+
+for (const linked of LINKED_EXPORTS) {
+  live(`a link that the harness left at ${linked.place} is not followed by the export: nothing is written behind it, and the record says that the export is incomplete`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* openCodeRun((place) => `${linked.harness(place)}; ${reportIn(place.raw)}`)
+      const record = yield* workerOn(staged)
+      expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+      expect((yield* fs.lstat(join(staged.job.output_dir, linked.place))).type).toBe("SymbolicLink")
+      expect(record.status).toBe("succeeded")
+      expect(record.omitted.filter((item) => /^raw\/(agents|workspace)/.test(item.path))).toEqual([...linked.omitted])
+      expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(`${linked.logged}${refusedLink(join(staged.job.output_dir, linked.place))}\n`)
+      expect(yield* completionOf(staged)).toEqual(record)
+    }), 20_000)
+}
+
+const NAMES_IN_NO_ORDER = ["m3", "a1", "z9", "k5", "A0", "c2", "q7", "B4", "_8"]
+const FIRST_OF_THE_NAMES = "A0"
+
+live("the generated directories of a workspace are listed in the order of their names, not in the order in which the file system lists them", () =>
+  Effect.gen(function*() {
+    const made = ["venv", "out", "corpus", "pkg/cache", ".tox", "site-packages", "__pycache__", "a/out", "cache", "artifacts"]
+    const staged = yield* openCodeRun(({ raw }) => `for d in ${made.join(" ")}; do mkdir -p $d; echo x > $d/new.txt; done; ${reportIn(raw)}`)
+    const record = yield* workerOn(staged)
+    expect(record.status).toBe("succeeded")
+    expect(record.omitted.map((item) => item.path).filter((path) => path.startsWith("raw/workspace/"))).toEqual([
+      "raw/workspace/.tox",
+      "raw/workspace/__pycache__",
+      "raw/workspace/a/out",
+      "raw/workspace/artifacts",
+      "raw/workspace/cache",
+      "raw/workspace/corpus",
+      "raw/workspace/out",
+      "raw/workspace/pkg/cache",
+      "raw/workspace/site-packages",
+      "raw/workspace/venv"
+    ])
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+unlessRoot("the first error of a workspace export is the error of the entry whose name is first, not of the entry that the file system lists first", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const locked = NAMES_IN_NO_ORDER.map((name) => `${name}.txt`)
+    const staged = yield* openCodeRun(({ raw }) => `for f in ${locked.join(" ")}; do echo x > $f; chmod 000 $f; done; ${reportIn(raw)}`)
+    yield* Effect.addFinalizer(() => Effect.forEach(locked, (name) => Effect.ignore(fs.chmod(join(staged.job.workspace, name), 0o600)), { concurrency: 1 }))
+    const record = yield* workerOn(staged)
+    expect(record.status).toBe("succeeded")
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Workspace export incomplete; source remains in the run store: 9 entries could not be copied. First error: Error: EACCES: permission denied, open '${join(staged.job.workspace, FIRST_OF_THE_NAMES)}.txt'\n`
+    )
+  }), 20_000)
+
+live("the refusal of an agents export names the link whose name is first, not the link that the file system lists first", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ root, raw }) =>
+      [
+        ...NAMES_IN_NO_ORDER.map((name) => `${plantedLink(`${raw}/agents/${name}`, { root })}; mkdir -p agents/${name}; echo plan > agents/${name}/plan.md`),
+        reportIn(raw)
+      ].join("; ")
+    )
+    const record = yield* workerOn(staged)
+    expect(record.status).toBe("succeeded")
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Export of the agents directory incomplete; it remains in the run store: ${refusedLink(join(staged.raw, "agents", FIRST_OF_THE_NAMES))}\n`
+    )
+  }), 20_000)
+
+const SESSIONS_NOT_EXPORTED = [
+  { path: "raw/sessions", reason: "Native export failed; state retained in the run store" },
+  { path: "raw/sessions", reason: "Native session files unavailable; transcript retained" }
+]
+
+for (const place of ["raw/sessions", "raw/sessions/2026"]) {
+  live(`a link that the harness left at ${place} is not followed by the copy of the native sessions: nothing is written behind it, and the record says that the sessions were not exported`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* stagedRun({
+        harness: "codex",
+        afterVersion: ({ root, raw }) =>
+          [
+            "cat >/dev/null",
+            CODEX_THREAD,
+            'mkdir -p "$CODEX_HOME/sessions/2026"',
+            `printf '%s\\n' ${ROLLOUT.map((line) => `'${line}'`).join(" ")} > "$CODEX_HOME/sessions/2026/rollout-a.jsonl"`,
+            plantedLink(join(root, "outputs", place), { root }),
+            reportIn(raw)
+          ].join("\n")
+      })
+      const record = yield* workerOn(staged)
+      expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+      expect(record.status).toBe("succeeded")
+      expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+      expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+        `Session export incomplete; native state retained in the run store: ${refusedLink(join(staged.job.output_dir, place))}\n`
+      )
+      expect(yield* completionOf(staged)).toEqual(record)
+    }), 20_000)
+}
+
+live("a link that the harness left at the file of an exported session is not followed: nothing is written behind it, and the record says that the sessions were not exported", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(({ root, raw }) =>
+      `if [ "$1" = "export" ]; then echo "{\\"id\\":\\"$2\\"}"; exit 0; fi\n${plantedLink(`${raw}/sessions/ses_linked.json`, { root, file: "session.json" })}\n${reportIn(raw)}`
+    )
+    yield* openCodeSessions(staged.root, ["ses_linked"])
+    const record = yield* workerOn(staged)
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect(record.status).toBe("succeeded")
+    expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Session export incomplete; native state retained in the run store: ${refusedLink(join(staged.raw, "sessions/ses_linked.json"))}\n`
+    )
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("a link that the harness left at raw/pricing.json is not followed: the worker writes no price file and asks no price, and the tokens are still recorded", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { requests } = yield* networkAnswers(catalog({ prompt: "0.000002", completion: "0.00001" }))
+    const staged = yield* stagedRun({
+      harness: "codex",
+      afterVersion: ({ root, raw }) =>
+        [
+          "cat >/dev/null",
+          CODEX_THREAD,
+          'mkdir -p "$CODEX_HOME/sessions"',
+          `printf '%s\\n' ${ROLLOUT.map((line) => `'${line}'`).join(" ")} > "$CODEX_HOME/sessions/rollout-a.jsonl"`,
+          plantedLink(`${raw}/pricing.json`, { root, file: "pricing.json" }),
+          reportIn(raw)
+        ].join("\n")
+    })
+    const record = yield* workerOn(staged)
+    expect(requests).toEqual([])
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect((yield* fs.lstat(join(staged.raw, "pricing.json"))).type).toBe("SymbolicLink")
+    expect(record.usage).toEqual(TOKENS_WITHOUT_A_PRICE)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+  }), 20_000)
+
+live("a link that the harness left at raw/continuation.txt is not followed: no continuation is sent, and the run ends with the refusal as its error", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(({ root, raw }) => plantedLink(`${raw}/continuation.txt`, { root, file: "continuation.txt" }))
+    const record = yield* workerOn(staged)
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect(record).toMatchObject({ state: "finished", status: "failed", end: "error" })
+    expect(record.error).toBe(`Refused to write through a link: ${join(staged.raw, "continuation.txt")}`)
+    expect((yield* textOf(join(staged.raw, "transcript.jsonl"))).split("ses_test").length - 1).toBe(1)
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+for (const name of ["usage.yml", "run.yml"]) {
+  live(`a link that the harness left at ${name} is not followed: the worker ends with the refusal, without a completion record`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* openCodeRun(({ root, raw }) => `${plantedLink(`${root}/outputs/${name}`, { root, file: name })}; ${reportIn(raw)}`)
+      const failure = yield* Effect.flip(workerOn(staged, { limits: { exit: () => {} } }))
+      expect(failure.message).toBe(`Refused to write through a link: ${join(staged.job.output_dir, name)}`)
+      expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+      expect(yield* fs.exists(join(staged.root, "complete.json"))).toBe(false)
+    }), 20_000)
+}
+
+live("a link that the harness left at outputs/raw itself is not followed by a log line of the worker: nothing is written behind it, and the worker completes", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(({ root, raw }) => `mkdir '${linkedOutside(root)}'; mv '${raw}' '${raw}.real'; ln -s '${linkedOutside(root)}' '${raw}'`)
+    const record = yield* workerOn(staged)
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect((yield* fs.lstat(staged.raw)).type).toBe("SymbolicLink")
+    expect(record).toMatchObject({ state: "finished", status: "failed", end: "error", error: `Refused to write through a link: ${staged.raw}` })
+    expect(yield* isThere(`${staged.raw}.real/worker.log`)).toBe(false)
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+const whereRawBecomesALinkAtAnOpen = (staged: StagedRun, opened: { readonly log: string; readonly count: number }): Layer.Layer<FileSystem.FileSystem> => {
+  const opens = { count: 0 }
+  const swap = Effect.fn("swap")(function*(files: FileSystem.FileSystem) {
+    yield* files.makeDirectory(linkedOutside(staged.root))
+    yield* files.rename(staged.raw, `${staged.raw}.real`)
+    yield* files.symlink(linkedOutside(staged.root), staged.raw)
+  })
+  return Layer.provide(
+    Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (files) => ({
+        ...files,
+        open: (path: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) =>
+          reaches(path, join(staged.raw, opened.log)) && ++opens.count === opened.count ? Effect.andThen(swap(files), files.open(path, options)) : files.open(path, options)
+      }))
+    ),
+    BunFileSystem.layer
+  )
+}
+
+live("a link that takes the place of outputs/raw in the moment before the worker opens worker.log is not followed: the line is written to the directory that was there", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(({ raw }) => `mkdir -p agents; echo plan > agents/plan.md; echo block > '${raw}/agents'; ${reportIn(raw)}`)
+    const record = yield* workerOn(staged, { files: whereRawBecomesALinkAtAnOpen(staged, { log: "worker.log", count: 1 }) })
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect((yield* fs.lstat(staged.raw)).type).toBe("SymbolicLink")
+    expect(yield* textOf(`${staged.raw}.real/worker.log`)).toContain("Export of the agents directory incomplete; it remains in the run store:")
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("a link that takes the place of outputs/raw in the moment before the worker opens the logs of a continuation is not followed: both logs are written to the directory that was there", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRun(() => "echo 'to the other log' >&2")
+    const record = yield* workerOn(staged, { files: whereRawBecomesALinkAtAnOpen(staged, { log: "stderr.log", count: 2 }) })
+    expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+    expect((yield* fs.lstat(staged.raw)).type).toBe("SymbolicLink")
+    expect((yield* textOf(`${staged.raw}.real/transcript.jsonl`)).split("ses_test").length - 1).toBe(2)
+    expect(yield* textOf(`${staged.raw}.real/stderr.log`)).toBe("to the other log\nto the other log\n")
+    expect(record).toMatchObject({ state: "finished", status: "failed", continuation: { exit_code: 0, report_after: false } })
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("a sync that is planted earlier in PATH is not run: the worker calls the sync of the system by its absolute path", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    const record = yield* workerOn(staged, { sync: "of-the-system" })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(yield* isThere(join(staged.bin, "sync"))).toBe(true)
+    expect(yield* isThere(staged.syncCalls)).toBe(false)
+    expect(yield* isThere(join(staged.raw, "worker.log"))).toBe(false)
+  }), 20_000)
+
+live("the export child and the sync of the system start with an empty environment: no variable of the worker, and so not its key, reaches them", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    const started: Array<{ readonly command: ReadonlyArray<string>; readonly env: Readonly<Record<string, string | undefined>> | undefined }> = []
+    const record = yield* workerOn(staged, { spawned: (spawn) => started.push(spawn) })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(started.filter((spawn) => spawn.command.includes("--export-as-harness-user")).map((spawn) => spawn.env)).toEqual([{}, {}, {}])
+    expect(started.filter((spawn) => spawn.command[0] === "/usr/bin/sync").map((spawn) => spawn.env)).toEqual([{}, {}, {}, {}])
+    expect(started.filter((spawn) => spawn.command[0] === "opencode").map((spawn) => spawn.env?.["OPENROUTER_API_KEY"])).toEqual([FIXTURE_KEY, FIXTURE_KEY])
+  }), 20_000)
+
+const notOpened = (path: string): string => `Refused to open what is no regular file: ${path}`
+
+const heldOpenForReading = (pipe: string, root: string): string =>
+  `setsid sh -c 'echo $$ > "${root}/holder.pid"; exec cat <> "${pipe}" > "${root}/received"' </dev/null >/dev/null 2>&1 & while [ ! -e '${root}/received' ]; do sleep 0.05; done`
+
+const pipeAt = (path: string, root: string, end: "no-other-end" | "held-open"): string =>
+  `rm -f '${path}'; mkfifo '${path}'${end === "held-open" ? `; ${heldOpenForReading(path, root)}` : ""}`
+
+const holderIsStoppedAtTheEnd = (root: string) =>
+  Effect.addFinalizer(() =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const holder = yield* Effect.option(fs.readFileString(join(root, "holder.pid")))
+      if (Option.isSome(holder) && isRunning(Number(holder.value))) process.kill(Number(holder.value), "SIGKILL")
+    })
+  )
+
+const WORKER_PROCESS_LIMIT_MS = 15_000
+
+const workerProcessOn = Effect.fn("workerProcessOn")(function*(staged: StagedRun, entry: ReadonlyArray<string> = [WORKER_ENTRY]) {
+  const subprocess = yield* Subprocess
+  yield* holderIsStoppedAtTheEnd(staged.root)
+  const env = { PATH: `${staged.bin}:${dirname(process.execPath)}:/usr/bin:/bin`, OPENROUTER_API_KEY: FIXTURE_KEY }
+  const done = yield* subprocess.run([process.execPath, ...entry, "--root", staged.root], { env, cwd: staged.root, timeout: WORKER_PROCESS_LIMIT_MS })
+  return { cutoff: done.cutoff, code: exitCode(done.ending), stderr: done.stderr }
+})
+
+const ENDED_BY_ITSELF = { cutoff: "none", code: 0, stderr: "" } as const
+
+const PIPE_ENDS = ["no-other-end", "held-open"] as const
+
+for (const end of PIPE_ENDS) {
+  for (const log of ["transcript.jsonl", "stderr.log"]) {
+    live(`a named pipe that the harness left at raw/${log} (${end}) is not opened: the next call is refused, nothing is written into the pipe, and the worker completes`, () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const staged = yield* openCodeRun(({ root, raw }) => `if [[ "$*" != *"--session"* ]]; then ${pipeAt(`${raw}/${log}`, root, end)}; fi`)
+        expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+        const refusal = notOpened(join(staged.raw, log))
+        expect(yield* completionOf(staged)).toMatchObject({ state: "finished", status: "failed", end: "error", session_id: "ses_test", error: refusal })
+        expect((yield* fs.lstat(join(staged.raw, log))).type).toBe("FIFO")
+        expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(` ${refusal}\n`)
+        if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+      }), 30_000)
+  }
+
+  live(`a named pipe that the harness left at raw/worker.log (${end}) is not opened: the log line is lost, nothing is written into the pipe, and the worker completes`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* openCodeRun(({ root, raw }) =>
+        `${pipeAt(`${raw}/worker.log`, root, end)}; mkdir -p agents; echo plan > agents/plan.md; echo block > '${raw}/agents'; ${reportIn(raw)}`
+      )
+      expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+      const completion = yield* completionOf(staged)
+      expect(completion).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+      expect(completion.omitted).toContainEqual(INCOMPLETE_AGENTS)
+      expect((yield* fs.lstat(join(staged.raw, "worker.log"))).type).toBe("FIFO")
+      if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+    }), 30_000)
+
+  live(`a named pipe at the session database of OpenCode (${end}) is not opened: the sessions are not exported, and the worker completes`, () =>
+    Effect.gen(function*() {
+      const staged = yield* openCodeRun(({ root, raw }) =>
+        `mkdir -p "$XDG_DATA_HOME/opencode"; ${pipeAt(`${root}/state/home/.local/share/opencode/opencode.db`, root, end)}; ${reportIn(raw)}`
+      )
+      expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+      const completion = yield* completionOf(staged)
+      expect(completion).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+      expect(completion.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+      expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+        `Session export incomplete; native state retained in the run store: Error: ${notOpened(join(staged.root, "state/home/.local/share/opencode/opencode.db"))}\n`
+      )
+    }), 30_000)
+}
+
+for (const end of PIPE_ENDS) {
+  for (const name of ["usage.yml", "run.yml"]) {
+    live(`a named pipe that the harness left at ${name} (${end}) is not opened: the worker ends with the refusal, without a completion record, and nothing is written into the pipe`, () =>
+      Effect.gen(function*() {
+        const fs = yield* FileSystem.FileSystem
+        const staged = yield* openCodeRun(({ root, raw }) => `${pipeAt(`${root}/outputs/${name}`, root, end)}; ${reportIn(raw)}`)
+        const refusal = notOpened(join(staged.job.output_dir, name))
+        expect(yield* workerProcessOn(staged)).toEqual({ cutoff: "none", code: 1, stderr: `${refusal}\n` })
+        expect(yield* isThere(join(staged.root, "complete.json"))).toBe(false)
+        expect((yield* fs.lstat(join(staged.job.output_dir, name))).type).toBe("FIFO")
+        if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+      }), 30_000)
+  }
+
+  live(`a named pipe that the harness left at raw/continuation.txt (${end}) is not opened: no continuation is sent, the refusal is the error of the run, and the worker completes`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* openCodeRun(({ root, raw }) => pipeAt(`${raw}/continuation.txt`, root, end))
+      expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+      const refusal = notOpened(join(staged.raw, "continuation.txt"))
+      expect(yield* completionOf(staged)).toMatchObject({ state: "finished", status: "failed", end: "error", error: refusal })
+      expect((yield* textOf(join(staged.raw, "transcript.jsonl"))).split("ses_test").length - 1).toBe(1)
+      expect((yield* fs.lstat(join(staged.raw, "continuation.txt"))).type).toBe("FIFO")
+      if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+    }), 30_000)
+}
+
+live("a named pipe that the harness left at the file of an exported session is not opened: the sessions are not exported, and the worker completes", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ root, raw }) =>
+      `if [ "$1" = "export" ]; then echo "{\\"id\\":\\"$2\\"}"; exit 0; fi\nmkdir -p '${raw}/sessions'; ${pipeAt(`${raw}/sessions/ses_piped.json`, root, "no-other-end")}\n${reportIn(raw)}`
+    )
+    yield* openCodeSessions(staged.root, ["ses_piped"])
+    expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+    const completion = yield* completionOf(staged)
+    expect(completion).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(completion.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Session export incomplete; native state retained in the run store: Error: ${notOpened(join(staged.raw, "sessions/ses_piped.json"))}\n`
+    )
+  }), 30_000)
+
+const EXPORT_CHILDREN_OF_A_RUN = ["the sessions", "the workspace", "usage.yml and run.yml"] as const
+
+const stoppedAtItsStart = (which: typeof EXPORT_CHILDREN_OF_A_RUN[number]) =>
+  Effect.gen(function*() {
+    const children = { started: 0 }
+    const stopped: Array<number> = []
+    yield* Effect.addFinalizer(() => Effect.sync(() => stopped.filter(isRunning).forEach((pid) => process.kill(pid, "SIGKILL"))))
+    const spawned = (spawn: { readonly command: ReadonlyArray<string>; readonly pid: number }): void => {
+      if (!spawn.command.includes("--export-as-harness-user") || EXPORT_CHILDREN_OF_A_RUN[children.started++] !== which) return
+      process.kill(spawn.pid, "SIGSTOP")
+      stopped.push(spawn.pid)
+    }
+    return { spawned, stopped }
+  })
+
+const NO_ANSWER_IN_HALF_A_SECOND = "The export process gave no answer in 0.5 seconds and was ended."
+
+live("an export child that a process of the harness user stopped during the write of the sessions is ended at its time limit: the sessions are not exported, and the worker completes", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    const child = yield* stoppedAtItsStart("the sessions")
+    const record = yield* workerOn(staged, { limits: { write: 500 }, spawned: child.spawned })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Session export incomplete; native state retained in the run store: ExportChildFailure: ${NO_ANSWER_IN_HALF_A_SECOND}\n`
+    )
+    expect(child.stopped.map(isRunning)).toEqual([false])
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("an export child that a process of the harness user stopped during the copy of the workspace is ended five seconds after the export limit: the export counts as stopped, and the worker completes", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => `echo changed > new.sol; ${reportIn(raw)}`)
+    const child = yield* stoppedAtItsStart("the workspace")
+    const record = yield* twoHoursLaterWhen(() => child.stopped.length > 0, workerOn(staged, { spawned: child.spawned }))
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toContainEqual(EXPORT_STOPPED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain("Workspace export stopped at the time limit.")
+    expect(yield* isThere(join(staged.raw, "workspace"))).toBe(false)
+    expect(child.stopped.map(isRunning)).toEqual([false])
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 30_000)
+
+live("an export child that a process of the harness user stopped during the last writes is ended at its time limit: the worker ends with the sentence, without a completion record", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    const child = yield* stoppedAtItsStart("usage.yml and run.yml")
+    const failure = yield* Effect.flip(workerOn(staged, { limits: { write: 500, exit: () => {} }, spawned: child.spawned }))
+    expect(failure.message).toBe(NO_ANSWER_IN_HALF_A_SECOND)
+    expect(child.stopped.map(isRunning)).toEqual([false])
+    expect(yield* isThere(join(staged.root, "complete.json"))).toBe(false)
+  }), 20_000)
+
+const holderOfItsOutput = (root: string): string =>
+  `setsid sh -c 'echo $$ > "${root}/holder.pid"; exec sleep 300' </dev/null & while [ ! -e '${root}/holder.pid' ]; do sleep 0.05; done`
+
+const withItsOutputHeld = (held: { readonly which: typeof EXPORT_CHILDREN_OF_A_RUN[number]; readonly root: string; readonly then: "answers" | "gives-no-answer" }) => {
+  const children = { started: 0 }
+  return (command: Command): Command => {
+    if (!command.includes("--export-as-harness-user") || EXPORT_CHILDREN_OF_A_RUN[children.started++] !== held.which) return command
+    return ["/bin/sh", "-c", `${holderOfItsOutput(held.root)}; exec ${held.then === "answers" ? '"$@"' : "sleep 300"}`, "sh", ...command]
+  }
+}
+
+const holderOf = (root: string) => Effect.map(textOf(join(root, "holder.pid")), Number)
+
+live("a process outside the group that holds the output of the export child of the last writes open is not waited for: the answer of the child counts, and the worker completes", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    yield* holderIsStoppedAtTheEnd(staged.root)
+    const record = yield* workerOn(staged, { startedAs: withItsOutputHeld({ which: "usage.yml and run.yml", root: staged.root, then: "answers" }) })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(isRunning(yield* holderOf(staged.root))).toBe(true)
+    expect(yield* textOf(join(staged.job.output_dir, "run.yml"))).toContain("status: succeeded\n")
+    expect(yield* isThere(join(staged.raw, "worker.log"))).toBe(false)
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("an export child that gives no answer while a process outside the group holds its output open is ended at its time limit and not waited for: the sessions are not exported, and the worker completes", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+    yield* holderIsStoppedAtTheEnd(staged.root)
+    const startedAs = withItsOutputHeld({ which: "the sessions", root: staged.root, then: "gives-no-answer" })
+    const record = yield* workerOn(staged, { limits: { write: 500 }, startedAs })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      `Session export incomplete; native state retained in the run store: ExportChildFailure: ${NO_ANSWER_IN_HALF_A_SECOND}\n`
+    )
+    expect(isRunning(yield* holderOf(staged.root))).toBe(true)
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+live("a named pipe at raw/transcript.jsonl is refused before any open: a process that waits at the pipe for a writer stays waiting", () =>
+  Effect.gen(function*() {
+    const staged = yield* openCodeRun(({ root, raw }) => {
+      const waiting = `setsid sh -c 'echo $$ > "${root}/holder.pid"; exec cat < "${raw}/transcript.jsonl" > "${root}/received"' </dev/null >/dev/null 2>&1 &`
+      return `if [[ "$*" != *"--session"* ]]; then ${pipeAt(`${raw}/transcript.jsonl`, root, "no-other-end")}; ${waiting} while [ ! -e '${root}/holder.pid' ]; do sleep 0.05; done; sleep 0.3; fi`
+    })
+    expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+    expect(yield* completionOf(staged)).toMatchObject({ state: "finished", end: "error", error: notOpened(join(staged.raw, "transcript.jsonl")) })
+    expect(yield* isThere(join(staged.root, "received"))).toBe(false)
+    expect(isRunning(Number(yield* textOf(join(staged.root, "holder.pid"))))).toBe(true)
+  }), 30_000)
+
+const BESIDE_THE_DATABASE: ReadonlyArray<{ readonly what: string; readonly file: string; readonly left: (path: string, root: string) => string }> = [
+  { what: "a named pipe at the rollback journal", file: "opencode.db-journal", left: (path, root) => pipeAt(path, root, "no-other-end") },
+  { what: "a link at the write-ahead log", file: "opencode.db-wal", left: (path, root) => `ln -s '${root}/job.json' '${path}'` },
+  { what: "a link at the database itself", file: "opencode.db", left: (path, root) => `mv '${path}' '${root}/moved.db'; ln -s '${root}/moved.db' '${path}'` }
+]
+
+for (const beside of BESIDE_THE_DATABASE) {
+  live(`${beside.what} of the session database of OpenCode is not opened: the sessions are not exported, and the worker completes`, () =>
+    Effect.gen(function*() {
+      const staged = yield* openCodeRun(({ root, raw }) => `${beside.left(`${root}/state/home/.local/share/opencode/${beside.file}`, root)}; ${reportIn(raw)}`)
+      yield* openCodeSessions(staged.root, ["ses_test"])
+      expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+      const completion = yield* completionOf(staged)
+      expect(completion).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+      expect(completion.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+      expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+        `Session export incomplete; native state retained in the run store: Error: ${notOpened(join(staged.root, "state/home/.local/share/opencode", beside.file))}\n`
+      )
+      expect(yield* isThere(join(staged.root, "state/opencode.snapshot.sqlite"))).toBe(false)
+    }), 30_000)
+}
+
+const SESSION_DATABASE = "state/home/.local/share/opencode/opencode.db"
+
+const openCodeRunThatExports = (behaviour: (place: { readonly root: string; readonly raw: string }) => string) =>
+  stagedRun({ afterVersion: (place) => `if [ "$1" = "export" ]; then echo "{\\"id\\":\\"$2\\"}"; exit 0; fi\ncat >/dev/null\n${SESSION}\n${behaviour(place)}` })
+
+for (const end of PIPE_ENDS) {
+  live(`a named pipe that takes the place of the session database of OpenCode after the worker looked at the path (${end}) is not waited for: the sessions are not exported, and the worker completes`, () =>
+    Effect.gen(function*() {
+      const staged = yield* openCodeRunThatExports(({ root, raw }) =>
+        `mv '${root}/${SESSION_DATABASE}' '${root}/moved.db'; ${pipeAt(`${root}/${SESSION_DATABASE}`, root, end)}; ${reportIn(raw)}`
+      )
+      yield* openCodeSessions(staged.root, ["ses_test"])
+      const database = join(staged.root, SESSION_DATABASE)
+      yield* openersAreReleasedAtTheEnd(database)
+      const entry = [ENTRY_WHERE_ONE_PATH_LOOKS_REGULAR, "--looked-at", database, "--seen-as", join(staged.root, "moved.db")]
+      expect(yield* workerProcessOn(staged, entry)).toEqual(ENDED_BY_ITSELF)
+      const completion = yield* completionOf(staged)
+      expect(completion).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+      expect(completion.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+      expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+        `Session export incomplete; native state retained in the run store: Error: ${notOpened(database)}\n`
+      )
+      expect(yield* isThere(join(staged.root, "state/opencode.snapshot.sqlite"))).toBe(false)
+      if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+    }), 30_000)
+}
+
+for (const end of PIPE_ENDS) {
+  live(`a named pipe that takes the place of raw/report.md after the worker looked at the path (${end}) is not waited for: the run has no report, and the worker completes`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* stagedRun({
+        afterVersion: ({ root, raw }) => `cat >/dev/null\necho '# Report' > '${root}/moved.md'; ${pipeAt(`${raw}/report.md`, root, end)}`
+      })
+      const report = join(staged.raw, "report.md")
+      yield* openersAreReleasedAtTheEnd(report)
+      const entry = [ENTRY_WHERE_ONE_PATH_LOOKS_REGULAR, "--looked-at", report, "--seen-as", join(staged.root, "moved.md")]
+      expect(yield* workerProcessOn(staged, entry)).toEqual(ENDED_BY_ITSELF)
+      expect(yield* completionOf(staged)).toMatchObject({ state: "finished", status: "failed", end: "completed", error: "report.md is missing or empty" })
+      expect((yield* fs.lstat(report)).type).toBe("FIFO")
+      if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+    }), 30_000)
+}
+
+live("a named pipe at the shared memory file beside the session database of OpenCode is never opened: the sessions are exported, and the worker completes", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRunThatExports(({ root, raw }) => `${pipeAt(`${root}/${SESSION_DATABASE}-shm`, root, "no-other-end")}; ${reportIn(raw)}`)
+    yield* openCodeSessions(staged.root, ["ses_test"])
+    expect(yield* workerProcessOn(staged)).toEqual(ENDED_BY_ITSELF)
+    const completion = yield* completionOf(staged)
+    expect(completion).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(completion.omitted).toEqual([])
+    expect(yield* textOf(join(staged.raw, "sessions/ses_test.json"))).toBe('{"id":"ses_test"}\n')
+    expect((yield* fs.lstat(join(staged.root, `${SESSION_DATABASE}-shm`))).type).toBe("FIFO")
+  }), 30_000)
+
+live("the sessions of OpenCode are read from a copy that only the worker can reach: a session that is still in the write-ahead log is exported, the snapshot holds it, and the copy is removed", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRunThatExports(({ raw }) => reportIn(raw))
+    const database = join(staged.root, SESSION_DATABASE)
+    const writing = join(staged.root, "writing.db")
+    yield* fs.makeDirectory(dirname(database), { recursive: true })
+    const open = new Database(writing)
+    yield* Effect.addFinalizer(() => Effect.sync(() => open.close()))
+    open.exec("PRAGMA journal_mode = WAL; CREATE TABLE session (id TEXT); CREATE TABLE part (data TEXT); INSERT INTO session (id) VALUES ('ses_in_the_log')")
+    yield* fs.copyFile(writing, database)
+    yield* fs.copyFile(`${writing}-wal`, `${database}-wal`)
+    const before = yield* fs.readFile(database)
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toEqual([])
+    expect(yield* textOf(join(staged.raw, "sessions/ses_in_the_log.json"))).toBe('{"id":"ses_in_the_log"}\n')
+    expect((yield* fs.readDirectory(join(staged.root, "state"))).sort()).toEqual(["home", "opencode.snapshot.sqlite"])
+    expect(yield* fs.readFile(database)).toEqual(before)
+    expect((yield* fs.readDirectory(dirname(database))).sort()).toEqual(["opencode.db", "opencode.db-wal"])
+    const snapshot = new Database(join(staged.root, "state/opencode.snapshot.sqlite"), { readonly: true })
+    yield* Effect.addFinalizer(() => Effect.sync(() => snapshot.close()))
+    expect(snapshot.query("SELECT id FROM session").all()).toEqual([{ id: "ses_in_the_log" }])
+  }), 20_000)
+
+const notExportedBecause = (sentence: string): string => `Session export incomplete; native state retained in the run store: Error: ${sentence}\n`
+
+live("a session database of OpenCode above 1024 MiB is not copied: the sessions are not exported, no copy is left in the run store, and the worker completes", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRunThatExports(({ root, raw }) => `truncate -s 1073741825 '${root}/${SESSION_DATABASE}'; ${reportIn(raw)}`)
+    yield* fs.makeDirectory(dirname(join(staged.root, SESSION_DATABASE)), { recursive: true })
+    const record = yield* workerOn(staged)
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      notExportedBecause(`Refused to copy a file of the session database above 1024 MiB: ${join(staged.root, SESSION_DATABASE)}`)
+    )
+    expect(yield* fs.readDirectory(join(staged.root, "state"))).toEqual(["home"])
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+const whereTimePassesAtEachReadOf = (path: string, passes: Effect.Effect<void>): Layer.Layer<FileSystem.FileSystem> =>
+  Layer.provide(
+    Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (files) => ({
+        ...files,
+        open: (opened: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) =>
+          opened !== path ? files.open(opened, options) : Effect.map(files.open(opened, options), (file): FileSystem.File => ({
+            [FileSystem.FileTypeId]: FileSystem.FileTypeId,
+            stat: file.stat,
+            sync: file.sync,
+            seek: (offset, from) => file.seek(offset, from),
+            read: (buffer, read) => file.read(buffer, read),
+            readAlloc: (size, read) => Effect.andThen(passes, file.readAlloc(size, read)),
+            truncate: (length) => file.truncate(length),
+            write: (buffer) => file.write(buffer),
+            writeAll: (buffer) => file.writeAll(buffer)
+          }))
+      }))
+    ),
+    BunFileSystem.layer
+  )
+
+timed("the copy of the session database of OpenCode has 10 seconds: a copy that does not end by then is stopped, the sessions are not exported, no copy is left in the run store, and the worker completes", () =>
+  Effect.gen(function*() {
+    const time = yield* TestTime
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* openCodeRunThatExports(({ raw }) => reportIn(raw))
+    yield* openCodeSessions(staged.root, ["ses_test"])
+    const database = join(staged.root, SESSION_DATABASE)
+    const record = yield* workerOn(staged, { files: whereTimePassesAtEachReadOf(database, time.advance("10 seconds")) })
+    expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
+    expect(record.omitted).toEqual(SESSIONS_NOT_EXPORTED)
+    expect(yield* textOf(join(staged.raw, "worker.log"))).toContain(
+      notExportedBecause(`The copy of the session database did not end in 10 seconds and was stopped: ${database}`)
+    )
+    expect(yield* fs.readDirectory(join(staged.root, "state"))).toEqual(["home"])
+    expect(yield* completionOf(staged)).toEqual(record)
+  }), 20_000)
+
+const whereOnePathLooksLikeAFile = (path: string, regular: string): Layer.Layer<FileSystem.FileSystem> =>
+  Layer.provide(
+    Layer.effect(FileSystem.FileSystem, Effect.map(FileSystem.FileSystem, (files) => ({ ...files, lstat: (looked: string) => files.lstat(reaches(looked, path) ? regular : looked) }))),
+    BunFileSystem.layer
+  )
+
+const openersAreReleasedAtTheEnd = (pipe: string) =>
+  Effect.addFinalizer(() => Effect.ignore(Effect.scoped(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.open(pipe, { flag: "r+" })))))
+
+for (const end of PIPE_ENDS) {
+  live(`a named pipe that takes the place of raw/transcript.jsonl after the worker looked at the path (${end}) is opened without a wait and refused by its type`, () =>
+    Effect.gen(function*() {
+      const staged = yield* openCodeRun(({ root, raw }) => `if [[ "$*" != *"--session"* ]]; then ${pipeAt(`${raw}/transcript.jsonl`, root, end)}; fi`)
+      const transcript = join(staged.raw, "transcript.jsonl")
+      yield* holderIsStoppedAtTheEnd(staged.root)
+      yield* openersAreReleasedAtTheEnd(transcript)
+      const worker = workerOn(staged, { files: whereOnePathLooksLikeAFile(transcript, join(staged.root, "job.json")) })
+      const record = yield* Effect.timeoutOption(worker, WORKER_PROCESS_LIMIT_MS)
+      expect(Option.map(record, (ended) => ended.error)).toEqual(Option.some(notOpened(transcript)))
+      if (end === "held-open") expect(yield* textOf(join(staged.root, "received"))).toBe("")
+    }), 30_000)
+}
+
+const whereTheFirstOpenNeverReturns = (path: string): Layer.Layer<FileSystem.FileSystem> => {
+  const opens = { count: 0 }
+  return Layer.provide(
+    Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (files) => ({
+        ...files,
+        open: (opened: string, options?: Parameters<FileSystem.FileSystem["open"]>[1]) =>
+          reaches(opened, path) && opens.count++ === 0 ? Effect.uninterruptible(Effect.never) : files.open(opened, options)
+      }))
+    ),
+    BunFileSystem.layer
+  )
+}
+
+live("a log line that waits does not keep the worker from its exit at the end of the grace period: the exit follows about one second later", () =>
+  Effect.gen(function*() {
+    const staged = yield* stagedRun({ afterVersion: ({ root }) => `cat >/dev/null\n${SESSION}\ntrap 'sleep 3; exit 0' TERM\n: > '${root}/ready'\nsleep 20 & wait` })
+    const received = yield* Deferred.make<StopSignal>()
+    const exits: Array<{ readonly code: number; readonly afterMs: number }> = []
+    const asked = { at: 0 }
+    const worker = yield* Effect.forkChild(
+      workerOn(staged, {
+        stop: stopOn(received),
+        limits: { grace: 300, exit: (code) => exits.push({ code, afterMs: performance.now() - asked.at }) },
+        files: whereTheFirstOpenNeverReturns(join(staged.raw, "worker.log"))
+      })
+    )
+    yield* untilThere(join(staged.root, "ready"))
+    asked.at = performance.now()
+    yield* Deferred.succeed(received, "SIGTERM")
+    const record = yield* Fiber.join(worker)
+    expect(exits.map((exit) => exit.code)).toEqual([1])
+    expect(exits[0]?.afterMs).toBeGreaterThanOrEqual(1300)
+    expect(exits[0]?.afterMs).toBeLessThan(2300)
+    expect(record).toMatchObject({ state: "finished", end: "cancelled" })
+  }), 20_000)

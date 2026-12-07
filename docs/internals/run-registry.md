@@ -11,7 +11,9 @@ The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` h
 - `list` ignores a name in the registry that is no run ID. A file with the name of a run fails the list.
 - `list` skips a run directory that has no record. A launch or a `recover` is then between the making of the directory and the first write.
 - `list` returns the newest run first, by `created_at`. Of two runs with the same time, the one with the larger ID is first.
-- One record that cannot be read as a record fails `list` for the whole workspace.
+- `list` leaves out a record that cannot be read as a record: one that is a symbolic link, that is not JSON, or that does not pass the check of a record. For each one it writes one line to standard error, `Run <id>: the record cannot be read (<sentence of the failure>). The list does not show this run.`, with the secrets of the environment redacted, and the other runs are listed. The registry writes the line itself, so every caller of `list` gets it. The `list` command is the only caller: `watch` reads the records on its own and has its own line for such a record. The JSON object of the `list` command has no field for these records, and its exit code is 0.
+- A record that the file system refuses to give, for example for missing rights, fails `list` in the words of the system.
+- `list` goes through the entries of the registry in the order of their names, compared as JavaScript compares strings (by UTF-16 code unit, without a locale), and not in the order in which the file system lists the directory. The lines for records that cannot be read are in that order. Of two entries that fail the list, the list fails with the sentence of the one whose name is first, on every file system.
 
 ## The check of a record
 
@@ -32,7 +34,7 @@ The run registry of a workspace is the directory `<home>/runs`. `src/store.ts` h
 
 - A run has two locks. Both are directories that `proper-lockfile` makes in the run directory: `registry.lock` and `operation.lock`. Every Ultrafuzz process that works on the workspace uses these names and this protocol, also a process of another version, so they cannot change.
 - The registry lock is held for one write or one update. A waiter tries 51 times with 20 ms between the tries, and then fails with `RunBusy`.
-- The operation lock is held for one long operation on a run: `status`, `collect`, `publish` and `recover`. It lets only one command at a time observe, collect and publish a run. A waiter tries 121 times with 250 ms between the tries, which is 30 seconds, and then fails with `RunBusy`.
+- The operation lock is held for one long operation on a run: `status`, `collect`, `publish`, `recover` and the removal of the store by a cleanup pass. It lets only one command at a time observe, collect, publish or clean up a run. A waiter tries 121 times with 250 ms between the tries, which is 30 seconds, and then fails with `RunBusy`.
 - The two locks are separate so that a record can be updated while a long operation runs. `launch` and `cancel` take only the registry lock.
 - The locks are not re-entrant. A second `operation` on the same run in one process waits for the first one.
 - `operation` fails with `RunNotFound` for a run that the registry does not have, and leaves no directory behind. `operationOnNewRun` makes the run directory first. Only `recover` uses it, because it works on a run that has no local record yet.
