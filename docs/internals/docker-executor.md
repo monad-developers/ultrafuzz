@@ -67,7 +67,7 @@ The Docker executor runs one container and one named volume for each run, throug
 
 ## Unpacking an archive: `src/docker-archive.ts`
 
-- Every entry must be the copied file or directory, or lie below it. Another entry fails the whole read, and so does every entry that the tar library would skip with a warning, such as a path with `..`. The tar library stops at the first entry that fails, and it writes no entry after that one.
+- Every entry must be the copied file or directory, or lie below it. Another entry fails the whole read, and so does every entry that the tar library would skip with a warning, such as a path with `..`. The tar library stops reading at the first entry that it refuses, such as a path with `..` or a damaged header. An entry that was already read can still be written, also after an entry that fails later, so the destination can hold a part of the archive when the read fails. Nothing is written outside the destination.
 - The first block of zeros is the end of an archive. The tar library does not read what follows it.
 - Docker does not compress the archive. The tar library reads a compressed archive all the same, and it stops at one whose content is more than 1,000 times as large as the file. This limit is the default of the library, and the executor does not change it.
 - Only regular files and directories are written, with mode 0644 and 0755 and the current user as owner. Modes and owners of the store are not kept.
