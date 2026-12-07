@@ -305,9 +305,61 @@ const eventsByLine = (onEvent: (event: HarnessEvent) => void) => {
   }
 }
 
+const LAST_LINE_KEPT_CHARACTERS = 16_384
+const LAST_LINE_IN_AN_ERROR_CHARACTERS = 500
+
+interface KeptLine {
+  readonly text: string
+  readonly cut: boolean
+}
+
+const NO_LINE: KeptLine = { text: "", cut: false }
+
+const lastNonemptyLine = () => {
+  const decoder = new StringDecoder("utf8")
+  const line = { open: "", cut: false, last: NO_LINE }
+  const extend = (text: string): void => {
+    const whole = line.open + text
+    line.cut ||= whole.length > LAST_LINE_KEPT_CHARACTERS
+    line.open = whole.slice(0, LAST_LINE_KEPT_CHARACTERS)
+  }
+  const close = (): void => {
+    const text = line.open.trim()
+    if (text) line.last = { text, cut: line.cut }
+    line.open = ""
+    line.cut = false
+  }
+  return {
+    chunk: (chunk: Uint8Array): void => {
+      const [first = "", ...next] = decoder.write(chunk).split("\n")
+      extend(first)
+      for (const start of next) {
+        close()
+        extend(start)
+      }
+    },
+    end: (): KeptLine => {
+      extend(decoder.end())
+      close()
+      return line.last
+    }
+  }
+}
+
 interface InvocationResult {
   readonly code: number | null
   readonly timedOut: boolean
+  readonly lastLine: KeptLine
+}
+
+const MISSING_REPORT = "report.md is missing or empty"
+
+const missingReport = (lastCall: InvocationResult | undefined, key: string): string => {
+  if (lastCall === undefined || lastCall.code === null || lastCall.code === 0) return MISSING_REPORT
+  const line = lastCall.lastLine.cut ? "" : redactText(lastCall.lastLine.text, [key]).text
+  const length = Math.min(line.length, LAST_LINE_IN_AN_ERROR_CHARACTERS)
+  const said = line.slice(0, endsWithHighSurrogate(line, length) ? length - 1 : length)
+  return `${MISSING_REPORT}. Harness exited with code ${lastCall.code}${said ? `: ${said}` : ""}`
 }
 
 const endOf = (result: InvocationResult): HarnessEnd => result.timedOut ? "timeout" : result.code === 0 ? "completed" : "error"
@@ -339,7 +391,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
 
   const stop: { requestedAt: number | undefined } = { requestedAt: undefined }
   const running: { harness: Handle | undefined } = { harness: undefined }
-  const reached: { plan: Deadlines | undefined; context: HarnessContext | undefined } = { plan: undefined, context: undefined }
+  const reached: { plan: Deadlines | undefined; context: HarnessContext | undefined; lastCall: InvocationResult | undefined } = { plan: undefined, context: undefined, lastCall: undefined }
   const events: Array<HarnessEvent> = []
   const baseline = new Map<string, string>()
   const stopRequested = (): boolean => stop.requestedAt !== undefined
@@ -416,7 +468,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   }) {
     const { context, cutoff } = call
     const startedAt = yield* Clock.currentTimeMillis
-    if (startedAt >= cutoff || stopRequested()) return { code: null, timedOut: startedAt >= cutoff } satisfies InvocationResult
+    if (startedAt >= cutoff || stopRequested()) return { code: null, timedOut: startedAt >= cutoff, lastLine: NO_LINE } satisfies InvocationResult
     const logsOpenedBeforeSpawn = yield* Effect.all(
       { transcript: openAppendRefusingLinks(join(context.raw, "transcript.jsonl")), errors: openAppendRefusingLinks(join(context.raw, "stderr.log")) },
       { concurrency: 1 }
@@ -456,17 +508,23 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
       record.session_id ??= sessionFromEvent(record.harness.name, event)
       if (isAccountingEvent(event)) events.push(event)
     })
+    const said = { output: lastNonemptyLine(), errors: lastNonemptyLine() }
+    const eventsAndLastLine = (chunk: Uint8Array): void => {
+      lines.chunk(chunk)
+      said.output.chunk(chunk)
+    }
     yield* Effect.all(
       [
-        redactedInto(harness.stdout, { file: logsOpenedBeforeSpawn.transcript, key: context.key, onRedaction, onChunk: lines.chunk }),
-        redactedInto(harness.stderr, { file: logsOpenedBeforeSpawn.errors, key: context.key, onRedaction, onChunk: () => {} })
+        redactedInto(harness.stdout, { file: logsOpenedBeforeSpawn.transcript, key: context.key, onRedaction, onChunk: eventsAndLastLine }),
+        redactedInto(harness.stderr, { file: logsOpenedBeforeSpawn.errors, key: context.key, onRedaction, onChunk: said.errors.chunk })
       ],
       { concurrency: "unbounded" }
     ).pipe(Effect.mapError((failure) => failure._tag === "PipeError" ? failed(failure.reason) : failure))
     const ending = yield* harness.closed
     yield* Fiber.join(endGroupAfterLeadExit)
     lines.end()
-    return { code: exitCode(ending), timedOut: watched.timedOut } satisfies InvocationResult
+    const lastOfErrors = said.errors.end()
+    return { code: exitCode(ending), timedOut: watched.timedOut, lastLine: lastOfErrors.text ? lastOfErrors : said.output.end() } satisfies InvocationResult
   }, Effect.scoped)
 
   const firstCallAndOneContinuation = Effect.gen(function*() {
@@ -518,12 +576,17 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* fs.writeFileString(join(raw, "transcript.jsonl"), "")
     yield* fs.writeFileString(join(raw, "stderr.log"), "")
     const first = yield* invoke({ context, prompt, cutoff: plan.initial })
+    reached.lastCall = first
     record.exit_code = first.code
     record.end = stopRequested() ? "cancelled" : endOf(first)
     const firstCallOutcome = { initial_end: endOf(first), initial_exit_code: first.code }
     const usableMinutes = (plan.continuation - (yield* Clock.currentTimeMillis)) / MINUTE_MS
     const sessionId = record.session_id
-    if ((yield* nonemptyReport(report)) || !sessionId || stopRequested() || usableMinutes < SHORTEST_USEFUL_CONTINUATION_MINUTES) return
+    if (yield* nonemptyReport(report)) return
+    if (stopRequested() || !sessionId || usableMinutes < SHORTEST_USEFUL_CONTINUATION_MINUTES) {
+      record.continuation_skipped = stopRequested() ? "cancelled" : !sessionId ? "no-session" : "insufficient-time"
+      return
+    }
     const message =
       `Continue. Your run stopped before report.md was written. About ${Math.floor(usableMinutes)} minutes remain. Subagents that were running when you stopped may have been stopped; rerun any whose results you do not have. Finish the task as originally instructed and write report.md before time runs out. report.md must be a regular file with the report text, not a link to another file.`
     const continuation: Continuation = { trigger: "missing-report", sent_at: yield* nowIso, minutes_left: Math.floor(usableMinutes), exit_code: null, report_after: false, ...firstCallOutcome }
@@ -531,6 +594,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     yield* fs.writeFileString(join(raw, "continuation.txt"), message)
     yield* saveRecord
     const second = yield* invoke({ context, prompt: message, cutoff: plan.continuation, sessionId })
+    reached.lastCall = second
     record.exit_code = second.code
     record.end = stopRequested() ? "cancelled" : endOf(second)
     continuation.exit_code = second.code
@@ -693,7 +757,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (stopRequested()) record.end = "cancelled"
     record.finished_at = yield* nowIso
     record.last_observed_at = yield* nowIso
-    if (!(yield* nonemptyReport(report)) && !record.error) record.error = "report.md is missing or empty"
+    if (!(yield* nonemptyReport(report)) && !record.error) record.error = missingReport(reached.lastCall, key)
     yield* redactOutputs(currentExportDeadline)
     const sanitized = redactedCopy(record, key)
     if (!isTrustedAsRunRecord(sanitized)) return yield* Effect.die(new Error("The redacted run record is not a run record."))

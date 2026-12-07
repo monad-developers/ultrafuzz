@@ -40,6 +40,7 @@ export const runDetailLines = (run: RunRecord): string => {
   return [
     summaryLine(run),
     ...(run.error ? [`Error: ${run.error}`] : []),
+    ...(run.continuation_skipped ? [`Continuation skipped: ${run.continuation_skipped}`] : []),
     ...collectedLine(run),
     ...(run.collection.state === "failed" ? [`Collection failed: ${run.collection.error ?? "unknown error"}`] : []),
     ...(run.publication.pr_url ? [`Results PR: ${run.publication.pr_url}`] : []),

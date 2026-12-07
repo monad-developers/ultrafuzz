@@ -379,6 +379,25 @@ live("the real command line ends a command that an open request holds, with its 
     }
   }), 60_000)
 
+live("status and wait show in one line why a run without a report got no continuation, and the JSON line has no new field beside the record", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const withoutReport = { status: "failed", error: "report.md is missing or empty", collection: { state: "collected", path: packageOf(home), report: null } } as const
+    yield* settledRun(home, withoutReport)
+    const fieldsBefore = Object.keys(JSON.parse((yield* cli(home, "status", id, "--json")).out))
+    yield* settledRun(home, { ...withoutReport, continuation_skipped: "no-session" })
+    for (const command of ["status", "wait"]) {
+      expect(yield* cli(home, command, id)).toEqual({
+        code: 0,
+        err: "",
+        out: `${id}  baseline  failed (completed)\nError: report.md is missing or empty\nContinuation skipped: no-session\nNo report was produced. Collected evidence: ${packageOf(home)}\n`
+      })
+    }
+    const line = JSON.parse((yield* cli(home, "status", id, "--json")).out)
+    expect(Object.keys(line)).toEqual(fieldsBefore)
+    expect(line.run.continuation_skipped).toBe("no-session")
+  }))
+
 live("a run that failed before it started shows its cause and does not fail status, wait or collect", () =>
   Effect.gen(function*() {
     const home = yield* workspace

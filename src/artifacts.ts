@@ -1,15 +1,11 @@
 import { dirname, join, resolve } from "node:path"
 import { gzipSync } from "node:zlib"
 import { Effect, Exit, FileSystem, Option, Schema } from "effect"
-import { stringify } from "yaml"
-import { BYTES_PER_MEBIBYTE, failInSystemWords, isInside, isText, TREE_REMOVAL_LIMIT } from "./files"
+import { Document, isScalar, parse, Scalar, stringify } from "yaml"
+import { failInSystemWords, isInside, isText, TREE_REMOVAL_LIMIT } from "./files"
 import { OWNERSHIP_MANIFEST } from "./publish"
 import { asBuffer, eachOutputInNameOrder, gunzipped, isRedactionTemporary, type OutputEntry, redactText } from "./redaction"
 import type { RunRecord } from "./types"
-
-const COMPRESS_TEXT_ABOVE_BYTES = 10 * BYTES_PER_MEBIBYTE
-const FILE_LIMIT_BYTES = 50 * BYTES_PER_MEBIBYTE
-const RUN_LIMIT_BYTES = 200 * BYTES_PER_MEBIBYTE
 
 class PackagingFailed extends Schema.TaggedError<PackagingFailed>()("PackagingFailed", { message: Schema.String }) {}
 
@@ -33,23 +29,22 @@ const reasonToExclude = (path: string): string | null => {
   return null
 }
 
-type Priority = "mandatory" | "optional" | "workspace"
-
-interface Staged {
-  readonly path: string
-  readonly output: string
-  readonly size: number
-  readonly priority: Priority
-}
-
-const priorityOf = (path: string): Priority => isMandatory(path) ? "mandatory" : isWorkspaceMaterial(path) ? "workspace" : "optional"
-
-const workspaceFirstThenLargest = (a: Staged, b: Staged): number =>
-  Number(b.priority === "workspace") - Number(a.priority === "workspace") || b.size - a.size
-
 const executionFields = (record: RunRecord) => {
   const { publication: _publication, collection: _collection, last_observed_at: _observed, usage: _usage, ...execution } = record
   return execution
+}
+
+const PROMPT_FILE = "prompt.txt"
+
+const yamlWithExactPrompt = (fields: object): string => {
+  const document = new Document(fields)
+  const prompt = document.get("prompt", true)
+  if (!isScalar(prompt)) return document.toString()
+  prompt.type = Scalar.BLOCK_LITERAL
+  const literal = document.toString()
+  if (parse(literal).prompt === prompt.value) return literal
+  prompt.type = Scalar.QUOTE_DOUBLE
+  return document.toString()
 }
 
 export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(function*(request: {
@@ -85,8 +80,9 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
     forget(safe)
     omitted.push({ path: safe, reason })
   }
-  const staged: Array<Staged> = []
+  const packagedPaths = new Set<string>()
   const found = { redactions: 0 }
+  const inline: { prompt: Option.Option<{ readonly text: string; readonly count: number }> } = { prompt: Option.none() }
 
   const leaveOutOrRefuse = (path: string, reason: { readonly whenMandatory: string; readonly whenOptional: string }) =>
     isMandatory(path) ? Effect.fail(refusedArtifact(path, reason.whenMandatory)) : Effect.sync(() => omit(path, reason.whenOptional))
@@ -106,49 +102,30 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
     if (!isText(content.value)) return yield* leaveOutOrRefuse(entry.path, { whenMandatory: "not valid UTF-8 text", whenOptional: "binary artifact excluded" })
     const sanitized = redactText(content.value.toString("utf8"), secrets)
     found.redactions += sanitized.count
+    if (entry.path === PROMPT_FILE) inline.prompt = Option.some(sanitized)
     const text = Buffer.from(sanitized.text)
-    const compressed = arrivedCompressed || text.length > COMPRESS_TEXT_ABOVE_BYTES
-    const output = compressed && !arrivedCompressed ? `${safeName.text}.gz` : safeName.text
-    const bytes = compressed ? gzipSync(text) : text
-    if (bytes.length > FILE_LIMIT_BYTES) {
-      return yield* leaveOutOrRefuse(entry.path, { whenMandatory: "exceeds the 50 MiB file limit after compression", whenOptional: "exceeds 50 MiB after compression" })
-    }
-    if (staged.some((earlier) => earlier.output === output)) return yield* refusedArtifact(entry.path, `compressed path collides with ${output}`)
+    const output = safeName.text
+    if (packagedPaths.has(output)) return yield* refusedArtifact(entry.path, `compressed path collides with ${output}`)
+    packagedPaths.add(output)
     yield* fs.makeDirectory(dirname(join(stage, output)), { recursive: true })
-    yield* fs.writeFile(join(stage, output), bytes, { mode: 0o600 })
-    staged.push({ path: entry.path, output, size: bytes.length, priority: priorityOf(entry.path) })
+    yield* fs.writeFile(join(stage, output), arrivedCompressed ? gzipSync(text) : text, { mode: 0o600 })
   })
 
   yield* eachOutputInNameOrder(source, (entry) => Effect.as(stageOne(entry), "continue"))
 
-  const trimmable = staged.filter((candidate) => candidate.priority !== "mandatory").sort(workspaceFirstThenLargest)
-  const execution = executionFields(record)
-  const metadata = () => {
-    omitted.sort((a, b) => a.path.localeCompare(b.path))
-    const before = (record.redactions ?? 0) + found.redactions
-    const preliminary = redactText(stringify({ ...execution, omitted, redactions: before }), secrets)
-    const usage = redactText(stringify(record.usage), secrets)
-    const run = redactText(stringify({ ...execution, omitted, redactions: before + preliminary.count + usage.count }), secrets)
-    return { run, usage, size: Buffer.byteLength(run.text) + Buffer.byteLength(usage.text) }
-  }
-  const sizes = { total: staged.reduce((sum, candidate) => sum + candidate.size, 0) }
-  for (;;) {
-    const { run, usage, size } = metadata()
-    if (size > FILE_LIMIT_BYTES) return yield* refusedArtifact("run.yml / usage.yml", "metadata exceeds the 50 MiB file limit")
-    if (sizes.total + size <= RUN_LIMIT_BYTES) {
-      found.redactions += run.count + usage.count
-      yield* fs.writeFileString(join(stage, "run.yml"), run.text, { mode: 0o600 })
-      yield* fs.writeFileString(join(stage, "usage.yml"), usage.text, { mode: 0o600 })
-      break
-    }
-    const leastValuable = trimmable.shift()
-    if (leastValuable === undefined) {
-      return yield* refusedArtifact("report, transcripts and run metadata", "exceed the 200 MiB run limit together")
-    }
-    yield* fs.remove(join(stage, leastValuable.output))
-    sizes.total -= leastValuable.size
-    omit(leastValuable.path, "trimmed to fit the 200 MiB run limit")
-  }
+  omitted.sort((a, b) => a.path.localeCompare(b.path))
+  const promptFields = Option.match(inline.prompt, {
+    onNone: () => ({}),
+    onSome: ({ text, count }) => ({ prompt: text, ...(count > 0 ? { prompt_redactions: count } : {}) })
+  })
+  const runFields = { ...executionFields(record), ...promptFields, omitted }
+  const before = (record.redactions ?? 0) + found.redactions
+  const preliminary = redactText(yamlWithExactPrompt({ ...runFields, redactions: before }), secrets)
+  const usage = redactText(stringify(record.usage), secrets)
+  const run = redactText(yamlWithExactPrompt({ ...runFields, redactions: before + preliminary.count + usage.count }), secrets)
+  found.redactions += run.count + usage.count
+  yield* fs.writeFileString(join(stage, "run.yml"), run.text, { mode: 0o600 })
+  yield* fs.writeFileString(join(stage, "usage.yml"), usage.text, { mode: 0o600 })
   yield* Effect.uninterruptible(Effect.andThen(fs.remove(destination, { recursive: true, force: true }), fs.rename(stage, destination)))
   return { omitted, redactions: found.redactions }
 }, failInSystemWords, Effect.scoped)

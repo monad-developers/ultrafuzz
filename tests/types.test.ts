@@ -73,6 +73,12 @@ test("an optional field may hold undefined, as the record of a launch does for a
   expect(isRunRecord(launched)).toBe(true)
 })
 
+test("a record can say why a run without a report got no continuation, in one of three words, and a record without the key is a record", () => {
+  for (const reason of ["no-session", "cancelled", "insufficient-time"]) expect(isRunRecord({ ...record(), continuation_skipped: reason })).toBe(true)
+  for (const other of ["no-report", "", null, true]) expect(isRunRecord({ ...record(), continuation_skipped: other })).toBe(false)
+  expect(["continuation_skipped" in record(), isRunRecord(record())]).toEqual([false, true])
+})
+
 test("a value with a wrong or missing field is no run record", () => {
   const { executor: _executor, ...withoutExecutor } = record()
   const { usage: _usage, ...withoutUsage } = record()
