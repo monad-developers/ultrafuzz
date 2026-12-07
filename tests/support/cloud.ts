@@ -315,7 +315,7 @@ export const engineOnCloud = Effect.fn("engineOnCloud")(function*(options: Works
   const built = yield* Layer.build(engines)
   const reconciler = Context.get(built, RunReconciler)
   const statusCalls = { answer: reconciler.status }
-  const answering = RunReconciler.of({ collect: reconciler.collect, status: (id) => Effect.suspend(() => statusCalls.answer(id)) })
+  const answering = RunReconciler.of({ collect: reconciler.collect, publish: reconciler.publish, status: (id) => Effect.suspend(() => statusCalls.answer(id)) })
   const overAnswers = yield* Layer.build(Layer.provide(Engine.layerOverReconciler, Layer.succeedContext(Context.add(built, RunReconciler, answering))))
   const engine = Context.get(overAnswers, Engine)
   const launch = (request: LaunchOptions) =>

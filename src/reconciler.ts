@@ -57,6 +57,11 @@ export const endedWithNothingOnExecutor = (
 
 const neverReachedExecutor = (record: RunRecord): boolean => record.collection.state === "collected" && !record.collection.path
 
+const withPublicationOn = (repository: string) => (current: RunRecord): RunRecord => ({
+  ...current,
+  publication: { ...current.publication, state: current.publication.state === "disabled" ? "pending" : current.publication.state, repository }
+})
+
 const isFinalWithCompletionRecord = (record: RunRecord): boolean => record.state === "finished" && !record.unrecorded
 
 const transcriptWasOmitted = (omitted: ReadonlyArray<OmittedOutput>): boolean => omitted.some((item) => WORKER_TRANSCRIPT.test(item.path))
@@ -197,6 +202,10 @@ const reconcile = (state: {
 export class RunReconciler extends Context.Service<RunReconciler, {
   readonly status: (id: string) => Effect.Effect<RunRecord, StatusFailure>
   readonly collect: (request: { readonly id: string; readonly downloadAgain: boolean }) => Effect.Effect<RunRecord, StatusFailure>
+  readonly publish: (request: {
+    readonly id: string
+    readonly configuredResults: (source: string) => string | undefined
+  }) => Effect.Effect<RunRecord, StatusFailure>
 }>()("ultrafuzz/RunReconciler") {
   static readonly layer = Layer.effect(
     RunReconciler,
@@ -268,7 +277,11 @@ export class RunReconciler extends Context.Service<RunReconciler, {
           ? current
           : { ...current, status: draft.status, omitted: draft.omitted, collection: draft.collection, publication: draft.publication }
 
-      const collectLocked = Effect.fn("RunReconciler.collectLocked")(function*(request: { readonly id: string; readonly downloadAgain: boolean }) {
+      const collectLocked = Effect.fn("RunReconciler.collectLocked")(function*(request: {
+        readonly id: string
+        readonly downloadAgain: boolean
+        readonly publishAgain?: boolean
+      }) {
         const { id, downloadAgain } = request
         const draft = yield* registry.read(id)
         if (draft.state !== "finished" || neverReachedExecutor(draft)) return draft
@@ -276,7 +289,8 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         const artifacts = join(directory, "artifacts")
         const publish = draft.publication.state !== "disabled"
         const intactEarlierPackage = draft.collection.state === "collected" && (yield* files(isFile(join(artifacts, "run.yml"))))
-        if (!downloadAgain && intactEarlierPackage && (!publish || draft.publication.state === "published")) return draft
+        const nothingLeftToPublish = !publish || (draft.publication.state === "published" && !request.publishAgain)
+        if (!downloadAgain && intactEarlierPackage && nothingLeftToPublish) return draft
         return yield* Effect.uninterruptible(Effect.gen(function*() {
           const place = { collected: join(directory, "collected"), artifacts, stagedPrompt: join(directory, "staging/prompt.txt") }
           const packaged = downloadAgain || !intactEarlierPackage
@@ -385,7 +399,29 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         return observed
       }, Effect.scoped)
 
-      return RunReconciler.of({ status, collect })
+      const publish = Effect.fn("RunReconciler.publish")(function*(request: {
+        readonly id: string
+        readonly configuredResults: (source: string) => string | undefined
+      }) {
+        const { id } = request
+        yield* registry.operation(id)
+        const read = yield* registry.read(id)
+        const record = read.state === "finished" ? read : yield* statusLocked(id)
+        if (record.state !== "finished") return yield* new ReconcilerFailure({ message: `Run ${id} is still active. Publish it when it has ended.` })
+        if (neverReachedExecutor(record)) return yield* new ReconcilerFailure({ message: `Run ${id} did not start, so there is nothing to publish.` })
+        const observationTriedIt = read.state !== "finished" && record.publication.state !== "disabled" && record.publication.repository !== null
+        if (observationTriedIt) return record
+        const repository = record.publication.repository ?? request.configuredResults(record.source.repository)
+        if (!repository) {
+          return yield* new ReconcilerFailure({
+            message: `Run ${id} has no results repository. Set results_repository under the repository of this run in ultrafuzz.toml, and run publish again.`
+          })
+        }
+        yield* registry.update(id, withPublicationOn(repository))
+        return yield* collectLocked({ id, downloadAgain: false, publishAgain: true })
+      }, Effect.scoped)
+
+      return RunReconciler.of({ status, collect, publish })
     })
   )
 }

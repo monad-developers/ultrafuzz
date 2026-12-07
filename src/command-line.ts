@@ -7,6 +7,7 @@ import { init } from "./commands/init"
 import { launch } from "./commands/launch"
 import { list } from "./commands/list"
 import { profiles } from "./commands/profiles"
+import { publish } from "./commands/publish"
 import { recover } from "./commands/recover"
 import { Help, Home, Json, Version } from "./commands/shared"
 import { status } from "./commands/status"
@@ -19,7 +20,7 @@ const commandTree = Command.make("ultrafuzz").pipe(
   Command.withDescription(
     `ultrafuzz ${VERSION}: prompt-driven audits on Docker or Modal. Experimental release: live runs have completed only with OpenCode on Modal. The report of a run is collected to this machine: status, wait, watch, collect and list print its path.`
   ),
-  Command.withSubcommands([init, launch, list, status, wait, watch, collect, cancel, recover, profiles]),
+  Command.withSubcommands([init, launch, list, status, wait, watch, collect, publish, cancel, recover, profiles]),
   Command.withGlobalFlags([Version, Help, Home, Json])
 )
 
