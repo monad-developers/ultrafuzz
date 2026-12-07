@@ -7,11 +7,12 @@ class GitHubAnswerUnusable extends Schema.TaggedError<GitHubAnswerUnusable>()("G
 
 export type GitHubCliFailure = CommandFailed | GitHubAnswerUnusable
 
-const REPOSITORY_FIELDS = "isPrivate,defaultBranchRef"
+const REPOSITORY_FIELDS = "isPrivate,defaultBranchRef,nameWithOwner"
 
 const RepositoryAnswer = Schema.Struct({
   isPrivate: Schema.Boolean,
-  defaultBranchRef: Schema.NullOr(Schema.Struct({ name: Schema.String }))
+  defaultBranchRef: Schema.NullOr(Schema.Struct({ name: Schema.String })),
+  nameWithOwner: Schema.String
 })
 
 const PULL_REQUEST_FIELDS = "number,state,url,mergedAt,baseRefName"
@@ -31,6 +32,7 @@ const isPullRequestUrl = Schema.is(PullRequestUrl)
 interface Repository {
   readonly isPrivate: boolean
   readonly defaultBranch: string | undefined
+  readonly nameWithOwner: string
 }
 
 export interface PullRequest {
@@ -49,7 +51,8 @@ const nonEmpty = (text: string | undefined): string | undefined => text === "" ?
 
 const repositoryOf = (answer: typeof RepositoryAnswer.Type): Repository => ({
   isPrivate: answer.isPrivate,
-  defaultBranch: nonEmpty(answer.defaultBranchRef?.name)
+  defaultBranch: nonEmpty(answer.defaultBranchRef?.name),
+  nameWithOwner: answer.nameWithOwner
 })
 
 const statusOf = (answer: typeof PullRequestsAnswer.Type[number]): PullRequest["status"] => {

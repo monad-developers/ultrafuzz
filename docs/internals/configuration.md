@@ -32,7 +32,7 @@ A workspace is one directory with the configuration file, the profile catalog an
   5. `[docker]`, then `[modal]`. For each: it is a table, its unknown keys, `timeout_seconds` is a positive integer, `timeout_seconds` is in its range, `cpu`, `memory_mib`, `image`.
   6. The selected executor has a table.
   7. `repositories` is a table.
-  8. Each repository, in the order of the file. For each: its alias, it is a table, its unknown keys, `results_repository`, `url`, `scope`, `revision`.
+  8. Each repository, in the order of the file. For each: its alias, it is a table, its unknown keys, `results_repository`, `url`, `scope`, `revision`, then its `results_repository` is no audited repository.
   9. `openrouter.key_env`.
   10. The profile catalog is a real directory.
   11. `defaults.model`, `defaults.effort`, `defaults.audit_profile`, `modal.app`, `modal.environment`.
@@ -44,7 +44,10 @@ A workspace is one directory with the configuration file, the profile catalog an
 - A number must be finite and greater than zero. TOML can write `inf` and `nan`, and both are refused.
 - `timeout_seconds` is between 3600 and 86400. It covers the continuation and the export of the results.
 - An omitted `defaults.audit_profile` selects `v2/pareto`. The template of `init` names `v2/property-specification-collaborative`, so a new workspace uses that profile, and a file without the key uses Pareto.
-- `results_repository` can be a GitHub address. The prefix `https://github.com/`, then a final `.git`, then a final `/` are removed, and the rest must be `owner/name`.
+- `results_repository` can be a GitHub address. The prefix `https://github.com/`, then the final slashes, then a final `.git`, then the slashes before it are removed, and the rest must be `owner/name`. The final slashes go first, so an address that ends in `.git/` gives the name without `.git`. An address that ends in `/.git` gives the same name.
+- The `results_repository` of a table must not be the repository of the `url` of any table, its own or another. Of several such tables, the first in the order of the file is named. The fault is found in the parsed document and not in the decoded value, so it keeps its place in the order when a key that is checked later has a fault too.
+- Two addresses are the same repository when both have a GitHub identity and the identities are equal. `gitHubIdentity` in `src/config.ts` gives the identity: the owner and the name in lower case. It reads a plain `owner/name`, an `https`, `http` or `ssh` address of `github.com`, `www.github.com` or `ssh.github.com` with any port, any user information and a final dot of the host, and the form `git@github.com:owner/name`, each with or without a final `.git` and final slashes, in any letter case. Every other text has no identity: a local path, a `file:` address, an address on another host. The reading is wide on purpose, because an identity is only ever used to refuse. A plain `owner/name` is a GitHub repository here because the source staging reads it as one before it reads anything as a path.
+- The sentence of this fault prints the two values as the file has them. User information in the `url` other than the user `git` is left out, because it can be a credential. The address parser that gives the identity also decides what the user information is: it removes white space around the address, reads a scheme with any number of slashes and ends the user information at the last `@` before the host. An address that holds user information other than a lone `git` is printed in the normal form of that parser, without it.
 - `<home>/prompts` must be a real directory. A symbolic link there is refused.
 
 ## The loaded value

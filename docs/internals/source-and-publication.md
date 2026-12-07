@@ -37,7 +37,8 @@ Every `git` call starts with a fixed list of `-c` options. The caller cannot lea
 `gh repo view` and `gh pr list` are asked for named JSON fields, and a Schema decodes the answer.
 
 - An answer that is not JSON fails with the sentence of the JSON parser.
-- An answer that is JSON without the fields fails with `gh repo view did not return the fields that were asked for (...)`.
+- `gh repo view` is asked for `isPrivate`, `defaultBranchRef` and `nameWithOwner`. `nameWithOwner` is the name that GitHub has for the repository now, which differs from the name that was asked after a rename or a transfer.
+- An answer that is JSON without the fields fails with `gh repo view did not return the fields that were asked for (...)`. This holds for each field, so an answer without `nameWithOwner` is no answer and nothing is published.
 - A pull request is `merged` when its state is `MERGED` or when it has a merge time. Otherwise it is `closed` when its state is `CLOSED`, and `open` for every other state.
 - An empty name of the default branch and an empty base branch count as no branch.
 - The result of `gh pr create` is a value with three cases: created with a pull request address, answered without an address, or refused with what gh wrote. A refusal is not a failure of the call, because the publication first looks for a pull request that another collector opened.
@@ -86,7 +87,7 @@ The walk knows whether it copies a fresh clone or a directory of the host.
 
 ### Checks before the clone
 
-The record must name a results repository in the form `owner/name`, and its branch and directory must be `ultrafuzz/<run-id>` and `attempts/<label>/runs/<run-id>`. The repository must be private and must have a default branch. The package directory must not be a link. A failure of these checks is given whole.
+The record must name a results repository in the form `owner/name`, and its branch and directory must be `ultrafuzz/<run-id>` and `attempts/<label>/runs/<run-id>`. The results repository must not be the source of the run. This is checked two times with the GitHub identity of `src/config.ts` ([Workspace and configuration](configuration.md), "Loading"): first the name in the record against `source.repository` of the record, before `gh` is called, and then the `nameWithOwner` that `gh repo view` answers against the same source, before the privacy check. Both checks are in the publisher and not in the engine, because every attempt goes through the publisher: the first one, a retry, and the attempt for a recovered record, whose source and results repository come from the run store and not from the configuration. No second `gh` call resolves the source, because that call can fail for a reason that is no identity, for example a token that cannot read a private source. The repository must be private and must have a default branch. The package directory must not be a link. A failure of these checks is given whole.
 
 From the clone on, a failure keeps the last 3000 characters of its sentence, with secrets of the environment replaced. `ResultsMerged` is the exception: it is passed on as it is, because its sentence holds no text of git or gh and names only the run ID.
 

@@ -34,13 +34,23 @@ const loaded: ReadonlyArray<readonly [toml: string, config: string]> = [
     everyKey,
     `{"defaults":{"executor":"modal","harness":"codex","model":"m","effort":"high","audit_profile":"v2/stateful-fuzzing"},"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600,"image":"example/worker:1"},"modal":{"cpu":0.5,"memory_mib":2048,"timeout_seconds":86400,"image":"registry/worker:2","app":"ultrafuzz","environment":"main"},${key},"repositories":{"zeta":{"url":"https://github.com/example/zeta","results_repository":"example/results","scope":"contracts/","revision":"v1.2.3"},"alpha":{"url":"https://github.com/example/alpha"}}}`
   ],
-  [base + docker + repository + `results_repository = "https://github.com/o/n.git/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n.git"}}}`],
+  [base + docker + repository + `results_repository = "https://github.com/o/n.git/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
+  [base + docker + repository + `results_repository = "https://github.com/o/n/"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
+  [base + docker + repository + `results_repository = "https://github.com/o/n/.git"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
+  [base + docker + repository + `results_repository = "o/n/.git"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
+  [base + docker + repository + `results_repository = "https://github.com/o/n.git//"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
+  [base + docker + repository + `results_repository = "o/n//"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"sample":{"url":"https://github.com/example/source","results_repository":"o/n"}}}`],
   [base.replace('audit_profile = "v2/pareto"\n', "") + docker, `{${dockerDefaults},${dockerTable},${key},"repositories":{}}`],
   [base + docker.replace("cpu = 2", "cpu = 0.5"), `{${dockerDefaults},"docker":{"cpu":0.5,"memory_mib":4096,"timeout_seconds":3600},${key},"repositories":{}}`],
   [base + docker + `[repositories.constructor]\nurl = "https://github.com/example/source"\n`, `{${dockerDefaults},${dockerTable},${key},"repositories":{"constructor":{"url":"https://github.com/example/source"}}}`],
   [base.replace('model = "example/model"', 'model = ""') + docker, `{"defaults":{"executor":"docker","harness":"opencode","model":"","audit_profile":"v2/pareto"},${dockerTable},${key},"repositories":{}}`],
   [base + docker + `image = "example/worker:1"\n`, `{${dockerDefaults},"docker":{"cpu":2,"memory_mib":4096,"timeout_seconds":3600,"image":"example/worker:1"},${key},"repositories":{}}`]
 ]
+
+const audited = (results: { readonly alias: string; readonly written: string }, audit: { readonly alias: string; readonly url: string }): string =>
+  `Config repositories.${results.alias}.results_repository is ${results.written}, the audited repository of repositories.${audit.alias} (${audit.url}). Set it to a private repository that no repository in ultrafuzz.toml audits.`
+
+const auditing = (alias: string, url: string): string => `[repositories.${alias}]\nurl = "${url}"\n`
 
 const noTable = (executor: string): string =>
   `Config has no [${executor}] table, but defaults.executor is "${executor}". Add a [${executor}] table, or set executor under [defaults] to a configured executor.`
@@ -83,6 +93,22 @@ const refused: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [base + docker + repository + `results_repository = "not a repository"\n`, "Config repositories.sample.results_repository must be a GitHub owner/name."],
   [base + docker + repository + `results_repository = ""\n`, "Config repositories.sample.results_repository must be a non-empty string."],
   [base + docker + repository + `results_repository = 5\n`, "Config repositories.sample.results_repository must be a non-empty string."],
+  [
+    base + docker + auditing("same", "https://github.com/Example/Same.git") + `results_repository = "example/same"\n`,
+    audited({ alias: "same", written: "example/same" }, { alias: "same", url: "https://github.com/Example/Same.git" })
+  ],
+  [
+    base + docker + auditing("first", "example/first") + `results_repository = "https://github.com/Example/Second.git/"\n` + auditing("second", "git@github.com:example/second.git"),
+    audited({ alias: "first", written: "https://github.com/Example/Second.git/" }, { alias: "second", url: "git@github.com:example/second.git" })
+  ],
+  [
+    base + docker + auditing("first", "example/first") + auditing("second", "example/second") + `results_repository = "example/first"\n`,
+    audited({ alias: "second", written: "example/first" }, { alias: "first", url: "example/first" })
+  ],
+  [
+    base + docker + auditing("first", "example/first") + `results_repository = "example/same"\n` + auditing("second", "ssh://git@github.com/example/same") + auditing("third", "example/same"),
+    audited({ alias: "first", written: "example/same" }, { alias: "second", url: "ssh://git@github.com/example/same" })
+  ],
   [base + docker + `[extra]\nvalue = 1\n`, "Unknown config root field: extra"],
   [`first = 1\nsecond = 2\n` + base + docker, "Unknown config root field: first, second"],
   [inDefaults(`modle = "example/other"`) + docker, "Unknown config defaults field: modle"],
@@ -162,6 +188,79 @@ live("a configuration file with one fault is refused with its frozen sentence", 
   Effect.gen(function*() {
     for (const [toml, sentence] of refused) {
       expect([toml, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([toml, sentence])
+    }
+  }))
+
+const spellingsOfOneRepository: ReadonlyArray<readonly [url: string, results: string, printed?: string]> = [
+  ["example/same", "example/same"],
+  ["Example/Same", "example/same"],
+  ["example/same.git", "example/same"],
+  ["example/same.GIT", "example/same"],
+  ["https://github.com/example/same.Git", "example/same"],
+  ["https://github.com./example/same", "example/same"],
+  ["git@github.com.:example/same.git", "example/same"],
+  ["https://github.com//example/same", "example/same"],
+  ["https://github.com/example/same", "Example/SAME"],
+  ["https://github.com/example/same/", "example/same"],
+  ["https://github.com/example/same.git", "example/same"],
+  ["https://github.com/example/same.git/", "example/same"],
+  ["https://GitHub.com/EXAMPLE/same", "example/same"],
+  ["https://www.github.com/example/same", "example/same"],
+  ["https://github.com:443/example/same", "example/same"],
+  ["http://github.com/example/same", "example/same"],
+  ["ssh://git@github.com/example/same", "example/same"],
+  ["ssh://git@github.com/example/same.git", "https://github.com/example/same"],
+  ["ssh://git@ssh.github.com:443/example/same.git/", "example/same"],
+  ["git@github.com:example/same", "example/same"],
+  ["git@github.com:Example/Same.git", "https://github.com/example/same.git/"],
+  ["git@GitHub.com:example/same.git/", "example/same"],
+  ["git@ssh.github.com:example/same.git", "example/same"],
+  ["example/same", "https://github.com/example/same/.git"],
+  ["https://github.com/example/same//", "example/same.git//"],
+  ["https://someone:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["https://a-token-of-the-test@github.com/example/same.git", "example/same", "https://github.com/example/same.git"],
+  ["ssh://someone@github.com/example/same", "example/same", "ssh://github.com/example/same"],
+  [" https://someone:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["\\thttps://someone:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["https:/someone:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["https:///someone:a-token-of-the-test@github.com/example/same.git", "example/same", "https://github.com/example/same.git"],
+  ["https://someone@else:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["https://git@someone:a-token-of-the-test@github.com/example/same", "example/same", "https://github.com/example/same"],
+  ["ssh://git@someone:a-token-of-the-test@github.com/example/same", "example/same", "ssh://github.com/example/same"],
+  ["ssh://git:a-token-of-the-test@github.com/example/same", "example/same", "ssh://github.com/example/same"],
+  ["a-token-of-the-test@github.com:example/same.git", "example/same", "github.com:example/same.git"]
+]
+
+live("a results repository that is an audited repository is refused in every spelling of a GitHub address, and the sentence shows no user information but git", () =>
+  Effect.gen(function*() {
+    for (const [url, results, printed] of spellingsOfOneRepository) {
+      const toml = base + docker + auditing("same", url) + `results_repository = "${results}"\n`
+      expect([url, (yield* Effect.flip(loadedFrom(toml))).message]).toEqual([url, audited({ alias: "same", written: results }, { alias: "same", url: printed ?? url })])
+    }
+  }))
+
+const addressesOfAnotherRepository: ReadonlyArray<string> = [
+  "example/same-source",
+  "other/same",
+  "https://github.com/example/same-source.git",
+  "https://github.com/example/same/tree/main",
+  "https://gitlab.com/example/same",
+  "git://github.com/example/same",
+  "https://github.com.example.org/example/same",
+  "git@gitlab.com:example/same.git",
+  "ssh://git@example.org/example/same",
+  "file:///example/same",
+  "file://github.com/example/same",
+  "/example/same",
+  "./example/same",
+  "../example/same"
+]
+
+live("a results repository with the owner and the name of a local path, of a file address or of an address on another host is no audited repository", () =>
+  Effect.gen(function*() {
+    for (const url of addressesOfAnotherRepository) {
+      const config = yield* loadedFrom(base + docker + auditing("same", url) + `results_repository = "example/same"\n`)
+      expect([url, config.repositories["same"]]).toEqual([url, { url, results_repository: "example/same" }])
     }
   }))
 
@@ -410,6 +509,9 @@ const badModel = base.replace('"example/model"', "5")
 const firstRepository = `[repositories.zeta]\nurl = "https://github.com/example/zeta"\n`
 const secondRepository = `[repositories.alpha]\nurl = "https://github.com/example/alpha"\n`
 
+const ownResults = `results_repository = "Example/Zeta"\n`
+const zetaAuditsItsResults = audited({ alias: "zeta", written: "Example/Zeta" }, { alias: "zeta", url: "https://github.com/example/zeta" })
+
 const inCheckOrder: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [`extra = 1\ndefaults = 1\n` + docker + openrouter, "Unknown config root field: extra"],
   [docker, "Config defaults must be a TOML table."],
@@ -445,6 +547,15 @@ const inCheckOrder: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [base + docker + `[repositories.zeta]\nrevision = ""\nscope = ""\nurl = ""\n`, "Config repositories.zeta.url must be a non-empty string."],
   [base + docker + `[repositories.zeta]\nrevision = ""\nscope = ""\nurl = "u"\n`, "Config repositories.zeta.scope must be a non-empty string."],
   [badKey + docker + secondRepository + `revision = ""\n`, "Config repositories.alpha.revision must be a non-empty string."],
+  [inDefaults(`executor = "modal"`) + docker + firstRepository + ownResults, noTable("modal")],
+  [base + docker + firstRepository + ownResults + `revision = ""\n`, "Config repositories.zeta.revision must be a non-empty string."],
+  [base + docker + firstRepository + `results_repository = "git@github.com:example/zeta"\n`, "Config repositories.zeta.results_repository must be a GitHub owner/name."],
+  [base + docker + firstRepository + `scope = ""\n` + secondRepository + `results_repository = "example/zeta"\n`, "Config repositories.zeta.scope must be a non-empty string."],
+  [base + docker + firstRepository + ownResults + secondRepository + `revision = ""\n`, zetaAuditsItsResults],
+  [base + docker + firstRepository + ownResults + `[repositories."bad alias"]\nurl = "u"\n`, zetaAuditsItsResults],
+  [badKey + docker + firstRepository + ownResults, zetaAuditsItsResults],
+  [badModel + docker + firstRepository + ownResults, zetaAuditsItsResults],
+  [base.replace('"v2/pareto"', '""') + docker + firstRepository + ownResults, zetaAuditsItsResults],
   [badModel.replace('"EXAMPLE_KEY"', '"1KEY"') + docker, "Config openrouter.key_env must name an environment variable."],
   [inDefaults(`effort = ""`).replace('"example/model"', "5") + docker, "Config defaults.model must be a string."],
   [inDefaults(`effort = ""`).replace('"v2/pareto"', '""') + docker, "Config defaults.effort must be a non-empty string."],
@@ -474,6 +585,7 @@ const earlyFaults: ReadonlyArray<readonly [toml: string, sentence: string]> = [
   [badKey + docker, "Config openrouter.key_env must name an environment variable."],
   [badModel + docker + firstRepository + `scope = ""\n`, "Config repositories.zeta.scope must be a non-empty string."],
   [badModel, noTable("docker")],
+  [badModel + docker + firstRepository + ownResults, zetaAuditsItsResults],
   [badHarness + docker, "Config defaults.harness must be one of claude-code, opencode, codex."]
 ]
 

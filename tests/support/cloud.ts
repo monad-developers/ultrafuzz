@@ -289,7 +289,7 @@ interface Publications {
   failure: PublicationFailed | ResultsMerged | undefined
 }
 
-export const engineOnCloud = Effect.fn("engineOnCloud")(function*(options: WorkspaceOptions = {}) {
+export const engineOnCloud = Effect.fn("engineOnCloud")(function*(options: WorkspaceOptions & { readonly publisher?: Layer.Layer<Publisher> } = {}) {
   const { root, home, source } = yield* workspaceWithSource(options)
   const docker = yield* makeCloud
   const modal = yield* makeCloud
@@ -301,7 +301,7 @@ export const engineOnCloud = Effect.fn("engineOnCloud")(function*(options: Works
       return name === "docker" ? docker.executor : modal.executor
     })
   )
-  const publisher = Layer.succeed(
+  const publisher = options.publisher ?? Layer.succeed(
     Publisher,
     Publisher.of({
       publish: ({ record }) =>
