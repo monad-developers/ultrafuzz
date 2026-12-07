@@ -592,7 +592,7 @@ timed("a run whose operation lock another process holds is kept with that reason
   }))
 
 const registryThatChangesUnderTheLock = (change: (record: RunRecord) => RunRecord) =>
-  Layer.provide(
+  Layer.fresh(Layer.provide(
     Layer.effect(
       RunRegistry,
       Effect.map(RunRegistry, (registry) =>
@@ -602,7 +602,7 @@ const registryThatChangesUnderTheLock = (change: (record: RunRecord) => RunRecor
         }))
     ),
     RunRegistry.layer
-  )
+  ))
 
 timed("the rule is applied again to the record that is read under the lock: a run that runs again, a run that ended again later and a store that another pass removed are left", () =>
   Effect.gen(function*() {

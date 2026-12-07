@@ -20,6 +20,7 @@ import { RunReconciler } from "../../src/reconciler"
 import { RunRegistry } from "../../src/store"
 import type { ExecutorName, LaunchOptions, RunRecord } from "../../src/types"
 import { engineWith } from "./engine"
+import { fixtureGit } from "./git"
 import { temporaryDirectory, workspaceAt } from "./workspace"
 
 export const KEY_VARIABLE = "ULTRAFUZZ_TEST_MODEL_KEY"
@@ -249,14 +250,9 @@ const makeCloud = Effect.gen(function*() {
   return cloud
 })
 
-const git = Effect.fn("git")(function*(cwd: string, args: ReadonlyArray<string>) {
-  const code = yield* Effect.promise(() => Bun.spawn(["git", ...args], { cwd, stdout: "ignore", stderr: "pipe" }).exited)
-  if (code !== 0) return yield* Effect.die(new Error(`git ${args.join(" ")} ended with code ${code}.`))
-})
-
 export const committed = Effect.fn("committed")(function*(source: string, message: string) {
-  yield* git(source, ["add", "-A", "-f", "."])
-  yield* git(source, ["-c", "commit.gpgsign=false", "commit", "-qm", message])
+  yield* fixtureGit(["add", "-A", "-f", "."], source)
+  yield* fixtureGit(["commit", "-qm", message], source)
 })
 
 export const DOCKER_TABLE = "[docker]\ncpu=1\nmemory_mib=1024\ntimeout_seconds=3600\n"
@@ -292,9 +288,7 @@ export const workspaceWithSource = Effect.fn("workspaceWithSource")(function*(op
   const home = join(root, options.home ?? "home")
   const source = join(root, "source")
   yield* fs.makeDirectory(source)
-  yield* git(source, ["init", "-q"])
-  yield* git(source, ["config", "user.name", "Test"])
-  yield* git(source, ["config", "user.email", "test@example.invalid"])
+  yield* fixtureGit(["init", "-q"], source)
   yield* fs.writeFileString(join(source, "contract.sol"), "contract Example {}\n")
   yield* committed(source, "fixture")
   yield* (yield* workspaceAt(home)).init
@@ -339,7 +333,7 @@ export const engineOnCloud = Effect.fn("engineOnCloud")(function*(options: Works
   const reconciler = Context.get(built, RunReconciler)
   const statusCalls = { answer: reconciler.status }
   const answering = RunReconciler.of({ collect: reconciler.collect, publish: reconciler.publish, status: (id) => Effect.suspend(() => statusCalls.answer(id)) })
-  const overAnswers = yield* Layer.build(Layer.provide(Engine.layerOverReconciler, Layer.succeedContext(Context.add(built, RunReconciler, answering))))
+  const overAnswers = yield* Layer.build(Layer.fresh(Layer.provide(Engine.layerOverReconciler, Layer.succeedContext(Context.add(built, RunReconciler, answering)))))
   const engine = Context.get(overAnswers, Engine)
   const launch = (request: LaunchOptions) =>
     engine.launch(request).pipe(Effect.provideService(HostEnvironment, hostEnvironment), Effect.ensuring(timePasses(1000)))

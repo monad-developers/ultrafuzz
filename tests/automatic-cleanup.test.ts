@@ -7,11 +7,12 @@ import { HostEnvironment } from "../src/engine"
 import { WorkspaceHome } from "../src/home"
 import { lock, registryPolicy } from "../src/lock"
 import { Operator } from "../src/operator"
-import { exitCode, Subprocess } from "../src/subprocess"
+import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import { stillRunningAfterAMoment } from "./support/cloud"
 import { commandLineRun, executorThat, hostOfCommandTests, KEY_VARIABLE, refusal, refusalAsJson, timerThat, WITHOUT_TERMINAL, workspace, writeRecord } from "./support/commands"
 import * as it from "./support/effect"
+import { fixtureGit } from "./support/git"
 import { failedReloadSaying, hostWhoseSystemctl, systemctlAnswers, unitOf } from "./support/host-timer"
 import { objectAt, objectIn } from "./support/json"
 
@@ -36,15 +37,11 @@ const withoutRunIds = (text: string): string => text.replace(RUN_ID, "<id>")
 
 const workspaceWithSource = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
-  const subprocess = yield* Subprocess
   const home = yield* workspace
   const source = join(home, "source-repository")
   yield* fs.makeDirectory(source)
   yield* fs.writeFileString(join(source, "contract.sol"), "contract Audited {}\n")
-  for (const args of [["init", "-q", "--initial-branch=main"], ["add", "."], ["commit", "-qm", "source"]]) {
-    const done = yield* subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: source })
-    expect(exitCode(done.ending)).toBe(0)
-  }
+  for (const args of [["init", "-q", "--initial-branch=main"], ["add", "."], ["commit", "-qm", "source"]]) yield* fixtureGit(args, source)
   const config = join(home, "ultrafuzz.toml")
   yield* fs.writeFileString(config, (yield* fs.readFileString(config)).replace('"https://github.com/example/source"', JSON.stringify(source)))
   return home

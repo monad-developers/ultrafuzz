@@ -90,6 +90,20 @@ test("the layer of the last test is closed when that test ends", () => {
   expect(log.splice(0)).toEqual(["store closed"])
 })
 
+describe("layer of a test function and the body of its test", () => {
+  const withStore = it.layer(Store.layer)
+  withStore("a layer of the test function that the body builds again is the one service of the test and is not opened a second time", () =>
+    Effect.gen(function*() {
+      const ofTheTest = yield* Store
+      const builtAgain = yield* Effect.provide(Store.use(Effect.succeed), Store.layer)
+      expect(builtAgain).toBe(ofTheTest)
+      expect(log.splice(0)).toEqual(["store open"])
+    }))
+  test("and it is closed once", () => {
+    expect(log.splice(0)).toEqual(["store closed"])
+  })
+})
+
 test("run() inside a plain test rejects with the typed failure itself", async () => {
   const read = Store.use((store) => store.read("r2")).pipe(Effect.provide(Store.layer))
   await expect(it.run(read)).rejects.toThrow("Run r2 does not exist.")

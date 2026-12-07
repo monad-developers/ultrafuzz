@@ -1,6 +1,7 @@
 export const rulesOfTheLint = [
   "no-comment",
   "no-unknown-file-type",
+  "no-invisible-character",
   "no-type-assertion",
   "no-non-null",
   "no-any",
@@ -15,6 +16,8 @@ export const rulesOfTheLint = [
   "no-stale-exception",
   "no-open-record",
   "no-raw-file-call",
+  "fresh-layer-in-helper",
+  "no-raw-git-call",
   "no-missing-path",
   "no-dead-link",
   "no-unknown-name",

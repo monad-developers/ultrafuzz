@@ -381,7 +381,7 @@ const descriptorOf = (file: FileSystem.File): number | undefined =>
   Predicate.hasProperty(file, "fd") && Predicate.isNumber(file.fd) ? file.fd : undefined
 
 const whereTheCloseOfOneFileIsRefused = (path: string): Layer.Layer<FileSystem.FileSystem> =>
-  Layer.provide(
+  Layer.fresh(Layer.provide(
     Layer.effect(
       FileSystem.FileSystem,
       Effect.map(FileSystem.FileSystem, (files) => ({
@@ -398,7 +398,7 @@ const whereTheCloseOfOneFileIsRefused = (path: string): Layer.Layer<FileSystem.F
       }))
     ),
     BunFileSystem.layer
-  )
+  ))
 
 live("a close of worker.log that the system refuses does not stop the worker: the line of a failed sync is written, and the completion record follows", () =>
   Effect.gen(function*() {
@@ -1223,7 +1223,7 @@ live("a home of Codex that the harness replaced by a link is not followed: the f
   }), 20_000)
 
 const homeSwappedBeforeTheRemoval = (root: string): Layer.Layer<FileSystem.FileSystem> =>
-  Layer.provide(
+  Layer.fresh(Layer.provide(
     Layer.effect(
       FileSystem.FileSystem,
       Effect.map(FileSystem.FileSystem, (real) => {
@@ -1240,7 +1240,7 @@ const homeSwappedBeforeTheRemoval = (root: string): Layer.Layer<FileSystem.FileS
       })
     ),
     BunFileSystem.layer
-  )
+  ))
 
 live("a home of Codex that a link replaces after the worker looked at it and before the login is removed does not move the removal: the login is removed where it is, and the file behind the link stays", () =>
   Effect.gen(function*() {
@@ -2298,7 +2298,7 @@ const whereRawBecomesALinkAtAnOpen = (staged: StagedRun, opened: { readonly log:
     yield* files.rename(staged.raw, `${staged.raw}.real`)
     yield* files.symlink(linkedOutside(staged.root), staged.raw)
   })
-  return Layer.provide(
+  return Layer.fresh(Layer.provide(
     Layer.effect(
       FileSystem.FileSystem,
       Effect.map(FileSystem.FileSystem, (files) => ({
@@ -2308,7 +2308,7 @@ const whereRawBecomesALinkAtAnOpen = (staged: StagedRun, opened: { readonly log:
       }))
     ),
     BunFileSystem.layer
-  )
+  ))
 }
 
 live("a link that takes the place of outputs/raw in the moment before the worker opens worker.log is not followed: the line is written to the directory that was there", () =>
@@ -2701,7 +2701,7 @@ live("a session database of OpenCode above 1024 MiB is not copied: the sessions 
   }), 20_000)
 
 const whereTimePassesAtEachReadOf = (path: string, passes: Effect.Effect<void>): Layer.Layer<FileSystem.FileSystem> =>
-  Layer.provide(
+  Layer.fresh(Layer.provide(
     Layer.effect(
       FileSystem.FileSystem,
       Effect.map(FileSystem.FileSystem, (files) => ({
@@ -2721,7 +2721,7 @@ const whereTimePassesAtEachReadOf = (path: string, passes: Effect.Effect<void>):
       }))
     ),
     BunFileSystem.layer
-  )
+  ))
 
 timed("the copy of the session database of OpenCode has 10 seconds: a copy that does not end by then is stopped, the sessions are not exported, no copy is left in the run store, and the worker completes", () =>
   Effect.gen(function*() {
@@ -2741,10 +2741,10 @@ timed("the copy of the session database of OpenCode has 10 seconds: a copy that 
   }), 20_000)
 
 const whereOnePathLooksLikeAFile = (path: string, regular: string): Layer.Layer<FileSystem.FileSystem> =>
-  Layer.provide(
+  Layer.fresh(Layer.provide(
     Layer.effect(FileSystem.FileSystem, Effect.map(FileSystem.FileSystem, (files) => ({ ...files, lstat: (looked: string) => files.lstat(reaches(looked, path) ? regular : looked) }))),
     BunFileSystem.layer
-  )
+  ))
 
 const openersAreReleasedAtTheEnd = (pipe: string) =>
   Effect.addFinalizer(() => Effect.ignore(Effect.scoped(Effect.flatMap(FileSystem.FileSystem, (fs) => fs.open(pipe, { flag: "r+" })))))
@@ -2765,7 +2765,7 @@ for (const end of PIPE_ENDS) {
 
 const whereTheFirstOpenNeverReturns = (path: string): Layer.Layer<FileSystem.FileSystem> => {
   const opens = { count: 0 }
-  return Layer.provide(
+  return Layer.fresh(Layer.provide(
     Layer.effect(
       FileSystem.FileSystem,
       Effect.map(FileSystem.FileSystem, (files) => ({
@@ -2775,7 +2775,7 @@ const whereTheFirstOpenNeverReturns = (path: string): Layer.Layer<FileSystem.Fil
       }))
     ),
     BunFileSystem.layer
-  )
+  ))
 }
 
 live("a log line that waits does not keep the worker from its exit at the end of the grace period: the exit follows about one second later", () =>

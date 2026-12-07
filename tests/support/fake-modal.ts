@@ -660,13 +660,16 @@ const stagedIn = (scratch: string, run: string): string => {
 }
 
 export const filesWhoseRemovalNeverEnds = (path: string): Layer.Layer<FileSystem.FileSystem> =>
-  Layer.effect(
-    FileSystem.FileSystem,
-    Effect.map(FileSystem.FileSystem, (fs): FileSystem.FileSystem => ({
-      ...fs,
-      remove: (removed, options) => removed === path ? Effect.never : fs.remove(removed, options)
-    }))
-  ).pipe(Layer.provide(BunFileSystem.layer))
+  Layer.fresh(Layer.provide(
+    Layer.effect(
+      FileSystem.FileSystem,
+      Effect.map(FileSystem.FileSystem, (fs): FileSystem.FileSystem => ({
+        ...fs,
+        remove: (removed, options) => removed === path ? Effect.never : fs.remove(removed, options)
+      }))
+    ),
+    BunFileSystem.layer
+  ))
 
 interface ExecutorOptions {
   readonly settings?: Partial<ModalSettings>
@@ -685,7 +688,7 @@ export const modalWorld = Effect.gen(function*() {
   const executorWith = (given: ExecutorOptions = {}) => {
     const client = given.client ?? (() => modal.client())
     const made = makeModalExecutor.pipe(
-      Effect.provide(Layer.merge(Layer.succeed(ModalSdk, ModalSdk.of({ client: Effect.sync(client), errors: sdk })), Layer.succeed(PackageRoot, packageRoot))),
+      Effect.provide(Layer.fresh(Layer.merge(Layer.succeed(ModalSdk, ModalSdk.of({ client: Effect.sync(client), errors: sdk })), Layer.succeed(PackageRoot, packageRoot)))),
       Effect.provideService(ModalSettings, { ...production, retryPause: Duration.zero, ...given.settings })
     )
     return given.files === undefined ? made : Effect.provide(made, given.files)

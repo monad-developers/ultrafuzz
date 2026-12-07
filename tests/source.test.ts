@@ -6,8 +6,9 @@ import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from 
 import { extractSync, listSync } from "tar"
 import { Git } from "../src/git"
 import { stagingOperations } from "../src/source"
-import { environmentOfThisProcessWith, KillGrace, Subprocess } from "../src/subprocess"
+import { KillGrace, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
+import * as Fixture from "./support/git"
 import { fakeTool, isAlive, withEnvironment } from "./support/host-tools"
 import { listedLastNameFirst } from "./support/listing"
 import { temporaryDirectory } from "./support/workspace"
@@ -16,17 +17,8 @@ const hostTools = Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), Sub
 
 const live = it.liveLayer(hostTools)
 
-const REAL_GIT = Bun.which("git") ?? "git"
-
-const LFS_OF_THE_HOST_LEAVES_POINTERS = { GIT_LFS_SKIP_SMUDGE: "1" } as const
-
-const fixtureGit = Effect.fn("fixtureGit")(function*(args: ReadonlyArray<string>, cwd: string) {
-  const subprocess = yield* Subprocess
-  const identity = ["-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", "-c", "protocol.file.allow=always"]
-  const result = yield* subprocess.run([REAL_GIT, ...identity, ...args], { cwd, env: environmentOfThisProcessWith(LFS_OF_THE_HOST_LEAVES_POINTERS) })
-  if (result.ending._tag !== "Exited" || result.ending.code !== 0) return yield* Effect.die(new Error(result.stderr))
-  return result.stdout.trim()
-})
+const fixtureGit = (args: ReadonlyArray<string>, cwd: string) =>
+  Effect.map(Fixture.fixtureGit(["-c", "protocol.file.allow=always", ...args], cwd), (stdout) => stdout.trim())
 
 interface Tree {
   readonly files?: Readonly<Record<string, string>>
@@ -530,7 +522,7 @@ live("a tracked link into a directory that the snapshot leaves out is kept in a 
 
 const gitWhoseLfs = Effect.fn("gitWhoseLfs")(function*(lfs: string) {
   const fake = yield* fakeTool({ name: "git" })
-  const realGit = `exec '${REAL_GIT}' "$@" < "$call/input"`
+  const realGit = `exec ${Fixture.REAL_GIT_AS_A_SHELL_WORD} "$@" < "$call/input"`
   yield* fake.behaves(`previous=; for argument in "$@"; do if [ "$previous" = lfs ]; then ${lfs}; fi; previous=$argument; done; ${realGit}`)
 })
 

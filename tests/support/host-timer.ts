@@ -46,7 +46,7 @@ export const hostWhoseSystemctl = Effect.fn("hostWhoseSystemctl")(function*(answ
     detached: startsNoProcess
   }))
   const place: TimerPlace = { unitDirectory, runtime: paths.runtime ?? "/usr/local/bin/bun", entry: paths.entry ?? "/opt/ultrafuzz/dist/cli.js" }
-  const layer = Layer.provide(HostTimer.layerAt(place), subprocess)
+  const layer = Layer.fresh(Layer.provide(HostTimer.layerAt(place), subprocess))
   const timer = yield* Effect.provide(Effect.map(HostTimer, (service) => service), layer)
   const unitFiles = Effect.map(Effect.orElseSucceed(fs.readDirectory(unitDirectory), () => []), (names) => [...names].sort())
   return { timer, layer, calls, unitDirectory, unitFiles, textOf: (name: string) => fs.readFileString(join(unitDirectory, name)) }

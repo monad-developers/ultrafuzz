@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { Effect, FileSystem, Layer } from "effect"
 import { Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
+import { fixtureGit } from "./support/git"
 import { at, type Files, found, gitWorkTreeWith, lint, lintIn } from "./support/lint"
 
 const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
@@ -596,6 +597,225 @@ live("a raw file call is not reported in the module of the file calls or outside
     expect(deeper).toEqual([at({ rule: "no-raw-file-call", file: "src/commands/files.ts", line: 2, text: "fs.exists" })])
   }))
 
+const LAYERS_OF_A_HELPER = [
+  "import { Effect, Layer } from \"effect\"",
+  "declare const a: Layer.Layer<never>",
+  "declare const b: Layer.Layer<never>",
+  "declare const at: (home: string) => Layer.Layer<never>",
+  "declare const work: Effect.Effect<void>",
+  "export const provided = (home: string) => Layer.provide(a, at(home))",
+  "export const providedAndKept = (home: string) => Layer.provideMerge(a, at(home))",
+  "export const merged = (home: string) => Layer.merge(a, at(home))",
+  "export const all = (home: string) => Layer.mergeAll(a, b, at(home))",
+  "export const givenToAnEffect = (home: string) => Effect.provide(work, Layer.provide(a, at(home)))",
+  "export const builtInSteps = Effect.fn(\"builtInSteps\")(function*(home: string) {",
+  "  const services = Layer.provide(a, at(home))",
+  "  return yield* Layer.build(services)",
+  "})",
+  "export function declared(home: string) {",
+  "  return Layer.merge(a, at(home))",
+  "}",
+  "export const inAGenerator = (home: string) => Effect.gen(function*() { return yield* Effect.provide(work, Layer.merge(a, at(home))) })",
+  "export const inAPipe = (home: string) => a.pipe(Layer.provide(at(home)))",
+  "export const madeNewInAPipe = (home: string) => Layer.merge(a, at(home)).pipe(Layer.fresh)",
+  "export const inBrackets = (home: string) => Layer[\"provide\"](a, at(home))",
+  "export const besideANewPart = (home: string) => Layer.fresh(a).pipe(Layer.provide(at(home)))",
+  "export const aroundANewPart = (home: string) => Layer.merge(Layer.fresh(Layer.provide(a, at(home))), b)",
+  "export class Helper {",
+  "  layers(home: string) {",
+  "    return Layer.mergeAll(a, at(home))",
+  "  }",
+  "}",
+  "export const inACallback = work.pipe(Effect.map((value) => Layer.merge(a, at(String(value)))))",
+  "export const forEachName = (names: ReadonlyArray<string>) => names.map((name) => Layer.provide(a, at(name)))",
+  "export const member = { layers: (home: string) => Layer.merge(a, at(home)) }",
+  "export const method = { layers(home: string) { return Layer.mergeAll(a, at(home)) } }",
+  "export const inABlock = work.pipe(Effect.map((value) => {",
+  "  return (Layer.provideMerge(a, at(String(value))))",
+  "}))",
+  "export const newOutside = (home: string) => Layer.fresh(Layer.unwrap(Effect.map(work, (value) => Layer.merge(b, at(home + String(value))))))"
+]
+
+live("in tests, a layer that a named function with a parameter puts together and does not give to Layer.fresh is reported in every position, also inside a generator without parameters, and so is a layer that is the result of any other function with a parameter", () =>
+  Effect.gen(function*() {
+    const file = "tests/support/helper.ts"
+    const violations = yield* found({ [file]: LAYERS_OF_A_HELPER, "tests/engine.test.ts": LAYERS_OF_A_HELPER.slice(0, 6) }, ["."])
+    expect(violations).toEqual([
+      at({ rule: "fresh-layer-in-helper", file: "tests/engine.test.ts", line: 6, text: "Layer.provide(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 6, text: "Layer.provide(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 7, text: "Layer.provideMerge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 8, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 9, text: "Layer.mergeAll(a, b, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 10, text: "Layer.provide(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 12, text: "Layer.provide(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 16, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 18, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 19, text: "Layer.provide(at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 20, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 21, text: "Layer[\"provide\"](a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 22, text: "Layer.provide(at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 23, text: "Layer.merge(Layer.fresh(Layer.provide(a, at(home))), b)" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 26, text: "Layer.mergeAll(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 29, text: "Layer.merge(a, at(String(value)))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 30, text: "Layer.provide(a, at(name))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 31, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 32, text: "Layer.mergeAll(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 34, text: "Layer.provideMerge(a, at(String(value)))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 36, text: "Layer.merge(b, at(home + String(value)))" })
+    ])
+  }))
+
+live("a layer that a helper gives to Layer.fresh is not reported, with every layer inside it at any depth, and neither is a layer of a function without a parameter, a layer that is not the result of the function that is an argument of a call, or a layer of a file outside tests", () =>
+  Effect.gen(function*() {
+    const allowed = [
+      "import { Effect, Layer } from \"effect\"",
+      "declare const a: Layer.Layer<never>",
+      "declare const b: Layer.Layer<never>",
+      "declare const at: (home: string) => Layer.Layer<never>",
+      "declare const work: Effect.Effect<void>",
+      "declare const Other: { readonly merge: (...layers: ReadonlyArray<Layer.Layer<never>>) => Layer.Layer<never> }",
+      "declare const tester: (provide: (self: Effect.Effect<void>) => Effect.Effect<void>) => void",
+      "export const shared = Layer.provide(a, b)",
+      "export const withoutAParameter = () => Layer.merge(a, b)",
+      "export const madeNew = (home: string) => Layer.fresh(Layer.provide(a, at(home)))",
+      "export const inParentheses = (home: string) => Layer.fresh((Layer.provideMerge(a, at(home))))",
+      "export const deep = (home: string) => Layer.fresh(Layer.provideMerge(Layer.merge(a, b), Layer.mergeAll(b, (Layer.provide(a, at(home))))))",
+      "export const behindAChoice = (home: string) => Layer.fresh(home === \"\" ? a : Layer.merge(a, at(home)))",
+      "export const inAList = (home: string) => Layer.fresh(Layer.provide(a, [Layer.merge(b, at(home))]))",
+      "export const inAnEffect = (home: string) => Layer.fresh(Layer.unwrap(Effect.gen(function*() { return Layer.merge(a, at(home)) })))",
+      "export const givenToAnEffect = (home: string) => Effect.provide(work, Layer.fresh(Layer.merge(a, at(home))))",
+      "export const builtInSteps = Effect.fn(\"builtInSteps\")(function*(home: string) {",
+      "  const services = Layer.fresh(Layer.provide(a, at(home)))",
+      "  return yield* Layer.build(services)",
+      "})",
+      "export const one = (home: string) => at(home)",
+      "export const oneGivenToAnEffect = (home: string) => Effect.provide(work, at(home))",
+      "export const made = (home: string) => Layer.effectDiscard(Effect.log(home))",
+      "export const ofAnotherModule = (home: string) => Other.merge(a, at(home))",
+      "export const word = (home: string) => `Layer.merge(a, ${home})`",
+      "export const testFunction = (services: Layer.Layer<never>) => tester((self) => Effect.provide(self, Layer.provideMerge(services, a)))",
+      "export const newInACallback = work.pipe(Effect.map((value) => Layer.fresh(Layer.merge(a, at(String(value))))))",
+      "export const afterAStep = work.pipe(Effect.map((value) => {",
+      "  const one = Layer.merge(a, at(String(value)))",
+      "  return one",
+      "}))",
+      "export const giverWithoutAParameter = work.pipe(Effect.map((value) => () => Layer.merge(a, at(String(value)))))"
+    ]
+    const elsewhere = ["src/engine.ts", "scripts/tool.ts", "plugins/tool.ts"]
+    const violations = yield* found({ "tests/support/helper.ts": allowed, "tests/engine.test.ts": allowed, ...Object.fromEntries(elsewhere.map((file) => [file, LAYERS_OF_A_HELPER])) }, ["."])
+    expect(violations).toEqual([])
+  }))
+
+const RAW_GIT_CALLS = [
+  "import { execFileSync, spawn as started } from \"node:child_process\"",
+  "import * as child from \"node:child_process\"",
+  "import older from \"child_process\"",
+  "declare const subprocess: Record<\"run\" | \"spawn\" | \"detached\", (command: ReadonlyArray<string>) => void>",
+  "declare const which: (program: string) => string | null",
+  "declare const cwd: string",
+  "subprocess.run([\"git\", \"init\"])",
+  "Bun.spawn([\"git\", \"status\"], { cwd })",
+  "Bun.spawnSync({ cmd: [`git`, \"status\"] })",
+  "export const path = Bun.which(\"git\") ?? \"git\"",
+  "export const found = which(\"git\")",
+  "execFileSync(\"git\", [\"init\"])",
+  "started(\"git\", [\"init\"])",
+  "child.execSync(\"git init --quiet\")",
+  "child.execSync(`git -C ${cwd} init`)",
+  "older.spawnSync(\"git\", [\"init\"])",
+  "subprocess.spawn([\"git\", \"fetch\"])",
+  "subprocess[\"detached\"]([\"git\", \"gc\"])",
+  "export const { run } = subprocess",
+  "run([\"git\", \"init\"])",
+  "Bun.spawn([\"git\", \"init\"] as const)",
+  "Bun.spawn(([\"git\", \"init\"]))",
+  "Bun.spawn([\"git\", \"init\"] satisfies ReadonlyArray<string>)",
+  "Bun.spawnSync(({ cmd: [(\"git\" as const), \"init\"] as const }))",
+  "export const inParentheses = which((\"git\"))",
+  "declare const starters: Record<\"spawn\" | \"spawnSync\", (program: string, args: ReadonlyArray<string>) => void>",
+  "starters.spawn(\"git\", [\"init\"])",
+  "starters.spawnSync(`git`, [\"init\"])",
+  "Bun.spawn({ cmd: \"git\" })",
+  "child.execSync((\"git init --quiet\"))",
+  "child.execSync(`git -C ${cwd} init` satisfies string)"
+]
+
+live("in tests, the program git is reported where a program is started: as the first element of an array or as the first argument of a call that starts a command, also in parentheses and under an assertion, as the argument of which and as the first word for a function of node:child_process", () =>
+  Effect.gen(function*() {
+    const file = "tests/source.test.ts"
+    const violations = yield* found({ [file]: RAW_GIT_CALLS, "tests/support/cloud.ts": RAW_GIT_CALLS.slice(3, 7) }, ["."])
+    expect(violations).toEqual([
+      at({ rule: "no-raw-git-call", file, line: 7, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 8, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 9, text: "`git`" }),
+      at({ rule: "no-raw-git-call", file, line: 10, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 11, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 12, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 13, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 14, text: "\"git init --quiet\"" }),
+      at({ rule: "no-raw-git-call", file, line: 15, text: "`git -C ${cwd} init`" }),
+      at({ rule: "no-raw-git-call", file, line: 16, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 17, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 18, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 20, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 21, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 22, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 23, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 24, text: "(\"git\" as const)" }),
+      at({ rule: "no-raw-git-call", file, line: 25, text: "(\"git\")" }),
+      at({ rule: "no-raw-git-call", file, line: 27, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 28, text: "`git`" }),
+      at({ rule: "no-raw-git-call", file, line: 29, text: "\"git\"" }),
+      at({ rule: "no-raw-git-call", file, line: 30, text: "(\"git init --quiet\")" }),
+      at({ rule: "no-raw-git-call", file, line: 31, text: "`git -C ${cwd} init` satisfies string" }),
+      at({ rule: "no-raw-git-call", file: "tests/support/cloud.ts", line: 4, text: "\"git\"" })
+    ])
+  }))
+
+live("the program git is not reported in the module of the fixture helper or outside tests, and in tests a fake that has the name, another program, a later element, a text that is no program and a text for a function of another module are not reported", () =>
+  Effect.gen(function*() {
+    const allowed = [
+      "import { execFileSync } from \"node:child_process\"",
+      "import { execSync, lineOf } from \"./support/lines\"",
+      "import * as lines from \"./support/lines\"",
+      "declare const run: (command: ReadonlyArray<string>) => void",
+      "declare const fakeTool: (tool: { readonly name: string }) => void",
+      "declare const pattern: RegExp",
+      "declare const recorded: ReadonlyArray<string>",
+      "fakeTool({ name: \"git\" })",
+      "for (const name of [\"git\", \"gh\"]) fakeTool({ name })",
+      "export const asRecorded = recorded.join(\" \") === [\"git\", \"init\"].join(\" \")",
+      "export const isRecorded = Bun.deepEquals(recorded, [\"git\", \"init\"])",
+      "export const command = [\"git\", \"init\"]",
+      "run(command)",
+      "declare const started: (command: ReadonlyArray<string>) => void",
+      "started([\"git\", \"init\"])",
+      "Bun.spawnSync({ cwd: \"git\", cmd: [\"gh\", \"git\"] })",
+      "run([\"github\", \"init\"])",
+      "run([\"env\", \"git\", \"init\"])",
+      "run([\"sh\", \"-c\", \"git init\"])",
+      "run([\"/usr/bin/git\", \"init\"])",
+      "execFileSync(\"gitk\", [])",
+      "execFileSync(\"mkfifo\", [\"git\"])",
+      "execFileSync(`git${1}`, [])",
+      "export const where = Bun.which(\"gh\")",
+      "export const sentence = \"git commit failed (128)\"",
+      "export const names = { git: \"git\" }",
+      "export const match = pattern.exec(\"git status\")",
+      "export const isGit = (program: string): boolean => program === \"git\"",
+      "export const line = lineOf(\"git status\")",
+      "export const inANamespace = lines.lineOf(\"git status\")",
+      "execSync(\"git init\")",
+      "run([\"gh\" as const, \"git\"] as const)",
+      "declare const cli: Record<\"run\" | \"spawn\", (...words: ReadonlyArray<string>) => void>",
+      "cli.run(\"git status\")",
+      "cli.spawn(\"gh\", \"git\")"
+    ]
+    const elsewhere = ["tests/support/git.ts", "src/git.ts", "scripts/tool.ts"]
+    const violations = yield* found({ "tests/source.test.ts": allowed, "tests/support/fake.ts": allowed, ...Object.fromEntries(elsewhere.map((file) => [file, RAW_GIT_CALLS])) }, ["."])
+    expect(violations).toEqual([])
+  }))
+
 live("a directory is checked in every TypeScript and JavaScript file, whatever the extension", () =>
   Effect.gen(function*() {
     const comment = ["// a comment", "export const answer = 42"]
@@ -655,7 +875,6 @@ live("a clean file passes, and the text report has one line for each violation a
 live("without paths the lint reads the files that git knows: the tracked ones and the new ones, not an ignored one and not a link", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
-    const subprocess = yield* Subprocess
     const root = yield* gitWorkTreeWith({
       ".gitignore": ["ignored/", "*.log"],
       "scripts/tracked.ts": ["export const tracked = 1 as unknown"],
@@ -664,7 +883,7 @@ live("without paths the lint reads the files that git knows: the tracked ones an
       "run.log": ["4 as unknown"],
       "target/real.ts": ["export const real = 5 as unknown"]
     })
-    yield* subprocess.run(["git", "add", ".gitignore", "scripts"], { cwd: root })
+    yield* fixtureGit(["add", ".gitignore", "scripts"], root)
     yield* fs.symlink(join(root, "target"), join(root, "node_modules"))
     yield* fs.symlink(join(root, "target/real.ts"), join(root, "link.ts"))
     const all = yield* lintIn(root, [])
@@ -1144,13 +1363,13 @@ live("the HTML comment forms are reported in a JavaScript file, and the same cha
     ])
   }))
 
-live("a file of a type for which the lint knows no comment form is reported, also one whose name every object has as a member, and Markdown, the profiles and the lock file are not read", () =>
+live("a file of a type for which the lint knows no comment form is reported, also one whose name every object has as a member, and no other rule reads it; Markdown, the profiles and the lock file are not read for comments", () =>
   Effect.gen(function*() {
     const violations = yield* found({
       "web/page.css": ["/* a comment */"],
       "scripts/tool.py": ["# a comment"],
       "scripts/run": ["#!/usr/bin/env python3", "# a comment"],
-      "scripts/notes": ["no shebang"],
+      "scripts/notes": ["no shebang, and a zero-width space\u200B"],
       "scripts/constructor": ["no shebang"],
       "scripts/toString": ["no shebang"],
       "scripts/__proto__": ["no shebang"],
@@ -1164,13 +1383,71 @@ live("a file of a type for which the lint knows no comment form is reported, als
     expect(violations).toEqual(["scripts/__proto__", "scripts/constructor", "scripts/notes", "scripts/run", "scripts/toString", "scripts/tool.py", "web/page.css"].map((file) => at({ rule: "no-unknown-file-type", file, line: 1, text: "the lint knows no comment form for this file" })))
   }))
 
+const INVISIBLE: Files = {
+  ".github/workflows/ci.yml": ["name: a\u200Fb"],
+  ".gitignore": ["dist\uFEFF"],
+  "CODEOWNERS": ["* @team\u2066"],
+  "Dockerfile": ["FROM scratch\u2069"],
+  "README.md": ["\uFEFF# Title", "text \uFEFF"],
+  "bun.lock": ["{ \"a\": \"\u200D\" }"],
+  "docs/image.svg": ["<svg>\u200E</svg>"],
+  "docs/page.md": ["A\u00A0page", "", "second\u200B\u200C line"],
+  "package.json": ["{ \"name\": \"a\u2060b\" }"],
+  "src/text.ts": ["export const mark = \"a\u200Bb\"", "export const reversed = \"\u202Eabc\"", "export const spaced =\u00A01"],
+  "tests/fixtures/tool": ["#!/bin/sh", "echo a\u202Ab"]
+}
+
+live("an invisible character and a character that changes the direction of the text are reported by their code points in every kind of text file, also in Markdown and in the lock file", () =>
+  Effect.gen(function*() {
+    const violations = yield* found(INVISIBLE, ["."])
+    const rule = "no-invisible-character"
+    expect(violations).toEqual([
+      at({ rule, file: ".github/workflows/ci.yml", line: 1, text: "U+200F" }),
+      at({ rule, file: ".gitignore", line: 1, text: "U+FEFF" }),
+      at({ rule, file: "CODEOWNERS", line: 1, text: "U+2066" }),
+      at({ rule, file: "Dockerfile", line: 1, text: "U+2069" }),
+      at({ rule, file: "README.md", line: 2, text: "U+FEFF" }),
+      at({ rule, file: "bun.lock", line: 1, text: "U+200D" }),
+      at({ rule, file: "docs/image.svg", line: 1, text: "U+200E" }),
+      at({ rule, file: "docs/page.md", line: 1, text: "U+00A0" }),
+      at({ rule, file: "docs/page.md", line: 3, text: "U+200B" }),
+      at({ rule, file: "docs/page.md", line: 3, text: "U+200C" }),
+      at({ rule, file: "package.json", line: 1, text: "U+2060" }),
+      at({ rule, file: "src/text.ts", line: 1, text: "U+200B" }),
+      at({ rule, file: "src/text.ts", line: 2, text: "U+202E" }),
+      at({ rule, file: "src/text.ts", line: 3, text: "U+00A0" }),
+      at({ rule, file: "tests/fixtures/tool", line: 2, text: "U+202A" })
+    ])
+    const page = yield* lint({ "docs/page.md": INVISIBLE["docs/page.md"] ?? [] }, ["docs"])
+    expect(page.ending).toEqual({ _tag: "Exited", code: 1 })
+    expect(page.stderr.split("\n")).toEqual([
+      "docs/page.md:1:2 no-invisible-character U+00A0",
+      "docs/page.md:3:7 no-invisible-character U+200B",
+      "docs/page.md:3:8 no-invisible-character U+200C",
+      "lint: 1 files, 3 violations no-invisible-character=3",
+      ""
+    ])
+  }))
+
+live("an escape of an invisible character, a byte order mark at the start of a file, a character next to one of the ranges and a file of the profiles are not reported", () =>
+  Effect.gen(function*() {
+    const checked = yield* lint({
+      "src/text.ts": ["export const escapes = \"\\uFEFF\\u200B\\u202E\\u2060\\u00A0\"", "export const neighbours = \"\u009F\u00A1\u200A\u2010\u2029\u202F\u205F\u206A\uFEFC\uFF01\"", "export const tab = \"\t\""],
+      "README.md": ["\uFEFF# Title", "text"],
+      "package.json": ["\uFEFF{}"],
+      "profiles/v2/example/prompt.mdx": ["a\u200Bb"]
+    }, ["."])
+    expect(checked.stderr).toBe("lint: 3 files, 0 violations\n")
+    expect(checked.ending).toEqual({ _tag: "Exited", code: 0 })
+  }))
+
 live("a run that could not check what it was asked to check fails", () =>
   Effect.gen(function*() {
     const clean = { "src/clean.ts": ["export const answer = 42"] }
     const absent = yield* lint(clean, ["src", "src/typo.ts"])
     expect(absent.ending).toEqual({ _tag: "Exited", code: 1 })
     expect(absent.stderr).toBe("lint: 1 files, 0 violations\nlint: src/typo.ts does not exist\n")
-    const empty = yield* lint({ ...clean, "docs/page.md": ["text"] }, ["docs"])
+    const empty = yield* lint({ ...clean, "profiles/v2/example/prompt.mdx": ["text"] }, ["profiles"])
     expect(empty.ending).toEqual({ _tag: "Exited", code: 1 })
     expect(empty.summary).toBe("lint: no file was checked")
     const outsideGit = yield* lint(clean, [])

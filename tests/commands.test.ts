@@ -22,6 +22,7 @@ import {
   writeRecord
 } from "./support/commands"
 import * as it from "./support/effect"
+import { fixtureGit } from "./support/git"
 import { withEnvironment } from "./support/host-tools"
 import { memberAt, objectAt, objectIn } from "./support/json"
 import { heldByAnotherProcess } from "./support/lock-holder"
@@ -1175,7 +1176,7 @@ live("watch checks its arguments before it works on a run, and an option of one 
   }).pipe(Effect.provide(endedRuns({ observed: () => Effect.die(new Error("No run may be refreshed")) }))))
 
 const stoppedDuringARefresh = (signal: StopSignal) =>
-  Effect.map(Deferred.make<StopSignal>(), (received) => Layer.merge(endedRuns({ observed: () => Deferred.succeed(received, signal) }), stopOn(received)))
+  Effect.map(Deferred.make<StopSignal>(), (received) => Layer.fresh(Layer.merge(endedRuns({ observed: () => Deferred.succeed(received, signal) }), stopOn(received))))
 
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   live(`${signal} stops watch after the run that is being refreshed: it prints the summary and ends with ${signalExitCode(signal)} when a run is left, and with 0 when none is`, () =>
@@ -1283,15 +1284,10 @@ const LaunchLine = Schema.fromJsonString(Schema.Struct({ id: Schema.String }))
 live("launch --revision audits the named commit, and without it the head of the default branch", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
-    const subprocess = yield* Subprocess
     const home = yield* workspace
     const source = join(home, "source-repository")
     yield* fs.makeDirectory(source)
-    const git = Effect.fn("git")(function*(...args: ReadonlyArray<string>) {
-      const done = yield* subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], { cwd: source })
-      expect(exitCode(done.ending)).toBe(0)
-      return done.stdout.trim()
-    })
+    const git = (...args: ReadonlyArray<string>) => Effect.map(fixtureGit(args, source), (stdout) => stdout.trim())
     const committed = Effect.fn("committed")(function*(contract: string) {
       yield* fs.writeFileString(join(source, "contract.sol"), `contract ${contract} {}\n`)
       yield* git("add", ".")

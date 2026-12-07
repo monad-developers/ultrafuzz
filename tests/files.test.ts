@@ -281,10 +281,10 @@ live("a named pipe, a symbolic link and a directory are refused as not regular w
   }), 10_000)
 
 const whereEveryPathLooksRegular = (regular: string): Layer.Layer<FileSystem.FileSystem> =>
-  Layer.provide(
+  Layer.fresh(Layer.provide(
     Layer.effect(FileSystem.FileSystem, Effect.map(FileSystem.FileSystem, (files) => ({ ...files, lstat: () => files.lstat(regular) }))),
     BunFileSystem.layer
-  )
+  ))
 
 live("a path that became a named pipe or a link after it was looked at is opened without waiting and without following, and is refused", () =>
   Effect.gen(function*() {

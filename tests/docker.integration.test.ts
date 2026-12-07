@@ -7,11 +7,12 @@ import { type DockerAnswer, type DockerArguments, DockerCli } from "../src/docke
 import { Engine, HostEnvironment } from "../src/engine"
 import { ExecutorRegistry } from "../src/executor"
 import { WorkspaceHome } from "../src/home"
-import { environmentOfThisProcessWith, Subprocess } from "../src/subprocess"
+import { Subprocess } from "../src/subprocess"
 import { isRunId, type RunRecord } from "../src/types"
 import { executorOver, listing } from "./support/docker"
 import * as it from "./support/effect"
 import { engineWith, retentionAt } from "./support/engine"
+import { fixtureGit } from "./support/git"
 import { registryAt, workspaceAt } from "./support/workspace"
 
 const integration = process.env["ULTRAFUZZ_DOCKER_TEST"] === "1" ? it.live : it.live.skip
@@ -57,14 +58,7 @@ const inspect = Effect.fn("inspect")(function*(...args: DockerArguments) {
   return result.stdout.trim()
 })
 
-const git = Effect.fn("git")(function*(cwd: string, args: ReadonlyArray<string>) {
-  const subprocess = yield* Subprocess
-  const result = yield* subprocess.run(["git", ...args], { cwd, env: environmentOfThisProcessWith({ GIT_TERMINAL_PROMPT: "0" }) })
-  if (result.ending._tag !== "Exited" || result.ending.code !== 0) {
-    return yield* Effect.die(new Error(`git ${args.join(" ")} failed (${JSON.stringify(result.ending)}): ${result.stderr.slice(-2000)}`))
-  }
-  return result.stdout.trim()
-})
+const git = (cwd: string, args: ReadonlyArray<string>) => Effect.map(fixtureGit(args, cwd), (stdout) => stdout.trim())
 
 const filesThatHoldTheKey = Effect.fn("filesThatHoldTheKey")(function*(directory: string) {
   const fs = yield* FileSystem.FileSystem
