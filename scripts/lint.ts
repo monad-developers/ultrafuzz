@@ -1,10 +1,11 @@
 import { existsSync, lstatSync } from "node:fs"
 import { basename, extname, relative, resolve } from "node:path"
 import * as ts from "typescript"
+import { commandTreeOfThisCheckout } from "./command-tree"
 import { commentsIn, type Span, type TextSyntax } from "./lint-comments"
-import { exportFindings, type ExportRule } from "./lint-exports"
-
-type Rule = ExportRule | "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name" | "no-third-parameter" | "no-boolean-parameter" | "no-focused-test" | "no-unconditional-skip" | "no-open-record" | "no-raw-file-call"
+import { docsFindings } from "./lint-docs"
+import { exportFindings } from "./lint-exports"
+import type { Rule } from "./lint-rules"
 
 interface Violation {
   readonly rule: Rule
@@ -436,7 +437,15 @@ const acrossFiles = wholeTree
   })
   : []
 
-const violations = read.flatMap((one) => [...check(one), ...acrossFiles.filter((violation) => violation.file === one.name)])
+const inTheDocs: ReadonlyArray<Violation> = wholeTree
+  ? await docsFindings({
+    files: (tracked ?? []).filter((file) => isFile(resolve(root, file))),
+    textOf: (file) => ts.sys.readFile(resolve(root, file)) ?? "",
+    commandTree: commandTreeOfThisCheckout
+  })
+  : []
+
+const violations = [...read.flatMap((one) => [...check(one), ...acrossFiles.filter((violation) => violation.file === one.name)]), ...inTheDocs]
 
 const unchecked = missing.length > 0 || readFiles.length === 0 || outsideGit
 

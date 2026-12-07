@@ -1,56 +1,12 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
-import { dirname, join, resolve } from "node:path"
+import { join } from "node:path"
 import { Effect, FileSystem, Layer } from "effect"
 import { Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
+import { at, type Files, found, gitWorkTreeWith, lint, lintIn } from "./support/lint"
 
 const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
-
-const LINT = resolve(import.meta.dir, "../scripts/lint.ts")
-
-type Files = Readonly<Record<string, ReadonlyArray<string>>>
-
-const directoryWith = Effect.fn("directoryWith")(function*(files: Files) {
-  const fs = yield* FileSystem.FileSystem
-  const root = yield* fs.makeTempDirectoryScoped()
-  for (const [path, lines] of Object.entries(files)) {
-    yield* fs.makeDirectory(dirname(join(root, path)), { recursive: true })
-    yield* fs.writeFileString(join(root, path), lines.join("\n"))
-  }
-  return root
-})
-
-const lintIn = Effect.fn("lintIn")(function*(root: string, args: ReadonlyArray<string>) {
-  const result = yield* (yield* Subprocess).run([process.execPath, LINT, ...args], { cwd: root })
-  return { ...result, summary: result.stderr.trim().split("\n").at(-1) }
-})
-
-const lint = Effect.fn("lint")(function*(files: Files, args: ReadonlyArray<string>) {
-  return yield* lintIn(yield* directoryWith(files), args)
-})
-
-const found = Effect.fn("found")(function*(files: Files, args: ReadonlyArray<string>) {
-  const result = yield* lint(files, [...args, "--json"])
-  const violations: unknown = JSON.parse(result.stdout)
-  return violations
-})
-
-const gitWorkTreeWith = Effect.fn("gitWorkTreeWith")(function*(files: Files) {
-  const root = yield* directoryWith(files)
-  const made = yield* (yield* Subprocess).run(["git", "init", "--quiet"], { cwd: root })
-  expect(made.ending).toEqual({ _tag: "Exited", code: 0 })
-  return root
-})
-
-interface Place {
-  readonly rule: string
-  readonly file: string
-  readonly line: number
-  readonly text: string
-}
-
-const at = (place: Place) => expect.objectContaining(place)
 
 const TRICKY = [
   "#!/usr/bin/env bun",

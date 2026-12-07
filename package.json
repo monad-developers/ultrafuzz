@@ -22,6 +22,19 @@
     "check": "bun run typecheck && bun run lint && bun run lint:effect && CI=true bun test && bun run test:pareto && bun run build"
   },
   "effectDiagnosticsBaseline": [],
+  "docsNamesOfOtherPrograms": [
+    "DOCKER_CONFIG",
+    "DOCKER_CONTEXT",
+    "DOCKER_HOST",
+    "MAX_TIMER_MILLIS",
+    "MODAL_ENVIRONMENT",
+    "OPENAI_PROD",
+    "VolumeService",
+    "createClient",
+    "deployCode",
+    "getReturnCode",
+    "imageJoinStreaming"
+  ],
   "dependencies": {
     "@effect/platform-bun": "4.1.7",
     "@scure/bip39": "2.4.0",
