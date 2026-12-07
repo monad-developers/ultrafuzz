@@ -617,7 +617,16 @@ live("an exported session is written as the harness printed it, with a leading b
     expect([...(yield* fs.readFile(exported))]).toEqual([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('{"id":"ses_marked"}\n')])
     expect(yield* modeOf(exported)).toBe(0o600)
     expect(record.omitted).toEqual([])
-    expect(record.usage).toEqual({ input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unavailable" })
+    expect(record.usage).toEqual({
+      input_tokens: null,
+      uncached_input_tokens: null,
+      cached_input_tokens: null,
+      cache_write_input_tokens: null,
+      output_tokens: null,
+      reasoning_output_tokens: null,
+      cost_usd: null,
+      cost_provenance: "unavailable"
+    })
   }), 20_000)
 
 const ROLLOUT = [
@@ -648,14 +657,22 @@ const networkAnswers = (answer: () => Promise<Response>) =>
 const catalog = (pricing: Readonly<Record<string, string>>) => () =>
   Promise.resolve(Response.json({ data: [{ id: "vendor/other", pricing: { prompt: "9", completion: "9" } }, { id: "gpt-example", pricing }] }))
 
-const TOKENS_WITHOUT_A_PRICE = {
+const TOKENS_OF_THE_ROLLOUT = {
   input_tokens: 1000,
+  uncached_input_tokens: 800,
+  cached_input_tokens: 200,
+  cache_write_input_tokens: null,
   output_tokens: 100,
-  cost_usd: null,
-  cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
+  reasoning_output_tokens: null
 }
 
-live("a Codex run has its native tokens and no cost, its usage says where the charge is, and the worker makes no request to the network and keeps no price file", () =>
+const TOKENS_WITHOUT_A_PRICE = {
+  ...TOKENS_OF_THE_ROLLOUT,
+  cost_usd: null,
+  cost_provenance: "Codex native response tokens; no cost estimate: the price table has no price for the model ID gpt-example"
+}
+
+live("a Codex run with a model that the price table does not hold has its native tokens and no cost, its usage says why, and the worker makes no request to the network and keeps no price file", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const { requests } = yield* networkAnswers(catalog({ prompt: "0.000002", completion: "0.00001", input_cache_read: "0.0000005" }))
@@ -827,7 +844,16 @@ live("a Claude Code run on a subscription starts the harness with CLAUDE_CODE_OA
     expect(yield* fs.readFileString(join(staged.raw, "sessions/session.jsonl"))).toBe('{"token":"[REDACTED]"}\n')
     const stored = `${yield* textsOfFilesBelow(staged.job.output_dir)}\n${yield* fs.readFileString(join(staged.root, "complete.json"))}\n${JSON.stringify(record)}`
     expect(stored).not.toContain(SUBSCRIPTION_TOKEN)
-    expect(record.usage).toEqual({ input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: SUBSCRIPTION_ESTIMATE })
+    expect(record.usage).toEqual({
+      input_tokens: 6,
+      uncached_input_tokens: 6,
+      cached_input_tokens: null,
+      cache_write_input_tokens: null,
+      output_tokens: 3,
+      reasoning_output_tokens: null,
+      cost_usd: 0.5,
+      cost_provenance: SUBSCRIPTION_ESTIMATE
+    })
     expect(yield* fs.readFileString(join(staged.job.output_dir, "usage.yml"))).toContain("cost_usd: 0.5\n")
     expect(yield* fs.readFileString(join(staged.job.output_dir, "run.yml"))).toContain("  provider: anthropic\n  auth: subscription\n")
   }), 20_000)
@@ -866,7 +892,7 @@ const LOGIN = chatGptLogin({ refreshedAt: "2026-12-03T11:00:00.000Z" })
 
 const LOGIN_BELOW_ROOT = "state/home/.codex/auth.json"
 
-const CHATGPT_USAGE = { input_tokens: 1000, output_tokens: 100, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." }
+const CHATGPT_USAGE = { ...TOKENS_OF_THE_ROLLOUT, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." }
 
 const quoted = (values: Readonly<Record<string, string>>): string => Object.values(values).map((value) => `'${value}'`).join(" ")
 

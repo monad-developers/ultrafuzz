@@ -1,5 +1,6 @@
 import { resolve } from "node:path"
 import { absurd, Option, Predicate, Result, Schema } from "effect"
+import { type ListPrice, listPriceOf } from "./list-prices"
 import type { AuthMode } from "./routes"
 import type { Harness, Usage } from "./types"
 
@@ -27,19 +28,57 @@ const totalWhenAllCounted = (values: ReadonlyArray<number | null>): number | nul
 
 export const withoutProviderPrefix = (model: string): string => model.replace(/^openrouter\//, "")
 
-export const usageOfOpenCodeSteps = (steps: ReadonlyArray<unknown>, provenance: string): Usage => {
-  const tokens = (step: unknown) => fieldOf(step, "tokens")
-  const cache = (step: unknown) => fieldOf(tokens(step), "cache")
-  const incoming = (step: unknown) =>
-    totalWhenAllCounted([countOrNull(fieldOf(tokens(step), "input")), countOrNull(fieldOf(cache(step), "read") ?? 0), countOrNull(fieldOf(cache(step), "write") ?? 0)])
-  const outgoing = (step: unknown) => totalWhenAllCounted([countOrNull(fieldOf(tokens(step), "output")), countOrNull(fieldOf(tokens(step), "reasoning") ?? 0)])
+interface Tokens {
+  readonly input: number | null
+  readonly uncached: number | null
+  readonly cached: number | null
+  readonly cacheWrite: number | null
+  readonly output: number | null
+  readonly reasoning: number | null
+}
+
+type Cost = Pick<Usage, "cost_usd" | "cost_provenance">
+
+const totalOfEach = (parts: ReadonlyArray<Tokens>): Tokens => ({
+  input: totalWhenAllCounted(parts.map((part) => part.input)),
+  uncached: totalWhenAllCounted(parts.map((part) => part.uncached)),
+  cached: totalWhenAllCounted(parts.map((part) => part.cached)),
+  cacheWrite: totalWhenAllCounted(parts.map((part) => part.cacheWrite)),
+  output: totalWhenAllCounted(parts.map((part) => part.output)),
+  reasoning: totalWhenAllCounted(parts.map((part) => part.reasoning))
+})
+
+const usageWith = (tokens: Tokens, cost: Cost): Usage => ({
+  input_tokens: tokens.input,
+  uncached_input_tokens: tokens.uncached,
+  cached_input_tokens: tokens.cached,
+  cache_write_input_tokens: tokens.cacheWrite,
+  output_tokens: tokens.output,
+  reasoning_output_tokens: tokens.reasoning,
+  cost_usd: cost.cost_usd,
+  cost_provenance: cost.cost_provenance
+})
+
+const tokensOfOpenCodeStep = (step: unknown): Tokens => {
+  const tokens = fieldOf(step, "tokens")
+  const cache = fieldOf(tokens, "cache")
+  const uncached = countOrNull(fieldOf(tokens, "input"))
+  const output = countOrNull(fieldOf(tokens, "output"))
   return {
-    input_tokens: totalWhenAllCounted(steps.map(incoming)),
-    output_tokens: totalWhenAllCounted(steps.map(outgoing)),
-    cost_usd: totalWhenAllCounted(steps.map((step) => countOrNull(fieldOf(step, "cost")))),
-    cost_provenance: steps.length > 0 ? provenance : "unavailable"
+    input: totalWhenAllCounted([uncached, countOrNull(fieldOf(cache, "read") ?? 0), countOrNull(fieldOf(cache, "write") ?? 0)]),
+    uncached,
+    cached: countOrNull(fieldOf(cache, "read")),
+    cacheWrite: countOrNull(fieldOf(cache, "write")),
+    output: totalWhenAllCounted([output, countOrNull(fieldOf(tokens, "reasoning") ?? 0)]),
+    reasoning: countOrNull(fieldOf(tokens, "reasoning"))
   }
 }
+
+export const usageOfOpenCodeSteps = (steps: ReadonlyArray<unknown>, provenance: string): Usage =>
+  usageWith(totalOfEach(steps.map(tokensOfOpenCodeStep)), {
+    cost_usd: totalWhenAllCounted(steps.map((step) => countOrNull(fieldOf(step, "cost")))),
+    cost_provenance: steps.length > 0 ? provenance : "unavailable"
+  })
 
 const usageOfOpenCodeEvents = (events: ReadonlyArray<HarnessEvent>): Usage => {
   const lastOfEachStep = new Map<unknown, unknown>()
@@ -53,7 +92,7 @@ const CLAUDE_ESTIMATE = "Claude Code latest cumulative result.total_cost_usd per
 const NOT_A_CHARGE = "Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token."
 const ZERO_IS_UNKNOWN = "Claude Code reported a cost of zero, which is recorded as unknown"
 
-const costOfClaudeResults = (results: ReadonlyArray<HarnessEvent>, auth: AuthMode | undefined): Pick<Usage, "cost_usd" | "cost_provenance"> => {
+const costOfClaudeResults = (results: ReadonlyArray<HarnessEvent>, auth: AuthMode | undefined): Cost => {
   const reported = totalWhenAllCounted(results.map((result) => countOrNull(result["total_cost_usd"])))
   if (results.length === 0) return { cost_usd: reported, cost_provenance: "unavailable" }
   if (auth !== "subscription") return { cost_usd: reported, cost_provenance: CLAUDE_ESTIMATE }
@@ -61,45 +100,108 @@ const costOfClaudeResults = (results: ReadonlyArray<HarnessEvent>, auth: AuthMod
   return { cost_usd: reported, cost_provenance: `${NOT_A_CHARGE} ${CLAUDE_ESTIMATE}` }
 }
 
-const usageOfClaudeEvents = (events: ReadonlyArray<HarnessEvent>, auth: AuthMode | undefined): Usage => {
+const tokensOfClaudeResult = (result: HarnessEvent): Tokens => {
+  const perModel = result["modelUsage"]
+  const ofTheLead = result["usage"]
+  const counted = (ofEachModel: string, reportedForTheLead: unknown): number | null =>
+    Predicate.isObject(perModel) && Object.keys(perModel).length > 0
+      ? totalWhenAllCounted(Object.values(perModel).map((model) => countOrNull(fieldOf(model, ofEachModel))))
+      : countOrNull(reportedForTheLead)
+  const uncached = counted("inputTokens", fieldOf(ofTheLead, "input_tokens"))
+  const cached = counted("cacheReadInputTokens", fieldOf(ofTheLead, "cache_read_input_tokens"))
+  const cacheWrite = counted("cacheCreationInputTokens", fieldOf(ofTheLead, "cache_creation_input_tokens"))
+  return {
+    input: uncached === null ? null : uncached + (cached ?? 0) + (cacheWrite ?? 0),
+    uncached,
+    cached,
+    cacheWrite,
+    output: counted("outputTokens", fieldOf(ofTheLead, "output_tokens")),
+    reasoning: counted("thinkingTokens", fieldOf(fieldOf(ofTheLead, "output_tokens_details"), "thinking_tokens"))
+  }
+}
+
+const usageOfClaudeEvents = (events: ReadonlyArray<HarnessEvent>, { auth }: AccountedHarness): Usage => {
   const lastResultOfEachSession = new Map<unknown, HarnessEvent>()
   for (const event of events) if (event["type"] === "result") lastResultOfEachSession.set(event["session_id"] ?? "main", event)
   const results = [...lastResultOfEachSession.values()]
-  const tokens = (result: HarnessEvent, names: { readonly perModel: string; readonly total: string }): number | null => {
-    const perModel = result["modelUsage"]
-    return Predicate.isObject(perModel) && Object.keys(perModel).length > 0
-      ? totalWhenAllCounted(Object.values(perModel).map((model) => countOrNull(fieldOf(model, names.perModel))))
-      : countOrNull(fieldOf(result["usage"], names.total))
-  }
+  return usageWith(totalOfEach(results.map(tokensOfClaudeResult)), costOfClaudeResults(results, auth))
+}
+
+const tokensOfCodexResponse = (reported: unknown): Tokens => {
+  const input = countOrNull(fieldOf(reported, "input_tokens"))
+  const cached = countOrNull(fieldOf(reported, "cached_input_tokens"))
+  const cacheWrite = countOrNull(fieldOf(reported, "cache_write_input_tokens"))
   return {
-    input_tokens: totalWhenAllCounted(results.map((result) => tokens(result, { perModel: "inputTokens", total: "input_tokens" }))),
-    output_tokens: totalWhenAllCounted(results.map((result) => tokens(result, { perModel: "outputTokens", total: "output_tokens" }))),
-    ...costOfClaudeResults(results, auth)
+    input,
+    uncached: input === null || cached === null ? null : countOrNull(input - cached - (cacheWrite ?? 0)),
+    cached,
+    cacheWrite,
+    output: countOrNull(fieldOf(reported, "output_tokens")),
+    reasoning: countOrNull(fieldOf(reported, "reasoning_output_tokens"))
+  }
+}
+
+const TOKENS_IN_A_MILLION = 1_000_000
+const MICRODOLLARS_IN_A_DOLLAR = 1_000_000
+
+interface PricedTokens {
+  readonly uncached: number
+  readonly cached: number
+  readonly cacheWrite: number
+  readonly output: number
+}
+
+const atListPrice = (tokens: PricedTokens, price: ListPrice): number => {
+  const ofTheInput = tokens.uncached * price.input + tokens.cached * price.cachedInput + tokens.cacheWrite * (price.cacheWrite ?? price.input)
+  const dollars = (ofTheInput + tokens.output * price.output) / TOKENS_IN_A_MILLION
+  return Math.round(dollars * MICRODOLLARS_IN_A_DOLLAR) / MICRODOLLARS_IN_A_DOLLAR
+}
+
+interface CountedByCodex {
+  readonly tokens: Tokens
+  readonly source: string
+  readonly caveat: string
+}
+
+const estimateOfCodexCost = ({ tokens, source, caveat }: CountedByCodex, model: string): Cost => {
+  const price = Option.getOrUndefined(listPriceOf(model))
+  if (price === undefined) return { cost_usd: null, cost_provenance: `${source}${caveat}; no cost estimate: the price table has no price for the model ID ${model}` }
+  const { uncached, cached, cacheWrite, output } = tokens
+  if (uncached === null || cached === null || output === null) return { cost_usd: null, cost_provenance: `${source}${caveat}; no cost estimate: a token count is missing` }
+  const priceOfAWrite = cacheWrite !== null && price.cacheWrite !== undefined ? "the lowest listed cache-write price" : "the input price"
+  return {
+    cost_usd: atListPrice({ uncached, cached, cacheWrite: cacheWrite ?? 0, output }, price),
+    cost_provenance: `Estimate from list prices of ${price.readOn} (${price.source}), not the charge; ${source} at the prices of ${model}, cache writes at ${priceOfAWrite}${caveat}`
   }
 }
 
 const CHATGPT_SUBSCRIPTION = "ChatGPT subscription; no charge per token;"
 
-const usageOfCodexEvents = (events: ReadonlyArray<HarnessEvent>, auth: AuthMode | undefined): Usage => {
+const usageOfCodexEvents = (events: ReadonlyArray<HarnessEvent>, { auth, model }: AccountedHarness): Usage => {
   const turns = events.filter((event) => event["type"] === "turn.completed")
-  return {
-    input_tokens: totalWhenAllCounted(turns.map((turn) => countOrNull(fieldOf(turn["usage"], "input_tokens")))),
-    output_tokens: totalWhenAllCounted(turns.map((turn) => countOrNull(fieldOf(turn["usage"], "output_tokens")))),
-    cost_usd: null,
-    cost_provenance: auth === "subscription"
-      ? `${CHATGPT_SUBSCRIPTION} token counts from the completed lead turns; subagents may be absent.`
-      : "Codex completed lead turns; cost unavailable without catalog pricing; subagents may be absent"
-  }
+  const tokens = totalOfEach(turns.map((turn) => tokensOfCodexResponse(turn["usage"])))
+  return usageWith(
+    tokens,
+    auth === "subscription"
+      ? { cost_usd: null, cost_provenance: `${CHATGPT_SUBSCRIPTION} token counts from the completed lead turns; subagents may be absent.` }
+      : estimateOfCodexCost({ tokens, source: "Codex completed lead turns", caveat: "; subagents may be absent" }, model)
+  )
 }
 
-export const usageOfCodexResponses = (responses: ReadonlyArray<unknown>, auth: AuthMode | undefined): Usage => ({
-  input_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "input_tokens")))),
-  output_tokens: totalWhenAllCounted(responses.map((response) => countOrNull(fieldOf(response, "output_tokens")))),
-  cost_usd: null,
-  cost_provenance: auth === "subscription"
-    ? `${CHATGPT_SUBSCRIPTION} token counts from the native rollouts.`
-    : "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
-})
+export const usageOfCodexResponses = (responses: ReadonlyArray<unknown>, { auth, model }: AccountedHarness): Usage => {
+  const tokens = totalOfEach(responses.map(tokensOfCodexResponse))
+  return usageWith(
+    tokens,
+    auth === "subscription"
+      ? { cost_usd: null, cost_provenance: `${CHATGPT_SUBSCRIPTION} token counts from the native rollouts.` }
+      : estimateOfCodexCost({ tokens, source: "Codex native response tokens", caveat: "" }, model)
+  )
+}
+
+export interface AccountedHarness {
+  readonly model: string
+  readonly auth?: AuthMode | undefined
+}
 
 interface HarnessSettings {
   readonly model: string
@@ -130,7 +232,7 @@ export interface HarnessAdapter {
   readonly taskGuard: "registered-in-config" | "not-used"
   readonly arguments: (settings: HarnessSettings, sessionId: string | undefined) => ReadonlyArray<string>
   readonly sessionIdOf: (event: HarnessEvent) => unknown
-  readonly usageOf: (events: ReadonlyArray<HarnessEvent>, auth: AuthMode | undefined) => Usage
+  readonly usageOf: (events: ReadonlyArray<HarnessEvent>, harness: AccountedHarness) => Usage
   readonly sessionExport: SessionExport
 }
 
@@ -261,8 +363,8 @@ export const sessionFromEvent = (harness: Harness, event: HarnessEvent): string 
   return typeof id === "string" && SESSION_ID_SAFE_AS_AN_ARGUMENT.test(id) ? id : null
 }
 
-export const usageFromEvents = (harness: { readonly name: Harness; readonly auth?: AuthMode | undefined }, events: ReadonlyArray<HarnessEvent>): Usage =>
-  adapterOf(harness.name).usageOf(events, harness.auth)
+export const usageFromEvents = (harness: AccountedHarness & { readonly name: Harness }, events: ReadonlyArray<HarnessEvent>): Usage =>
+  adapterOf(harness.name).usageOf(events, harness)
 
 const ACCOUNTING_EVENT_TYPES: ReadonlyArray<unknown> = ["result", "step_finish", "turn.completed"]
 

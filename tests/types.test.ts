@@ -83,6 +83,19 @@ test("a key that this version does not know is no fault, at any depth", () => {
   expect(isRunRecord(newer)).toBe(true)
 })
 
+test("a usage with the token split and one with only the four keys of an earlier record are both run records, and a part of the split that is no number is refused", () => {
+  const split = { uncached_input_tokens: 4, cached_input_tokens: 5, cache_write_input_tokens: 1, reasoning_output_tokens: 7 }
+  const withSplit = (changes: object) => ({ ...finished(), usage: { ...finished().usage, ...split, ...changes } })
+  expect(Object.keys(finished().usage)).toEqual(["input_tokens", "output_tokens", "cost_usd", "cost_provenance"])
+  expect(isRunRecord(finished())).toBe(true)
+  expect(isRunRecord(withSplit({}))).toBe(true)
+  expect(isRunRecord(withSplit({ uncached_input_tokens: null, cached_input_tokens: null, cache_write_input_tokens: null, reasoning_output_tokens: null }))).toBe(true)
+  for (const key of Object.keys(split)) {
+    expect([key, isRunRecord(withSplit({ [key]: "7" }))]).toEqual([key, false])
+    expect([key, isRunRecord(withSplit({ [key]: Number.NaN }))]).toEqual([key, false])
+  }
+})
+
 test("an optional field may hold undefined, as the record of a launch does for a repository without a scope", () => {
   const launched = { ...record(), source: { ...record().source, scope: undefined }, harness: { ...record().harness, effort: undefined, version: undefined }, error: undefined, redactions: undefined }
   expect(isRunRecord(launched)).toBe(true)

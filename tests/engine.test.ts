@@ -78,6 +78,27 @@ timed("a launch returns a running run with an ID of its time, the commit of the 
     expect((yield* engine.status(run.id)).state).toBe("running")
   }))
 
+timed("a launch records every key of the usage as unknown, in the order of a finished record, in the stored record and in the staged job", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { home, launch } = yield* local
+    const run = yield* launch({ repository: "example", label: "not-counted-yet" })
+    const stored = JSON.parse(yield* fs.readFileString(join(home, "runs", run.id, "run.json")))
+    const staged = JSON.parse(yield* fs.readFileString(join(home, "runs", run.id, "staging/job.json")))
+    for (const usage of [run.usage, stored.usage, staged.record.usage]) {
+      expect(Object.entries(usage)).toEqual([
+        ["input_tokens", null],
+        ["uncached_input_tokens", null],
+        ["cached_input_tokens", null],
+        ["cache_write_input_tokens", null],
+        ["output_tokens", null],
+        ["reasoning_output_tokens", null],
+        ["cost_usd", null],
+        ["cost_provenance", "unknown"]
+      ])
+    }
+  }))
+
 timed("the executor is asked to launch a run that the registry has as launching, with the API key beside a staged job that does not hold it and a prompt that names the output directory", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem

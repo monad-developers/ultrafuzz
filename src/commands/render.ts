@@ -68,8 +68,53 @@ const SMALLEST_AMOUNT_SHOWN = 0.01
 
 const estimateOf = (cost: number): string => cost < SMALLEST_AMOUNT_SHOWN / 2 ? `< $${SMALLEST_AMOUNT_SHOWN}` : `≈ $${cost.toFixed(2)}`
 
-const costLine = (run: RunRecord): ReadonlyArray<string> =>
-  run.harness?.auth === "subscription" && run.usage.cost_usd ? [`Cost: ${estimateOf(run.usage.cost_usd)} (subscription estimate)`] : []
+const isCount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value)
+
+const TOKEN_SPLIT_KEYS = ["uncached_input_tokens", "cached_input_tokens", "cache_write_input_tokens", "reasoning_output_tokens"] as const
+
+const hasTokenSplit = (usage: RunRecord["usage"]): boolean => TOKEN_SPLIT_KEYS.some((key) => usage[key] !== undefined)
+
+const inThousands = (count: number): string => String(Math.round(count)).replace(/\B(?=(\d{3})+$)/g, ",")
+
+const TENTHS_OF_A_PERCENT = 1000
+
+const cachedShare = (usage: RunRecord["usage"]): string => {
+  const { input_tokens: all, cached_input_tokens: cached } = usage
+  if (!isCount(all) || !isCount(cached) || all <= 0) return ""
+  const tenths = Math.floor(cached * TENTHS_OF_A_PERCENT / all)
+  return ` (${Math.floor(tenths / 10)}.${tenths % 10} % cached)`
+}
+
+const tokensLine = (usage: RunRecord["usage"]): ReadonlyArray<string> => {
+  const counted = [
+    ...(isCount(usage.input_tokens) ? [`${inThousands(usage.input_tokens)} input${cachedShare(usage)}`] : []),
+    ...(isCount(usage.output_tokens) ? [`${inThousands(usage.output_tokens)} output`] : [])
+  ]
+  return counted.length === 0 ? [] : [`Tokens: ${counted.join(", ")}`]
+}
+
+const SUBSCRIPTION_ESTIMATE = "subscription estimate"
+
+const whoseEstimate = (harness: Partial<RunRecord["harness"]> | undefined): string => {
+  if (harness?.auth === "subscription") return SUBSCRIPTION_ESTIMATE
+  switch (harness?.name) {
+    case "codex":
+      return "estimate from list prices"
+    case "claude-code":
+      return "estimate of Claude Code"
+    case "opencode":
+      return "estimate of OpenCode"
+    default:
+      return "estimate"
+  }
+}
+
+const costLineOfAnEarlierRecord = (run: RunRecord): ReadonlyArray<string> =>
+  run.harness?.auth === "subscription" && run.usage.cost_usd ? [`Cost: ${estimateOf(run.usage.cost_usd)} (${SUBSCRIPTION_ESTIMATE})`] : []
+
+const costLine = (run: RunRecord): ReadonlyArray<string> => isCount(run.usage.cost_usd) && run.usage.cost_usd > 0 ? [`Cost: ${estimateOf(run.usage.cost_usd)} (${whoseEstimate(run.harness)})`] : []
+
+const usageLines = (run: RunRecord): ReadonlyArray<string> => hasTokenSplit(run.usage) ? [...tokensLine(run.usage), ...costLine(run)] : []
 
 const detailLines = (run: RunRecord, afterSummary: ReadonlyArray<string>): string => {
   const mergedBefore = notPublishedAgainReason(run.publication)
@@ -87,9 +132,10 @@ const detailLines = (run: RunRecord, afterSummary: ReadonlyArray<string>): strin
   ].join("\n")
 }
 
-export const runDetailLines = (run: RunRecord): string => detailLines(run, [])
+export const runDetailLines = (run: RunRecord): string => detailLines(run, usageLines(run))
 
-export const statusLines = (run: RunRecord): string => detailLines(run, [...routeLine(run.harness), ...costLine(run), ...buildLine(run.ultrafuzz_build)])
+export const statusLines = (run: RunRecord): string =>
+  detailLines(run, [...routeLine(run.harness), ...(hasTokenSplit(run.usage) ? usageLines(run) : costLineOfAnEarlierRecord(run)), ...buildLine(run.ultrafuzz_build)])
 
 export const outcomeFields = (run: RunRecord) => ({
   id: run.id,

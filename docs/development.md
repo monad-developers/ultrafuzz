@@ -148,7 +148,7 @@ All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged err
 | Modal executor | `modal.ts` | [Modal executor](internals/modal-executor.md) |
 | Source and publication | `source.ts`, `publish.ts`, `git.ts`, `github.ts`, `host-command.ts` | [Source and publication](internals/source-and-publication.md) |
 | Result package and redaction | `artifacts.ts`, `redaction.ts` | [Redaction](internals/redaction.md) |
-| Worker | `worker.ts`, `harnesses.ts`, `harness-adapters.ts`, `export-child.ts`, `source-archive.ts`, and `plugins/` | [Worker](internals/worker.md) |
+| Worker | `worker.ts`, `harnesses.ts`, `harness-adapters.ts`, `list-prices.ts`, `export-child.ts`, `source-archive.ts`, and `plugins/` | [Worker](internals/worker.md) |
 | Child processes, files and thrown values | `subprocess.ts`, `files.ts`, `thrown.ts` | [Platform modules](internals/platform-modules.md) |
 
 - `src/application.ts` is the only module that connects the services of the command line with their production layers. `src/worker.ts` has the layer of the worker.

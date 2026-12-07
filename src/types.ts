@@ -61,9 +61,15 @@ export const InputRecord = Schema.Struct({
 })
 export type InputRecord = Types.DeepMutable<typeof InputRecord.Type>
 
+const CountOrUnknown = Schema.NullOr(Schema.Finite)
+
 export const Usage = Schema.Struct({
-  input_tokens: Schema.NullOr(Schema.Finite),
-  output_tokens: Schema.NullOr(Schema.Finite),
+  input_tokens: CountOrUnknown,
+  uncached_input_tokens: Schema.optional(CountOrUnknown),
+  cached_input_tokens: Schema.optional(CountOrUnknown),
+  cache_write_input_tokens: Schema.optional(CountOrUnknown),
+  output_tokens: CountOrUnknown,
+  reasoning_output_tokens: Schema.optional(CountOrUnknown),
   cost_usd: Schema.NullOr(Schema.Finite),
   cost_provenance: Schema.String
 })

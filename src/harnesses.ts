@@ -21,6 +21,7 @@ import {
   textWithByteOrderMarkKept
 } from "./files"
 import {
+  type AccountedHarness,
   adapterOf,
   fieldOf,
   type HarnessAdapter,
@@ -415,24 +416,32 @@ const exportOpenCodeSessions = Effect.fn("Harnesses.exportOpenCodeSessions")(fun
   return Option.some(usageOfOpenCodeSteps(store.finishedSteps, "OpenCode native completed step-finish.cost across all sessions; estimate, unfinished steps may be absent"))
 })
 
+const totalOfTheSession = (event: JsonObject): unknown => fieldOf(fieldOf(event["payload"], "info"), "total_token_usage")
+
 const codexResponses = Effect.fn("Harnesses.codexResponses")(function*(directory: string) {
   const responses = new Map<unknown, JsonObject>()
   for (const path of yield* regularFilesBelow(directory)) {
     if (!path.endsWith(".jsonl")) continue
+    const ofThisFile = { records: 0, lastTotal: Option.none<JsonObject>() }
     for (const [index, line] of (yield* readTextKeepingBom(path)).split("\n").entries()) {
       const event = Option.getOrUndefined(jsonObjectOfLine(line))
       if (event === undefined) continue
       const payload = event["payload"]
       const usage = fieldOf(payload, "usage")
-      if (event["type"] === "token_usage_record" && Predicate.isObject(usage)) responses.set(fieldOf(payload, "response_id") ?? `${path}:${index}`, usage)
+      const total = totalOfTheSession(event)
+      if (event["type"] === "token_usage_record" && Predicate.isObject(usage)) {
+        responses.set(fieldOf(payload, "response_id") ?? `${path}:${index}`, usage)
+        ofThisFile.records += 1
+      } else if (Predicate.isObject(total)) ofThisFile.lastTotal = Option.some(total)
     }
+    if (ofThisFile.records === 0 && Option.isSome(ofThisFile.lastTotal)) responses.set(`${path}:total`, ofThisFile.lastTotal.value)
   }
   return [...responses.values()]
 })
 
-const codexNativeUsage = Effect.fn("Harnesses.codexNativeUsage")(function*(directory: string, auth: AuthMode | undefined) {
+const codexNativeUsage = Effect.fn("Harnesses.codexNativeUsage")(function*(directory: string, harness: AccountedHarness) {
   const responses = yield* codexResponses(directory)
-  return responses.length === 0 ? Option.none<Usage>() : Option.some(usageOfCodexResponses(responses, auth))
+  return responses.length === 0 ? Option.none<Usage>() : Option.some(usageOfCodexResponses(responses, harness))
 })
 
 export const exportSessions = Effect.fn("Harnesses.exportSessions")(function*(run: SessionExportRun) {
@@ -443,7 +452,7 @@ export const exportSessions = Effect.fn("Harnesses.exportSessions")(function*(ru
   switch (plan._tag) {
     case "CopiedFromNativeHome": {
       yield* run.write([made, { _tag: "CopyTree", from: join(context.nativeHome, plan.directory), to: destination }])
-      const usage: Option.Option<Usage> = plan.usage === "from-codex-rollouts" ? yield* codexNativeUsage(destination, context.auth) : Option.none()
+      const usage: Option.Option<Usage> = plan.usage === "from-codex-rollouts" ? yield* codexNativeUsage(destination, context) : Option.none()
       return usage
     }
     case "ExportedFromOpenCodeDatabase": {

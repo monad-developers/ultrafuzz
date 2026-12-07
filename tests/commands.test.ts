@@ -676,6 +676,173 @@ live("publish takes one run ID and no option of its own", () =>
     expect((yield* (yield* registryAt(home)).read(id)).publication).toEqual(NEVER_PUBLISHED)
   }))
 
+const USAGE_KEYS = ["input_tokens", "uncached_input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens", "reasoning_output_tokens", "cost_usd", "cost_provenance"]
+
+const CODEX_SPLIT = {
+  input_tokens: 6_000_000,
+  uncached_input_tokens: 400_000,
+  cached_input_tokens: 4_000_000,
+  cache_write_input_tokens: 1_600_000,
+  output_tokens: 300_000,
+  reasoning_output_tokens: 90_000
+}
+
+const CLAUDE_SPLIT = {
+  input_tokens: 860_150,
+  uncached_input_tokens: 150,
+  cached_input_tokens: 800_000,
+  cache_write_input_tokens: 60_000,
+  output_tokens: 10_000,
+  reasoning_output_tokens: 4000
+}
+
+const ROUTES_WITH_USAGE = [
+  {
+    title: "Codex with an API key",
+    harness: { name: "codex", model: "gpt-5.6-luna", provider: "openai", auth: "api-key" },
+    usage: { ...CODEX_SPLIT, cost_usd: 0.92, cost_provenance: "made-up estimate from list prices" },
+    route: "Model route: openai, api-key",
+    lines: "Tokens: 6,000,000 input (66.6 % cached), 300,000 output\nCost: ≈ $0.92 (estimate from list prices)\n"
+  },
+  {
+    title: "Codex on a ChatGPT subscription",
+    harness: { name: "codex", model: "gpt-5.6-luna", provider: "openai", auth: "subscription" },
+    usage: { ...CODEX_SPLIT, cost_usd: null, cost_provenance: "made-up sentence of a subscription" },
+    route: "Model route: openai, subscription",
+    lines: "Tokens: 6,000,000 input (66.6 % cached), 300,000 output\n"
+  },
+  {
+    title: "Claude Code with an API key",
+    harness: { name: "claude-code", model: "claude-example", provider: "anthropic", auth: "api-key" },
+    usage: { ...CLAUDE_SPLIT, cost_usd: 2.75, cost_provenance: "made-up estimate of the harness" },
+    route: "Model route: anthropic, api-key",
+    lines: "Tokens: 860,150 input (93.0 % cached), 10,000 output\nCost: ≈ $2.75 (estimate of Claude Code)\n"
+  },
+  {
+    title: "Claude Code on a Claude subscription",
+    harness: { name: "claude-code", model: "claude-example", provider: "anthropic", auth: "subscription" },
+    usage: { ...CLAUDE_SPLIT, cost_usd: 2.75, cost_provenance: "made-up estimate that is no charge" },
+    route: "Model route: anthropic, subscription",
+    lines: "Tokens: 860,150 input (93.0 % cached), 10,000 output\nCost: ≈ $2.75 (subscription estimate)\n"
+  },
+  {
+    title: "OpenCode on OpenRouter",
+    harness: { name: "opencode", model: "vendor/model", provider: "openrouter", auth: "api-key" },
+    usage: {
+      input_tokens: 22_600,
+      uncached_input_tokens: 7500,
+      cached_input_tokens: 15_000,
+      cache_write_input_tokens: 100,
+      output_tokens: 550,
+      reasoning_output_tokens: 100,
+      cost_usd: 0.87,
+      cost_provenance: "made-up figure of the harness"
+    },
+    route: "Model route: openrouter, api-key",
+    lines: "Tokens: 22,600 input (66.3 % cached), 550 output\nCost: ≈ $0.87 (estimate of OpenCode)\n"
+  }
+] as const
+
+for (const route of ROUTES_WITH_USAGE) {
+  live(`status, wait, collect and publish show the tokens with their cached share and the cost of a run of ${route.title} in the same lines, list stays one line, and the JSON output has the eight usage keys`, () =>
+    Effect.gen(function*() {
+      const home = yield* workspace
+      const record = yield* settledRun(home, { harness: route.harness, usage: route.usage, publication: NEVER_PUBLISHED })
+      const report = reportOf(home)
+      const summary = `${id}  baseline  succeeded (completed)\n`
+      expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: `${summary}${route.route}\n${route.lines}Report: ${report}\n` })
+      for (const command of ["wait", "collect"]) {
+        expect([command, yield* cli(home, command, id)]).toEqual([command, { code: 0, err: "", out: `${summary}${route.lines}Report: ${report}\n` }])
+      }
+      expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  ${report}\n`)
+      for (const command of ["status", "wait", "collect"]) {
+        const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+        expect(Object.keys(json)).toEqual(FIELDS_OF_A_RUN_LINE)
+        expect(json.run.usage).toEqual(record.usage)
+        expect(Object.keys(json.run.usage)).toEqual(USAGE_KEYS)
+      }
+      expect(Object.keys(JSON.parse((yield* cli(home, "list", "--json")).out).runs[0].usage)).toEqual(USAGE_KEYS)
+      expect(yield* cli(home, "publish", id)).toEqual({ code: 0, err: "", out: `${summary}${route.lines}Report: ${report}\nResults PR: ${pullRequest}\n` })
+      const published = JSON.parse((yield* cli(home, "publish", id, "--json")).out)
+      expect([Object.keys(published), published.run.usage]).toEqual([FIELDS_OF_A_RUN_LINE, record.usage])
+    }).pipe(Effect.provide(publisherThat(() => Effect.succeed({ pr_url: pullRequest })))))
+}
+
+live("cancel shows the same usage lines for a record that has counts, and no usage line for a run whose counts are all unknown, as every run is before it ends", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const [codex] = ROUTES_WITH_USAGE
+    yield* writeRecord(home, finished(home, { ...NOT_ENDED, state: "running", harness: codex.harness, usage: codex.usage }))
+    expect(yield* cli(home, "cancel", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  running (stop requested)\n${codex.lines}` })
+    const notCounted = {
+      input_tokens: null,
+      uncached_input_tokens: null,
+      cached_input_tokens: null,
+      cache_write_input_tokens: null,
+      output_tokens: null,
+      reasoning_output_tokens: null,
+      cost_usd: null,
+      cost_provenance: "unknown"
+    }
+    yield* writeRecord(home, finished(home, { ...NOT_ENDED, state: "running", harness: codex.harness, usage: notCounted }))
+    expect(yield* cli(home, "cancel", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  running (stop requested)\n` })
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  running (stop requested)\n${codex.route}\n`)
+    expect(Object.keys(JSON.parse((yield* cli(home, "cancel", id, "--json")).out).run.usage)).toEqual(USAGE_KEYS)
+  }).pipe(Effect.provide(stoppable)))
+
+live("the tokens line shows the counts that the record has, the cached share is cut to a tenth of a percent, and a cost line needs a cost above zero", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const report = reportOf(home)
+    const [, , , , openCode] = ROUTES_WITH_USAGE
+    yield* settledRun(home)
+    const linesFor = Effect.fn("linesFor")(function*(changes: Partial<RunRecord["usage"]>) {
+      yield* writeRecord(home, finished(home, { harness: openCode.harness, usage: { ...openCode.usage, ...changes } }))
+      return (yield* cli(home, "wait", id)).out.replace(`${id}  baseline  succeeded (completed)\n`, "").replace(`Report: ${report}\n`, "")
+    })
+    const cost = "Cost: ≈ $0.87 (estimate of OpenCode)\n"
+    expect(yield* linesFor({ input_tokens: 1000, cached_input_tokens: null })).toBe(`Tokens: 1,000 input, 550 output\n${cost}`)
+    expect(yield* linesFor({ input_tokens: null })).toBe(`Tokens: 550 output\n${cost}`)
+    expect(yield* linesFor({ output_tokens: null })).toBe(`Tokens: 22,600 input (66.3 % cached)\n${cost}`)
+    expect(yield* linesFor({ input_tokens: null, output_tokens: null })).toBe(cost)
+    expect(yield* linesFor({ input_tokens: 999, cached_input_tokens: 0 })).toBe(`Tokens: 999 input (0.0 % cached), 550 output\n${cost}`)
+    expect(yield* linesFor({ input_tokens: 1000, cached_input_tokens: 1000 })).toBe(`Tokens: 1,000 input (100.0 % cached), 550 output\n${cost}`)
+    expect(yield* linesFor({ input_tokens: 10_000, cached_input_tokens: 9999 })).toBe(`Tokens: 10,000 input (99.9 % cached), 550 output\n${cost}`)
+    expect(yield* linesFor({ input_tokens: 100, cached_input_tokens: 57 })).toBe(`Tokens: 100 input (57.0 % cached), 550 output\n${cost}`)
+    expect(yield* linesFor({ input_tokens: 0, cached_input_tokens: 0 })).toBe(`Tokens: 0 input, 550 output\n${cost}`)
+    expect(yield* linesFor({ input_tokens: 1_234_567_890, cached_input_tokens: 1_234_567_890, output_tokens: 12_345_678 })).toBe(
+      `Tokens: 1,234,567,890 input (100.0 % cached), 12,345,678 output\n${cost}`
+    )
+    const tokens = "Tokens: 22,600 input (66.3 % cached), 550 output\n"
+    expect(yield* linesFor({ cost_usd: null })).toBe(tokens)
+    expect(yield* linesFor({ cost_usd: 0 })).toBe(tokens)
+    expect(yield* linesFor({ cost_usd: 0.004 })).toBe(`${tokens}Cost: < $0.01 (estimate of OpenCode)\n`)
+    expect(yield* linesFor({ cost_usd: 1234.5 })).toBe(`${tokens}Cost: ≈ $1234.50 (estimate of OpenCode)\n`)
+    yield* writeRecord(home, finished(home, { usage: openCode.usage }))
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\n${openCode.lines}Report: ${report}\n`)
+  }))
+
+live("a record with only the four usage keys of an earlier commit prints as before in every command, also when it holds tokens and a cost", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const report = reportOf(home)
+    const earlier = { input_tokens: 6_000_000, output_tokens: 300_000, cost_usd: 2.75, cost_provenance: "made-up sentence of an earlier commit" }
+    const summary = `${id}  baseline  succeeded (completed)\n`
+    yield* settledRun(home)
+    for (const route of ROUTES_WITH_USAGE) {
+      const record = finished(home, { harness: route.harness, usage: earlier })
+      yield* writeRecord(home, record)
+      const costOfASubscription = route.harness.auth === "subscription" ? "Cost: ≈ $2.75 (subscription estimate)\n" : ""
+      expect([route.title, (yield* cli(home, "status", id)).out]).toEqual([route.title, `${summary}${route.route}\n${costOfASubscription}Report: ${report}\n`])
+      for (const command of ["wait", "collect"]) {
+        expect([route.title, command, (yield* cli(home, command, id)).out]).toEqual([route.title, command, `${summary}Report: ${report}\n`])
+      }
+      const usage = JSON.parse((yield* cli(home, "status", id, "--json")).out).run.usage
+      expect([usage, Object.keys(usage)]).toEqual([earlier, ["input_tokens", "output_tokens", "cost_usd", "cost_provenance"]])
+      expect(JSON.parse(yield* (yield* FileSystem.FileSystem).readFileString(join(home, "runs", id, "run.json"))).usage).toEqual(earlier)
+    }
+  }))
+
 live("publish of a run without a recorded results repository uses the one that ultrafuzz.toml has for the repository of the run", () =>
   Effect.gen(function*() {
     const home = yield* workspace
