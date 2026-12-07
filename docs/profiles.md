@@ -48,6 +48,8 @@ The profile contains the Pareto v2 workflow from [Can open-weight models achieve
 - `skills/pareto-security-review/references/delegation.md`: how the coordinating session starts, waits for and closes a subagent on each harness.
 - `config/`: one set of harness settings for each harness, described below.
 
+The [Results](../README.md#results) section of the README shows two charts from that post. The charts show the Pareto workflow on Benchmark A of the post. That workflow is the version before Pareto v2.
+
 The prompts, the scripts and the workflow values are the same for the three harnesses, so the digest of the profile is the same too. Only the way to start a subagent differs. The run context in the prompt names the harness, the model and the effort of the run. The coordinating session writes them into the review configuration and follows the section of `delegation.md` for its harness:
 
 | Harness | How a task is started | What the profile sets in `config/` |

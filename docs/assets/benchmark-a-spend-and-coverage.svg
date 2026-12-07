@@ -1,0 +1,89 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 660" width="800" height="660" role="img" aria-labelledby="title desc" font-family="system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+<title id="title">Recorded model spend and weighted coverage</title>
+<desc id="desc">Scatter chart of 23 model configurations on Benchmark A: recorded model spend per audit in USD on a logarithmic axis and severity-weighted coverage in percent. Ultrafuzz v0.2 with DeepSeek V4.1 Flash 1017: 85.5% for USD 39.20. Mythos 5.2: 84.9% for USD 582.96. Mythos 5.1: 67.3% for USD 883.19.</desc>
+<style>@media (prefers-color-scheme: dark){.bg{fill:#191919;stroke:#303030}.t1{fill:#efefef}.t2{fill:#9c9c9c}.grid{stroke:#303030}.axis{stroke:#474747}.acc{fill:#338ced}.ctx{fill:#7d7d7d}.ink{stroke:#efefef}.ring{stroke:#191919}}</style>
+<rect class="bg" x="0.5" y="0.5" width="799" height="659" rx="8" fill="#ffffff" stroke="#e7e7e7"/>
+<text x="16" y="32" class="t1" fill="#191919" font-size="16" font-weight="600">Recorded model spend and weighted coverage</text>
+<text x="16" y="52" class="t2" fill="#666666" font-size="12">Benchmark A, catalog of 54 issues (5 Medium, 49 Low). One point for each model configuration.</text>
+<circle class="acc" cx="22" cy="72" r="5" fill="#257de0"/>
+<text x="34" y="76" class="t2" fill="#666666" font-size="12">Ultrafuzz v0.2: mean of three runs</text>
+<circle class="ctx" cx="262" cy="72" r="5" fill="#8a8a8a"/>
+<text x="274" y="76" class="t2" fill="#666666" font-size="12">Other configurations: one run each</text>
+<line x1="504" y1="72" x2="528" y2="72" class="ink" stroke="#191919" stroke-width="2"/>
+<text x="536" y="76" class="t2" fill="#666666" font-size="12">Observed frontier</text>
+<text x="64" y="100" class="t1" fill="#191919" font-size="12" font-weight="600">Severity-weighted coverage</text>
+<line x1="64" y1="432" x2="776" y2="432" class="grid" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="64" y1="352" x2="776" y2="352" class="grid" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="64" y1="272" x2="776" y2="272" class="grid" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="64" y1="192" x2="776" y2="192" class="grid" stroke="#e7e7e7" stroke-width="1"/>
+<line x1="64" y1="112" x2="776" y2="112" class="grid" stroke="#e7e7e7" stroke-width="1"/>
+<text x="56" y="516" class="t2" fill="#666666" font-size="11" text-anchor="end">0%</text>
+<text x="56" y="436" class="t2" fill="#666666" font-size="11" text-anchor="end">20%</text>
+<text x="56" y="356" class="t2" fill="#666666" font-size="11" text-anchor="end">40%</text>
+<text x="56" y="276" class="t2" fill="#666666" font-size="11" text-anchor="end">60%</text>
+<text x="56" y="196" class="t2" fill="#666666" font-size="11" text-anchor="end">80%</text>
+<text x="56" y="116" class="t2" fill="#666666" font-size="11" text-anchor="end">100%</text>
+<text x="64" y="532" class="t2" fill="#666666" font-size="11" text-anchor="middle">$0.1</text>
+<line x1="242" y1="112" x2="242" y2="512" class="grid" stroke="#e7e7e7" stroke-width="1"/>
+<text x="242" y="532" class="t2" fill="#666666" font-size="11" text-anchor="middle">$1</text>
+<line x1="420" y1="112" x2="420" y2="512" class="grid" stroke="#e7e7e7" stroke-width="1"/>
+<text x="420" y="532" class="t2" fill="#666666" font-size="11" text-anchor="middle">$10</text>
+<line x1="598" y1="112" x2="598" y2="512" class="grid" stroke="#e7e7e7" stroke-width="1"/>
+<text x="598" y="532" class="t2" fill="#666666" font-size="11" text-anchor="middle">$100</text>
+<line x1="776" y1="112" x2="776" y2="512" class="grid" stroke="#e7e7e7" stroke-width="1"/>
+<text x="776" y="532" class="t2" fill="#666666" font-size="11" text-anchor="end">$1,000</text>
+<line x1="64" y1="112" x2="64" y2="512" class="axis" stroke="#c2c2c2" stroke-width="1"/>
+<line x1="64" y1="512" x2="776" y2="512" class="axis" stroke="#c2c2c2" stroke-width="1"/>
+<text x="420" y="556" class="t1" fill="#191919" font-size="12" text-anchor="middle" font-weight="600">Recorded model spend per audit (USD, logarithmic scale)</text>
+<path class="ink" d="M181.6 506H213.1V465.8H353.9V399.4H403.6V294.9H486.6V203.5H525.6V170" fill="none" stroke="#191919" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<line x1="495.5" y1="170" x2="547.2" y2="170" class="ink" stroke="#191919" stroke-width="1.5"/>
+<line x1="495.5" y1="166" x2="495.5" y2="174" class="ink" stroke="#191919" stroke-width="1.5"/>
+<line x1="547.2" y1="166" x2="547.2" y2="174" class="ink" stroke="#191919" stroke-width="1.5"/>
+<circle cx="766.4" cy="242.7" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="734.3" cy="172.3" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="544.3" cy="391.4" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="676.8" cy="193.4" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="637.9" cy="497.9" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="416.7" cy="489.9" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="436.4" cy="343.2" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="433.3" cy="481.8" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="486.6" cy="203.5" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="404.3" cy="497.9" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="181.6" cy="506" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="353.9" cy="399.4" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="213.1" cy="465.8" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="403.6" cy="294.9" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="582.3" cy="481.8" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="473.2" cy="481.8" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="593.8" cy="290.9" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="330.6" cy="506" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="516.3" cy="449.7" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="304.3" cy="471.8" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="347.1" cy="493.9" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="745.9" cy="501.9" r="5" class="ctx ring" fill="#8a8a8a" stroke="#ffffff" stroke-width="2"/>
+<circle cx="525.6" cy="170" r="6" class="acc ring" fill="#257de0" stroke="#ffffff" stroke-width="2"/>
+<text x="511.6" y="140" class="t1" fill="#191919" font-size="12" text-anchor="end" font-weight="600">Ultrafuzz v0.2 (DeepSeek V4.1 Flash 1017)</text>
+<text x="511.6" y="154" class="t2" fill="#666666" font-size="11" text-anchor="end">85.5%, USD 39.20</text>
+<text x="760.3" y="136.3" class="t1" fill="#191919" font-size="11" text-anchor="end">Mythos 5.2</text>
+<text x="760.3" y="150.3" class="t2" fill="#666666" font-size="11" text-anchor="end">84.9%, USD 582.96</text>
+<text x="754.4" y="239.7" class="t1" fill="#191919" font-size="11" text-anchor="end">Mythos 5.1</text>
+<text x="754.4" y="253.7" class="t2" fill="#666666" font-size="11" text-anchor="end">67.3%, USD 883.19</text>
+<text x="476.6" y="181.5" class="t1" fill="#191919" font-size="11" text-anchor="end">GPT-6.2 Astra</text>
+<text x="476.6" y="195.5" class="t2" fill="#666666" font-size="11" text-anchor="end">77.1%, USD 23.68</text>
+<text x="765.9" y="467.9" class="t1" fill="#191919" font-size="11" text-anchor="end">Ultrafuzz v0.1 (exhaustive, Kimi K3)</text>
+<text x="765.9" y="481.9" class="t2" fill="#666666" font-size="11" text-anchor="end">2.5%, USD 677.43</text>
+<text x="676.8" y="213.4" class="t2" fill="#666666" font-size="11" text-anchor="middle">Opus 5.5 20x</text>
+<text x="603.8" y="294.9" class="t2" fill="#666666" font-size="11">Kimi K3.1 Pro 20x</text>
+<text x="393.6" y="288.9" class="t2" fill="#666666" font-size="11" text-anchor="end">DeepSeek V4.1 Flash 1017 20x</text>
+<text x="446.4" y="347.2" class="t2" fill="#666666" font-size="11">Daybreak 20x</text>
+<text x="554.3" y="395.4" class="t2" fill="#666666" font-size="11">Opus 5.5</text>
+<text x="343.9" y="393.4" class="t2" fill="#666666" font-size="11" text-anchor="end">DeepSeek V4.1 Flash 20x</text>
+<text x="506.3" y="453.7" class="t2" fill="#666666" font-size="11" text-anchor="end">GLM-5.3 20x</text>
+<text x="213.1" y="453.8" class="t2" fill="#666666" font-size="11" text-anchor="middle">DeepSeek V4.1 Flash 1017</text>
+<text x="205.6" y="494" class="t2" fill="#666666" font-size="11" text-anchor="end">DeepSeek V4.1 Flash</text>
+<text x="16" y="582" class="t2" fill="#666666" font-size="11">Points without a name, from left to right: Gemini 4 Argon, GLM-5.3, Gemini 4 Argon Low, Kimi K3, Daybreak,</text>
+<text x="16" y="598" class="t2" fill="#666666" font-size="11">GPT-6 Sol Daybreak Blue (multi-agent), Kimi K3.1 Pro, Kimi K3 20x, Mythos 5.1 + DeepSeek 20x.</text>
+<text x="16" y="614" class="t2" fill="#666666" font-size="11">Whisker: one sample standard deviation of the spend (USD 12.65). For coverage it is 0.6 percentage points, smaller than the point.</text>
+<text x="16" y="630" class="t2" fill="#666666" font-size="11">Source: monad.xyz/blog/can-open-weight-models-achieve-frontier-security-performance, Figure 4.</text>
+<text x="16" y="646" class="t2" fill="#666666" font-size="11">Post of 25 November 2026. Values read from the page on 7 December 2026.</text>
+</svg>
