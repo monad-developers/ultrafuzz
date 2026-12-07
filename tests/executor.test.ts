@@ -2,6 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { Clock, Effect, FileSystem, Option, Result } from "effect"
+import { listSync } from "tar"
 import { applicationLayer } from "../src/application"
 import type { Config } from "../src/config"
 import {
@@ -14,6 +15,7 @@ import {
   RUN_STORE_MOUNT,
   stageRuntime,
   storedRunRecord,
+  tarOfDirectory,
   WORKER_COMMAND
 } from "../src/executor"
 import { type ExecutorName, EXECUTORS, type RunRecord } from "../src/types"
@@ -146,6 +148,23 @@ live("the staged runtime is the worker bundle and the plugins of the package, an
     yield* stageRuntime({ stagingDirectory, packageRoot })
     expect(yield* fs.readFileString(join(stagingDirectory, "runtime/worker.js"))).toBe("worker\n")
     expect(yield* fs.readFileString(join(stagingDirectory, "runtime/plugins/opencode/plugin.js"))).toBe("export {}\n")
+  }))
+
+live("the archive of a staged directory names the entries of one directory in the order of their names, and a name that is gone when the archive is written fails the pack in the words of the system", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const root = yield* temporaryDirectory
+    const directory = join(root, "staging")
+    yield* fs.makeDirectory(join(directory, "profile/skills"), { recursive: true })
+    for (const name of ["profile/b.md", "profile/skills/SKILL.md", "profile/a.md", "profile/Z.md"]) yield* fs.writeFileString(join(directory, name), `${name}\n`)
+    yield* tarOfDirectory({ directory, archive: join(root, "staging.tar") })
+    const names: Array<string> = []
+    listSync({ file: join(root, "staging.tar"), onEntry: (entry) => names.push(entry.path) })
+    expect(names).toEqual(["./profile/", "./profile/Z.md", "./profile/a.md", "./profile/b.md", "./profile/skills/", "./profile/skills/SKILL.md"])
+    const listsANameThatIsGone: FileSystem.FileSystem = { ...fs, readDirectory: () => Effect.succeed(["profile", "job.json"]) }
+    const packed = tarOfDirectory({ directory, archive: join(root, "second.tar") })
+    const failure = yield* Effect.flip(Effect.provideService(packed, FileSystem.FileSystem, listsANameThatIsGone))
+    expect(failure.message).toBe(`ENOENT: no such file or directory, lstat '${join(directory, "job.json")}'`)
   }))
 
 it.effect("a stored record keeps each key that the check does not know, and text that is no v0.2 record of a known executor is refused as unusable", () =>

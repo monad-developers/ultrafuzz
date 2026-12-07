@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { createHash } from "node:crypto"
 import { basename, dirname, join } from "node:path"
 import { Deferred, Effect, Exit, Fiber, FileSystem, Layer, PlatformError } from "effect"
-import { extract, list } from "tar"
+import { extractSync, listSync } from "tar"
 import { Git } from "../src/git"
 import { stagingOperations } from "../src/source"
 import { environmentOfThisProcessWith, KillGrace, Subprocess } from "../src/subprocess"
@@ -69,13 +69,13 @@ const repositoryWith = (files: Readonly<Record<string, string>>) => repositoryOf
 
 const entriesOf = (archive: string): ReadonlyArray<string> => {
   const names: Array<string> = []
-  list({ file: archive, sync: true, onReadEntry: (entry) => names.push(entry.path) })
+  listSync({ file: archive, onEntry: (entry) => names.push(entry.path) })
   return names
 }
 
 const unpacked = Effect.fn("unpacked")(function*(archive: string) {
   const directory = yield* temporaryDirectory
-  extract({ cwd: directory, file: archive, sync: true })
+  extractSync({ cwd: directory, file: archive })
   return directory
 })
 
@@ -130,6 +130,20 @@ live("two snapshots of one commit give the same archive, byte for byte", () =>
     yield* Effect.sleep("1100 millis")
     const two = yield* staging.prepareSource({ repository, revision: undefined, destination: join(root, "two") })
     expect(Buffer.from(yield* fs.readFile(one.archive)).equals(Buffer.from(yield* fs.readFile(two.archive)))).toBe(true)
+  }))
+
+live("the archive of a snapshot names the entries of one directory together and in the order of their names, and what a directory holds after the directory", () =>
+  Effect.gen(function*() {
+    const staging = yield* stagingOperations
+    const { root, repository } = yield* repositoryWith({
+      "lib/z.sol": "contract Z {}\n",
+      "a.sol": "contract A {}\n",
+      "lib/math/Sum.sol": "library Sum {}\n",
+      "Token.sol": "contract Token {}\n",
+      "lib/Base.sol": "contract Base {}\n"
+    })
+    const snapshot = yield* staging.prepareSource({ repository, revision: undefined, destination: join(root, "prepared") })
+    expect(entriesOf(snapshot.archive)).toEqual(["./", "./Token.sol", "./a.sol", "./lib/", "./lib/Base.sol", "./lib/math/", "./lib/z.sol", "./lib/math/Sum.sol"])
   }))
 
 live("a snapshot that is refused leaves no temporary directory, and the earlier archive and workspace stay", () =>

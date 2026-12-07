@@ -2,7 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
 import { Effect, FileSystem, Sink } from "effect"
-import { create as createArchive } from "tar"
+import { createSync as createArchive } from "tar"
 import { unpackDockerCopy } from "../src/docker-archive"
 import { listing } from "./support/docker"
 import * as it from "./support/effect"
@@ -20,7 +20,7 @@ live("an archive that the tar library wrote is unpacked with its files, and a li
     yield* fs.writeFileString(join(source, "report.md"), "real", { mode: 0o600 })
     yield* fs.writeFileString(join(home, "secret.txt"), "outside")
     yield* fs.symlink("../../../secret.txt", join(source, "leak.txt"))
-    createArchive({ file: join(home, "outputs.tar"), cwd: join(home, "source"), sync: true }, ["outputs"])
+    createArchive({ file: join(home, "outputs.tar"), cwd: join(home, "source") }, ["outputs"])
     const omitted = yield* unpackDockerCopy({ archive: join(home, "outputs.tar"), destination, copied: { _tag: "Directory", name: "outputs" } })
     expect(omitted).toEqual([{ path: "raw/leak.txt", reason: "symbolic link excluded; the original stays in the Docker volume" }])
     expect(yield* listing(destination)).toEqual(["raw/", "raw/report.md"])
@@ -36,7 +36,7 @@ live("a second name of a hard-linked file whose copy ends with a defect is left 
     yield* fs.link(join(home, "outputs/raw/a-first-name.md"), join(home, "outputs/raw/c-third-name.md"))
     const archive = join(home, "outputs.tar")
     const inArchiveOrder = ["outputs", "outputs/raw", "outputs/raw/a-first-name.md", "outputs/raw/b-second-name.md", "outputs/raw/c-third-name.md"]
-    createArchive({ cwd: home, file: archive, sync: true, noDirRecurse: true }, inArchiveOrder)
+    createArchive({ cwd: home, file: archive, noDirRecurse: true }, inArchiveOrder)
     const destination = join(home, "collected")
     const copyThatEndsWithADefect = join(destination, "raw/b-second-name.md")
     const files: FileSystem.FileSystem = {

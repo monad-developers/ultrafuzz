@@ -2,7 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join } from "node:path"
 import { Effect, FileSystem } from "effect"
-import { create as createArchive } from "tar"
+import { createSync as createArchive } from "tar"
 import * as it from "./support/effect"
 import { FIXTURE_KEY, stagedJob, workerOn } from "./support/worker"
 
@@ -20,7 +20,7 @@ live("the fake harness of the image of the Docker integration test gives the wor
     yield* fs.makeDirectory(bin)
     yield* fs.makeDirectory(source)
     yield* fs.writeFileString(join(source, "Vault.sol"), "contract Vault {}\n")
-    createArchive({ gzip: true, cwd: source, file: join(root, "source.tar.gz"), sync: true }, ["Vault.sol"])
+    createArchive({ gzip: true, cwd: source, file: join(root, "source.tar.gz") }, ["Vault.sol"])
     yield* fs.writeFileString(join(bin, "opencode"), `${script}\n`, { mode: 0o755 })
     yield* fs.writeFileString(join(bin, "sync"), "#!/bin/sh\n", { mode: 0o755 })
     yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))
@@ -112,7 +112,7 @@ for (const route of ROUTE_HARNESSES) {
       yield* fs.makeDirectory(bin)
       yield* fs.makeDirectory(source)
       yield* fs.writeFileString(join(source, "Vault.sol"), "contract Vault {}\n")
-      createArchive({ gzip: true, cwd: source, file: join(root, "source.tar.gz"), sync: true }, ["Vault.sol"])
+      createArchive({ gzip: true, cwd: source, file: join(root, "source.tar.gz") }, ["Vault.sol"])
       yield* fs.writeFileString(join(bin, route.command), script, { mode: 0o755 })
       yield* fs.writeFileString(join(bin, "sync"), "#!/bin/sh\n", { mode: 0o755 })
       yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))

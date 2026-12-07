@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto"
 import { basename, dirname, join, resolve } from "node:path"
 import { Clock, Console, Context, Deferred, Duration, Effect, Exit, FileSystem, Layer, Option, Result, Schema, Stream } from "effect"
 import type { App, Image, ModalClient, Sandbox, Volume } from "modal"
-import { ReadEntry, t as listTar, x as extractTar } from "tar"
+import { extract as extractTar, list as listTar, ReadEntry } from "tar"
 import type { Config } from "./config"
 import {
   admitStagedInputs,
@@ -555,7 +555,7 @@ export const makeModalExecutor = Effect.gen(function*() {
         await listTar({
           file: archive,
           strict: true,
-          onReadEntry: (entry) => {
+          onEntry: (entry) => {
             const parts = entry.path.split("/").filter((part) => part && part !== ".")
             if (entry.path.startsWith("/") || parts.includes("..")) names.leaveTheDestination = true
             else if (hasUnsupportedName(entry)) {
