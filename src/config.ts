@@ -4,7 +4,7 @@ import { parse } from "smol-toml"
 import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, OWNER_ONLY_DIRECTORY, OWNER_ONLY_FILE, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
 import { catalogOfWorkspace, isToolLitter } from "./profiles"
-import { AUTH_MODES } from "./routes"
+import { AUTH_MODES, type CredentialSource } from "./routes"
 import { sentenceOf } from "./thrown"
 import { ENVIRONMENT_VARIABLE_NAME, EXECUTORS, type ExecutorName, GITHUB_OWNER_AND_NAME, HARNESSES, SIMPLE_NAME, VERSION } from "./types"
 
@@ -34,6 +34,7 @@ model = ""
 audit_profile = "v2/pareto" # The default profile. "ultrafuzz profiles" lists the others.
 # effort = "high"
 # auth = "api-key" # How the harness signs in to its provider. "api-key" is the default.
+# "subscription" runs "claude-code" on a Claude subscription, with the token that token_env names.
 
 # Runs on the local Docker Engine. No cloud account is needed.
 [docker]
@@ -66,9 +67,11 @@ key_env = "OPENROUTER_API_KEY"
 [openai]
 key_env = "OPENAI_API_KEY"
 
-# Used by the harness "claude-code".
+# Used by the harness "claude-code". token_env names the variable that holds a token from "claude setup-token",
+# for runs with the auth mode "subscription". Ultrafuzz does not renew the token.
 [anthropic]
 key_env = "ANTHROPIC_API_KEY"
+# token_env = "CLAUDE_CODE_OAUTH_TOKEN"
 
 # Add one entry per target. The report is always collected to this machine.
 # [repositories.example]
@@ -164,13 +167,16 @@ const Repository = Schema.Struct({
 
 const RepositoryAlias = Schema.String.check(Schema.isPattern(SIMPLE_NAME))
 
-const keySource = Schema.optionalKey(
-  Schema.Struct({
-    key_env: needed(
-      text().check(Schema.isPattern(ENVIRONMENT_VARIABLE_NAME, { message: "must name an environment variable." })),
-      "a non-empty string"
-    )
-  }).annotate(table)
+const variableName = text().check(Schema.isPattern(ENVIRONMENT_VARIABLE_NAME, { message: "must name an environment variable." }))
+
+const keySource = Schema.optionalKey(Schema.Struct({ key_env: needed(variableName, "a non-empty string") }).annotate(table))
+
+const namesAKeyOrAToken = Schema.makeFilter((source: { readonly key_env?: string; readonly token_env?: string }) =>
+  source.key_env === undefined && source.token_env === undefined ? { path: ["key_env"], issue: must("a non-empty string") } : undefined
+)
+
+const keyOrTokenSource = Schema.optionalKey(
+  Schema.Struct({ key_env: Schema.optionalKey(variableName), token_env: Schema.optionalKey(variableName) }).annotate(table).check(namesAKeyOrAToken)
 )
 
 const ConfigFile = Schema.Struct({
@@ -191,7 +197,7 @@ const ConfigFile = Schema.Struct({
   ),
   openrouter: keySource,
   openai: keySource,
-  anthropic: keySource,
+  anthropic: keyOrTokenSource,
   repositories: Schema.Record(RepositoryAlias, Repository).annotate(table).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
   retention: Schema.Struct({
     days: positive("a positive number").pipe(Schema.withDecodingDefaultKey(Effect.succeed(RETENTION_DAYS_WHEN_OMITTED)))
@@ -210,6 +216,9 @@ export interface Config {
   readonly repositories: ConfigFile["repositories"]
   readonly retention: ConfigFile["retention"]
 }
+
+export const variableNamedBy = (config: Config, source: CredentialSource): string | undefined =>
+  source.key === "token_env" ? config[source.table]?.token_env : config[source.table]?.key_env
 
 const decodeConfigFile = Schema.decodeUnknownEffect(ConfigFile, { onExcessProperty: "error", errors: "all" })
 
@@ -276,7 +285,7 @@ const CHECKED_PER_REPOSITORY = [
   RESULTS_NOT_AUDITED
 ]
 
-const CHECKED_AFTER_REPOSITORIES = ["openrouter.key_env", "openai.key_env", "anthropic.key_env"]
+const CHECKED_AFTER_REPOSITORIES = ["openrouter.key_env", "openai.key_env", "anthropic.key_env", "anthropic.token_env"]
 
 const CHECKED_AFTER_PROFILE_CATALOG = ["defaults.model", "defaults.effort", "defaults.audit_profile", "modal.app", "modal.environment"]
 

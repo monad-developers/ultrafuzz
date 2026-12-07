@@ -27,12 +27,20 @@ const OPENAI_KEY = "fake-openai-key-for-the-modal-integration-test"
 const OPENAI_VARIABLE = "ULTRAFUZZ_MODAL_TEST_OPENAI_KEY"
 const ANTHROPIC_KEY = "fake-anthropic-key-for-the-modal-integration-test"
 const ANTHROPIC_VARIABLE = "ULTRAFUZZ_MODAL_TEST_ANTHROPIC_KEY"
-const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY]
-const TESTS_OF_THIS_FILE = 7
+const CLAUDE_TOKEN = "fake-claude-token-for-the-modal-integration-test"
+const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY, CLAUDE_TOKEN]
+const TESTS_OF_THIS_FILE = 8
 const MINUTE = 60_000
 const RUN_ID = /^\d{8}-\d{6}-[a-f0-9]{8}$/
 const GIT_ENVIRONMENT = { ...process.env, GIT_TERMINAL_PROMPT: "0" }
-const HOST_ENVIRONMENT = { ...process.env, [KEY_VARIABLE]: KEY, [OPENAI_VARIABLE]: OPENAI_KEY, [ANTHROPIC_VARIABLE]: ANTHROPIC_KEY }
+const CLAUDE_TOKEN_VARIABLE = "ULTRAFUZZ_MODAL_TEST_CLAUDE_TOKEN"
+const HOST_ENVIRONMENT = {
+  ...process.env,
+  [KEY_VARIABLE]: KEY,
+  [OPENAI_VARIABLE]: OPENAI_KEY,
+  [ANTHROPIC_VARIABLE]: ANTHROPIC_KEY,
+  [CLAUDE_TOKEN_VARIABLE]: CLAUDE_TOKEN
+}
 
 const root = enabled ? mkdtempSync(join(tmpdir(), "ultrafuzz-modal-integration-")) : ""
 const home = join(root, "home")
@@ -135,6 +143,7 @@ const configOf = (targets: { readonly pinned: string; readonly small: string }):
     `key_env = "${OPENAI_VARIABLE}"`,
     "[anthropic]",
     `key_env = "${ANTHROPIC_VARIABLE}"`,
+    `token_env = "${CLAUDE_TOKEN_VARIABLE}"`,
     "[repositories.target]",
     `url = ${JSON.stringify(targets.pinned)}`,
     "[repositories.small]",
@@ -374,6 +383,7 @@ const DIRECT_ROUTES = [
   {
     harness: "codex",
     provider: "openai",
+    auth: "api-key",
     variable: "CODEX_API_KEY",
     key: OPENAI_KEY,
     session: "0199c0de-0000-7000-8000-0000000c0de1",
@@ -388,21 +398,38 @@ const DIRECT_ROUTES = [
   {
     harness: "claude-code",
     provider: "anthropic",
+    auth: "api-key",
     variable: "ANTHROPIC_API_KEY",
     key: ANTHROPIC_KEY,
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
     lines: ["Base address: none"]
+  },
+  {
+    harness: "claude-code",
+    provider: "anthropic",
+    auth: "subscription",
+    variable: "CLAUDE_CODE_OAUTH_TOKEN",
+    key: CLAUDE_TOKEN,
+    session: "c1a0de00-0000-4000-8000-0000000c0de2",
+    usage: {
+      input_tokens: 6,
+      output_tokens: 3,
+      cost_usd: 0.5,
+      cost_provenance:
+        "Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. Claude Code latest cumulative result.total_cost_usd per session; estimate"
+    },
+    lines: ["Base address: none"]
   }
 ] as const
 
 for (const route of DIRECT_ROUTES) {
-  onModal(`a ${route.harness} run gets the key of its provider as ${route.variable} and no other credential, and its record names the route`, () =>
+  onModal(`a ${route.harness} run with the auth mode ${route.auth} gets its credential as ${route.variable} and no other credential, and its record names the route`, () =>
     Effect.gen(function*() {
       const { ultrafuzz } = yield* engines
-      const run = yield* ultrafuzz.launch({ repository: "small", label: `route-${route.harness}`, harness: route.harness, model: "fake-fast", effort: "high" })
+      const run = yield* ultrafuzz.launch({ repository: "small", label: `route-${route.harness}-${route.auth}`, harness: route.harness, auth: route.auth, model: "fake-fast", effort: "high" })
       launched.push(run.id)
-      expect(run.harness).toEqual({ name: route.harness, model: "fake-fast", effort: "high", provider: route.provider, auth: "api-key" })
+      expect(run.harness).toEqual({ name: route.harness, model: "fake-fast", effort: "high", provider: route.provider, auth: route.auth })
 
       const done = yield* ultrafuzz.wait(run.id)
       expect(done).toMatchObject({
@@ -411,7 +438,7 @@ for (const route of DIRECT_ROUTES) {
         end: "completed",
         exit_code: 0,
         session_id: route.session,
-        harness: { name: route.harness, provider: route.provider, auth: "api-key", version: "0.0.0-test" },
+        harness: { name: route.harness, provider: route.provider, auth: route.auth, version: "0.0.0-test" },
         collection: { state: "collected" }
       })
       expect(done.usage).toEqual(route.usage)

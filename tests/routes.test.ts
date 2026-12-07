@@ -14,7 +14,8 @@ import {
   hostEnvironment,
   KEY_VARIABLE,
   OPENAI_KEY,
-  OPENAI_VARIABLE
+  OPENAI_VARIABLE,
+  timePasses
 } from "./support/cloud"
 import * as it from "./support/effect"
 import { withEnvironment } from "./support/host-tools"
@@ -55,7 +56,7 @@ const KEYS = { opencode: API_KEY, codex: OPENAI_KEY, "claude-code": ANTHROPIC_KE
 
 const HOST_VARIABLES = { opencode: KEY_VARIABLE, codex: OPENAI_VARIABLE, "claude-code": ANTHROPIC_VARIABLE } as const satisfies Record<Harness, string>
 
-test("each harness has one route: its provider, an API key, the table of the configuration that names the key and the one variable that carries it into the worker", () => {
+test("each harness has a route with an API key: its provider, the table of the configuration that names the key and the one variable that carries it into the worker", () => {
   for (const harness of HARNESSES) {
     expect(routeOf({ harness, auth: "api-key" })).toEqual(Result.succeed(ROUTES[harness]))
     expect(routeOf({ harness })).toEqual(Result.succeed(ROUTES[harness]))
@@ -63,8 +64,23 @@ test("each harness has one route: its provider, an API key, the table of the con
   }
 })
 
-test("a subscription is refused for every harness, in a sentence with the harness, the mode that was asked for and the modes that the harness offers", () => {
-  for (const harness of HARNESSES) {
+const CLAUDE_SUBSCRIPTION = {
+  harness: "claude-code",
+  provider: "anthropic",
+  auth: "subscription",
+  source: { table: "anthropic", key: "token_env" },
+  variable: "CLAUDE_CODE_OAUTH_TOKEN",
+  credential: "a token from claude setup-token"
+} as const
+
+const WITHOUT_A_SUBSCRIPTION = ["opencode", "codex"] as const satisfies ReadonlyArray<Harness>
+
+test("Claude Code has a second route, a Claude subscription: the token variable of the anthropic table, carried into the worker as CLAUDE_CODE_OAUTH_TOKEN", () => {
+  expect(routeOf({ harness: "claude-code", auth: "subscription" })).toEqual(Result.succeed(CLAUDE_SUBSCRIPTION))
+})
+
+test("a subscription is refused for OpenCode and for Codex, in a sentence with the harness, the mode that was asked for and the modes that the harness offers", () => {
+  for (const harness of WITHOUT_A_SUBSCRIPTION) {
     expect(routeOf({ harness, auth: "subscription" })).toEqual(Result.fail(`The harness ${harness} does not offer the auth mode subscription. It offers: api-key.`))
   }
 })
@@ -156,7 +172,24 @@ interface Refusal {
 
 const table = (provider: string, variable: string): string => `[${provider}]\nkey_env="${variable}"\n`
 
-const SOURCES = { openrouter: table("openrouter", KEY_VARIABLE), openai: table("openai", OPENAI_VARIABLE), anthropic: table("anthropic", ANTHROPIC_VARIABLE) }
+const TOKEN_VARIABLE = "ULTRAFUZZ_TEST_CLAUDE_TOKEN"
+
+const TOKEN = `sk-ant-oat01-${"tK7_".repeat(24)}`
+
+const SOURCES = {
+  openrouter: table("openrouter", KEY_VARIABLE),
+  openai: table("openai", OPENAI_VARIABLE),
+  anthropic: table("anthropic", ANTHROPIC_VARIABLE),
+  subscription: `${table("openrouter", KEY_VARIABLE)}${table("anthropic", ANTHROPIC_VARIABLE)}token_env="${TOKEN_VARIABLE}"\n`,
+  tokenOnly: `[anthropic]\ntoken_env="${TOKEN_VARIABLE}"\n`
+}
+
+const SUBSCRIBED = { harness: "claude-code", model: MODELS["claude-code"], auth: "subscription" } as const
+
+const TOKEN_NOT_CONFIGURED =
+  "Credential source anthropic.token_env is not configured. Add an [anthropic] table with token_env to ultrafuzz.toml, or pass --key-env at launch."
+
+const subscribedEnvironment = { ...hostEnvironment, [TOKEN_VARIABLE]: TOKEN }
 
 const notConfigured = (provider: string): string =>
   `Credential source ${provider}.key_env is not configured. Add an [${provider}] table with key_env to ultrafuzz.toml, or pass --key-env at launch.`
@@ -164,12 +197,12 @@ const notConfigured = (provider: string): string =>
 const withoutVariable = (name: string): Readonly<Record<string, string>> => Object.fromEntries(Object.entries(hostEnvironment).filter(([variable]) => variable !== name))
 
 const refusals: ReadonlyArray<Refusal> = [
-  ...HARNESSES.map((harness): Refusal => ({
+  ...WITHOUT_A_SUBSCRIPTION.map((harness): Refusal => ({
     title: `${harness} with a subscription that the launch names`,
     sentence: `The harness ${harness} does not offer the auth mode subscription. It offers: api-key.`,
     request: { harness, model: MODELS[harness], auth: "subscription" }
   })),
-  ...HARNESSES.map((harness): Refusal => ({
+  ...WITHOUT_A_SUBSCRIPTION.map((harness): Refusal => ({
     title: `${harness} with a subscription that the configuration names`,
     sentence: `The harness ${harness} does not offer the auth mode subscription. It offers: api-key.`,
     request: { harness, model: MODELS[harness] },
@@ -204,6 +237,45 @@ const refusals: ReadonlyArray<Refusal> = [
     sentence: `Set NAMED_AT_LAUNCH to ${ROUTES[harness].credential}.`,
     request: { harness, model: MODELS[harness], key_env: "NAMED_AT_LAUNCH" }
   })),
+  {
+    title: "claude-code with a subscription in a configuration whose anthropic table names only the API key",
+    sentence: TOKEN_NOT_CONFIGURED,
+    request: SUBSCRIBED
+  },
+  {
+    title: "claude-code with a subscription that the configuration names, in a configuration without the anthropic table",
+    sentence: TOKEN_NOT_CONFIGURED,
+    request: { harness: "claude-code", model: MODELS["claude-code"] },
+    defaults: 'auth="subscription"\n',
+    sources: SOURCES.openrouter + SOURCES.openai
+  },
+  {
+    title: "claude-code with a subscription when the token variable is unset and the API key of Anthropic is set",
+    sentence: `Set ${TOKEN_VARIABLE} to a token from claude setup-token.`,
+    request: SUBSCRIBED,
+    sources: SOURCES.subscription
+  },
+  {
+    title: "claude-code with a subscription when the token variable is empty",
+    sentence: `Set ${TOKEN_VARIABLE} to a token from claude setup-token.`,
+    request: SUBSCRIBED,
+    sources: SOURCES.subscription,
+    environment: { ...hostEnvironment, [TOKEN_VARIABLE]: "" }
+  },
+  {
+    title: "claude-code with a subscription when the variable that --key-env names is unset and the token variable of the configuration is set",
+    sentence: "Set NAMED_AT_LAUNCH to a token from claude setup-token.",
+    request: { ...SUBSCRIBED, key_env: "NAMED_AT_LAUNCH" },
+    sources: SOURCES.subscription,
+    environment: subscribedEnvironment
+  },
+  {
+    title: "claude-code with a subscription and an OpenRouter model ID",
+    sentence: OPENROUTER_ID_REFUSED["claude-code"],
+    request: { ...SUBSCRIBED, model: "anthropic/claude-sonnet-5-5" },
+    sources: SOURCES.subscription,
+    environment: subscribedEnvironment
+  },
   { title: "codex with an OpenRouter model ID", sentence: OPENROUTER_ID_REFUSED.codex, request: { harness: "codex", model: "openai/gpt-example" } },
   { title: "codex with the OpenRouter model of the configuration", sentence: OPENROUTER_ID_REFUSED.codex.replace("openai/gpt-example", "provider/example"), request: { harness: "codex" } },
   {
@@ -235,6 +307,52 @@ for (const refusal of refusals) {
       expect(yield* engine.list).toEqual([])
     }))
 }
+
+const everyFileBelow = Effect.fn("everyFileBelow")(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  const texts: Array<string> = []
+  for (const name of yield* fs.readDirectory(directory, { recursive: true })) {
+    if ((yield* fs.stat(join(directory, name))).type === "File") texts.push(yield* fs.readFileString(join(directory, name)))
+  }
+  return texts.join("\n")
+})
+
+for (const sources of [SOURCES.subscription, SOURCES.tokenOnly]) {
+  timed(`a claude-code launch with a subscription records the provider anthropic and the auth mode subscription, and hands over the token as CLAUDE_CODE_OAUTH_TOKEN and nothing of the API key: ${sources === SOURCES.tokenOnly ? "a table with the token variable alone" : "a table with both variables"}`, () =>
+    Effect.gen(function*() {
+      const { home, cloud, engine, registry } = yield* engineOnCloud({ results: "none", sources })
+      const run = yield* Effect.provideService(engine.launch({ repository: "example", label: "subscribed", effort: "high", ...SUBSCRIBED }), HostEnvironment, subscribedEnvironment)
+      expect(run.harness).toEqual({ name: "claude-code", model: MODELS["claude-code"], effort: "high", provider: "anthropic", auth: "subscription" })
+      expect((yield* registry.read(run.id)).harness).toEqual(run.harness)
+      expect(cloud.submissions.map((submission) => submission.credential)).toEqual([{ variable: "CLAUDE_CODE_OAUTH_TOKEN", value: TOKEN }])
+      expect(cloud.submissions.map((submission) => submission.record.harness)).toEqual([run.harness])
+      const written = yield* everyFileBelow(join(home, "runs", run.id))
+      expect(JSON.parse(yield* storedJob(home, run.id)).record.harness).toEqual(run.harness)
+      expect([TOKEN, ANTHROPIC_KEY, TOKEN_VARIABLE].filter((secret) => written.includes(secret))).toEqual([])
+    }))
+}
+
+timed("the auth mode subscription of the configuration selects the Claude subscription route, and a launch with api-key over it reads the API key", () =>
+  Effect.gen(function*() {
+    const { cloud, engine } = yield* engineOnCloud({ results: "none", sources: SOURCES.subscription, defaults: 'auth="subscription"\n' })
+    const launch = (request: Partial<LaunchOptions>) =>
+      Effect.provideService(engine.launch({ repository: "example", label: "configured", harness: "claude-code", model: "sonnet", ...request }), HostEnvironment, subscribedEnvironment).pipe(Effect.ensuring(timePasses(1000)))
+    expect((yield* launch({})).harness).toMatchObject({ provider: "anthropic", auth: "subscription" })
+    expect((yield* launch({ auth: "api-key" })).harness).toMatchObject({ provider: "anthropic", auth: "api-key" })
+    expect(cloud.submissions.map((submission) => submission.credential)).toEqual([
+      { variable: "CLAUDE_CODE_OAUTH_TOKEN", value: TOKEN },
+      { variable: "ANTHROPIC_API_KEY", value: ANTHROPIC_KEY }
+    ])
+  }))
+
+timed("a claude-code launch with a subscription reads the variable that --key-env names in place of the token variable of the configuration, and a configuration without the anthropic table is then enough", () =>
+  Effect.gen(function*() {
+    const { cloud, engine } = yield* engineOnCloud({ results: "none", sources: "" })
+    const launch = engine.launch({ repository: "example", label: "named", key_env: "NAMED_AT_LAUNCH", ...SUBSCRIBED })
+    const run = yield* Effect.provideService(launch, HostEnvironment, { ...subscribedEnvironment, NAMED_AT_LAUNCH: "token-that-the-launch-named" })
+    expect(run.harness).toMatchObject({ provider: "anthropic", auth: "subscription" })
+    expect(cloud.submissions.map((submission) => submission.credential)).toEqual([{ variable: "CLAUDE_CODE_OAUTH_TOKEN", value: "token-that-the-launch-named" }])
+  }))
 
 timed("the checks of a launch that were there before keep their order: the name of the key variable, then the key, then the model, and the form of the model comes last", () =>
   Effect.gen(function*() {
@@ -287,4 +405,35 @@ timed("the collection replaces the value of a variable that a key_env of the con
     const artifacts = join(home, "runs", run.id, "artifacts")
     expect(yield* fs.readFileString(join(artifacts, "raw/transcript.jsonl"))).toBe(`{"text":"[REDACTED] and ${other}"}\n`)
     expect(yield* fs.readFileString(join(artifacts, "raw/report.md"))).toBe("# Report\n[REDACTED]\n")
+  }))
+
+const TOKEN_VARIABLE_WITHOUT_A_CREDENTIAL_WORD = "ULTRAFUZZ_TEST_CLAUDE_ACCESS"
+
+timed("the collection of a subscription run replaces the token in the transcript, the report, the record and the package, also when the name of its variable has no word of a credential and the token has no known shape", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const token = "value-of-the-subscription-token"
+    yield* withEnvironment({ [TOKEN_VARIABLE_WITHOUT_A_CREDENTIAL_WORD]: token })
+    const sources = `${SOURCES.openrouter}[anthropic]\ntoken_env="${TOKEN_VARIABLE_WITHOUT_A_CREDENTIAL_WORD}"\n`
+    const { home, cloud, engine } = yield* engineOnCloud({ results: "none", sources })
+    const launch = engine.launch({ repository: "example", label: "collected", ...SUBSCRIBED })
+    const run = yield* Effect.provideService(launch, HostEnvironment, { ...hostEnvironment, [TOKEN_VARIABLE_WITHOUT_A_CREDENTIAL_WORD]: token })
+    cloud.outputs.set(run.id, {
+      "raw/transcript.jsonl": `{"text":"${token}"}\n`,
+      "raw/stderr.log": `refused: ${token}\n`,
+      "raw/sessions/projects/session.jsonl": `{"token":"${token}"}\n`
+    })
+    cloud.finish(run.id, { report: `# Report\n${token}\n` })
+    const ended = cloud.records.get(run.id)
+    if (ended !== undefined) ended.error = `The harness printed ${token}`
+    const collected = yield* engine.status(run.id)
+    expect(collected.collection.state).toBe("collected")
+    expect(collected.harness).toMatchObject({ provider: "anthropic", auth: "subscription" })
+    const artifacts = join(home, "runs", run.id, "artifacts")
+    expect(yield* fs.readFileString(join(artifacts, "raw/transcript.jsonl"))).toBe('{"text":"[REDACTED]"}\n')
+    expect(yield* fs.readFileString(join(artifacts, "raw/stderr.log"))).toBe("refused: [REDACTED]\n")
+    expect(yield* fs.readFileString(join(artifacts, "raw/sessions/projects/session.jsonl"))).toBe('{"token":"[REDACTED]"}\n')
+    expect(yield* fs.readFileString(join(artifacts, "raw/report.md"))).toBe("# Report\n[REDACTED]\n")
+    expect(yield* fs.readFileString(join(artifacts, "run.yml"))).toContain("error: The harness printed [REDACTED]\n")
+    expect(yield* everyFileBelow(artifacts)).not.toContain(token)
   }))

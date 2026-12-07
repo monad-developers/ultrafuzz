@@ -21,9 +21,15 @@ const TARGET = { url: "https://github.com/rheo-xyz/very-liquid-vaults", revision
 const KEY = "fake-openrouter-key-for-the-docker-integration-test"
 const OPENAI_KEY = "fake-openai-key-for-the-docker-integration-test"
 const ANTHROPIC_KEY = "fake-anthropic-key-for-the-docker-integration-test"
-const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY]
-const ENVIRONMENT = { ULTRAFUZZ_DOCKER_TEST_KEY: KEY, ULTRAFUZZ_DOCKER_TEST_OPENAI_KEY: OPENAI_KEY, ULTRAFUZZ_DOCKER_TEST_ANTHROPIC_KEY: ANTHROPIC_KEY }
-const TESTS_OF_THIS_FILE = 7
+const CLAUDE_TOKEN = "fake-claude-token-for-the-docker-integration-test"
+const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY, CLAUDE_TOKEN]
+const ENVIRONMENT = {
+  ULTRAFUZZ_DOCKER_TEST_KEY: KEY,
+  ULTRAFUZZ_DOCKER_TEST_OPENAI_KEY: OPENAI_KEY,
+  ULTRAFUZZ_DOCKER_TEST_ANTHROPIC_KEY: ANTHROPIC_KEY,
+  ULTRAFUZZ_DOCKER_TEST_CLAUDE_TOKEN: CLAUDE_TOKEN
+}
+const TESTS_OF_THIS_FILE = 8
 const NAME_OF_A_CREDENTIAL = /API_KEY|TOKEN|SECRET|AUTH/
 const MINUTE = 60_000
 
@@ -167,6 +173,7 @@ const engineOnTheDockerOfThisHost = Layer.unwrap(Effect.gen(function*() {
       'key_env = "ULTRAFUZZ_DOCKER_TEST_OPENAI_KEY"',
       "[anthropic]",
       'key_env = "ULTRAFUZZ_DOCKER_TEST_ANTHROPIC_KEY"',
+      'token_env = "ULTRAFUZZ_DOCKER_TEST_CLAUDE_TOKEN"',
       "[repositories.target]",
       `url = ${JSON.stringify(pinned)}`,
       "[repositories.small]",
@@ -415,6 +422,7 @@ const DIRECT_ROUTES = [
   {
     harness: "codex",
     provider: "openai",
+    auth: "api-key",
     variable: "CODEX_API_KEY",
     key: OPENAI_KEY,
     session: "0199c0de-0000-7000-8000-0000000c0de1",
@@ -429,25 +437,42 @@ const DIRECT_ROUTES = [
   {
     harness: "claude-code",
     provider: "anthropic",
+    auth: "api-key",
     variable: "ANTHROPIC_API_KEY",
     key: ANTHROPIC_KEY,
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
     lines: ["Base address: none"]
+  },
+  {
+    harness: "claude-code",
+    provider: "anthropic",
+    auth: "subscription",
+    variable: "CLAUDE_CODE_OAUTH_TOKEN",
+    key: CLAUDE_TOKEN,
+    session: "c1a0de00-0000-4000-8000-0000000c0de2",
+    usage: {
+      input_tokens: 6,
+      output_tokens: 3,
+      cost_usd: 0.5,
+      cost_provenance:
+        "Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. Claude Code latest cumulative result.total_cost_usd per session; estimate"
+    },
+    lines: ["Base address: none"]
   }
 ] as const
 
 for (const route of DIRECT_ROUTES) {
-  integration(`a ${route.harness} run gets the key of its provider as ${route.variable} and no other credential, and its record names the route`, () =>
+  integration(`a ${route.harness} run with the auth mode ${route.auth} gets its credential as ${route.variable} and no other credential, and its record names the route`, () =>
     onTheEngine(Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const engine = yield* Engine
       const home = yield* WorkspaceHome
-      const launch = engine.launch({ repository: "small", label: `route-${route.harness}`, harness: route.harness, model: "fake-fast", effort: "high" })
+      const launch = engine.launch({ repository: "small", label: `route-${route.harness}-${route.auth}`, harness: route.harness, auth: route.auth, model: "fake-fast", effort: "high" })
       const run = yield* Effect.provideService(launch, HostEnvironment, ENVIRONMENT)
       launched.push(run.id)
       const name = `ultrafuzz-${run.id}`
-      expect(run.harness).toEqual({ name: route.harness, model: "fake-fast", effort: "high", provider: route.provider, auth: "api-key" })
+      expect(run.harness).toEqual({ name: route.harness, model: "fake-fast", effort: "high", provider: route.provider, auth: route.auth })
       expect(yield* credentialVariablesOf(name)).toEqual([route.variable])
       const shown = yield* inspect("container", "inspect", "--format", "{{.Path}} {{json .Args}} {{json .Config.Labels}}", name)
       expect(KEYS.filter((key) => shown.includes(key))).toEqual([])
@@ -459,7 +484,7 @@ for (const route of DIRECT_ROUTES) {
         end: "completed",
         exit_code: 0,
         session_id: route.session,
-        harness: { name: route.harness, provider: route.provider, auth: "api-key", version: "0.0.0-test" },
+        harness: { name: route.harness, provider: route.provider, auth: route.auth, version: "0.0.0-test" },
         collection: { state: "collected" }
       })
       expect(done.usage).toEqual(route.usage)

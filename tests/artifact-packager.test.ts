@@ -56,11 +56,32 @@ live("a fuzz corpus, Git metadata, a credential store and the ownership list of 
     expect(parse(yield* (yield* FileSystem.FileSystem).readFileString(join(destination, "run.yml"))).omitted).toEqual(result.omitted)
   }))
 
+live("a credential store at a place whose files the package must hold is left out and listed, and the package is built", () =>
+  Effect.gen(function*() {
+    const stores = [
+      "raw/notes/.credentials.json",
+      "raw/profile/.env",
+      "raw/profile/installed/claude-code/.credentials.json",
+      "raw/profile/installed/claude-code/credentials.json",
+      "raw/profile/installed/codex/auth.json",
+      "raw/sessions/.credentials.json",
+      "raw/sessions/auth.json",
+      "raw/sessions/projects/id_rsa"
+    ]
+    const kept = ["raw/profile/installed/claude-code/settings.json", "raw/sessions/projects/session.jsonl", "raw/notes/my.credentials.json"]
+    const { source, destination } = yield* collectedOutputs
+    for (const path of stores) yield* put(join(source, path), '{"claudeAiOauth":{"accessToken":"a-token-of-a-login"}}\n')
+    for (const path of kept) yield* put(join(source, path), "{}\n")
+    const result = yield* packaged({ source, destination })
+    expect(result.omitted).toEqual(stores.map((path) => ({ path, reason: "credential store excluded" })).sort((a, b) => a.path.localeCompare(b.path)))
+    expect(yield* filesBelow(destination)).toEqual([...kept, "prompt.txt", "raw/report.md", "raw/transcript.jsonl", "run.yml", "usage.yml"].sort())
+    expect(parse(yield* (yield* FileSystem.FileSystem).readFileString(join(destination, "run.yml"))).omitted).toEqual(result.omitted)
+  }))
+
 live("a mandatory artifact that cannot be packaged refuses the whole package, each in its own words", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const cases = [
-      { path: "raw/sessions/auth.json", make: (file: string) => put(file, "{}"), reason: "credential store excluded" },
       { path: "raw/sessions/.git/HEAD", make: (file: string) => put(file, "ref"), reason: "Git metadata excluded" },
       { path: "raw/transcript-corpus/seed", make: (file: string) => put(file, "seed"), reason: "fuzz corpus excluded" },
       { path: "raw/session.jsonl.gz", make: (file: string) => put(file, "not gzip"), reason: "invalid gzip data" },

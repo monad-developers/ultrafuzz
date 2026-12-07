@@ -3,7 +3,7 @@ import { join, resolve } from "node:path"
 import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema } from "effect"
 import { remembered } from "./automatic-cleanup"
 import { redactText } from "./redaction"
-import { gitHubIdentity, Workspace } from "./config"
+import { gitHubIdentity, variableNamedBy, Workspace } from "./config"
 import {
   configuredExecutor,
   type ExecutorFailure,
@@ -420,7 +420,7 @@ export class Engine extends Context.Service<Engine, {
         const selected = routeOf({ harness, auth: options.auth ?? config.defaults.auth })
         if (Result.isFailure(selected)) return yield* failed(selected.failure)
         const route = selected.success
-        const keyName = options.key_env ?? config[route.source.table]?.[route.source.key]
+        const keyName = options.key_env ?? variableNamedBy(config, route.source)
         if (keyName === undefined) return yield* failed(sourceNotConfigured(route))
         if (!ENVIRONMENT_VARIABLE_NAME.test(keyName)) return yield* failed("Invalid key environment variable name")
         const apiKey = (yield* HostEnvironment)[keyName]

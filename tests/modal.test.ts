@@ -239,6 +239,14 @@ for (const harness of HARNESSES) {
     }))
 }
 
+test("the token of a Claude Code run on a subscription travels as a secret with the one variable CLAUDE_CODE_OAUTH_TOKEN", () =>
+  Effect.gen(function*() {
+    const { executor, modal, submission } = yield* modalWorld
+    const { variable } = routeFor("claude-code", "subscription")
+    yield* executor.launch({ ...submission(), credential: { variable, value: KEY } })
+    expect(modal.secretEntries).toEqual([{ CLAUDE_CODE_OAUTH_TOKEN: KEY }])
+  }))
+
 test("the API key of a launch travels as a secret and is in no request, no upload, no stored file and no notice", () =>
   Effect.gen(function*() {
     const { launch, modal } = yield* modalWorld

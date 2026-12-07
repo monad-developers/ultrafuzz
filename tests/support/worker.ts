@@ -4,7 +4,7 @@ import { dirname, join } from "node:path"
 import { DateTime, Duration, Effect, FileSystem, Layer, Result } from "effect"
 import { c as createTar } from "tar"
 import { prepareHarness as prepareHarnessInEffect, WorkerEnvironment } from "../../src/harnesses"
-import { type Route, routeOf } from "../../src/routes"
+import { type AuthMode, type Route, routeOf } from "../../src/routes"
 import type { Stop } from "../../src/runtime"
 import { Subprocess } from "../../src/subprocess"
 import type { Harness, RunRecord, WorkerJob } from "../../src/types"
@@ -17,7 +17,7 @@ const EXECUTABLES = { "claude-code": "claude", opencode: "opencode", codex: "cod
 
 const MODELS = { "claude-code": "claude-example", opencode: "openrouter/vendor/model", codex: "gpt-example" } as const satisfies Record<Harness, string>
 
-export const routeFor = (harness: Harness): Route => Result.getOrThrow(routeOf({ harness }))
+export const routeFor = (harness: Harness, auth?: AuthMode): Route => Result.getOrThrow(routeOf({ harness, auth }))
 
 export interface StagedRun {
   readonly root: string
@@ -30,18 +30,19 @@ export interface StagedRun {
 
 interface StagingPlan {
   readonly harness?: Harness
+  readonly auth?: AuthMode
   readonly afterVersion: (place: { readonly root: string; readonly raw: string }) => string
   readonly sources?: Readonly<Record<string, string>>
 }
 
-const recordOf = (harness: Harness, route: Route = routeFor(harness)): RunRecord => ({
+const recordOf = (route: Route): RunRecord => ({
   schema: "ultrafuzz.run.v2",
   id: "20261103-120000-abcd1234",
   label: "test",
   ultrafuzz_version: "0.2.0",
   source: { repository: "https://example.com/source", commit: "abc" },
   profile: { name: "v2/test", sha256: "" },
-  harness: { name: harness, model: MODELS[harness], provider: route.provider, auth: route.auth },
+  harness: { name: route.harness, model: MODELS[route.harness], provider: route.provider, auth: route.auth },
   state: "prepared",
   status: "pending",
   end: null,
@@ -60,7 +61,7 @@ const recordOf = (harness: Harness, route: Route = routeFor(harness)): RunRecord
   publication: { state: "disabled", repository: null, branch: "ultrafuzz/test", path: "attempts/test/runs/test", pr_url: null }
 })
 
-export const stagedJob = Effect.fn("stagedJob")(function*(harness: Harness = "opencode") {
+export const stagedJob = Effect.fn("stagedJob")(function*(harness: Harness = "opencode", auth?: AuthMode) {
   const fs = yield* FileSystem.FileSystem
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-worker-test-" })
   yield* fs.chmod(root, 0o755)
@@ -71,7 +72,7 @@ export const stagedJob = Effect.fn("stagedJob")(function*(harness: Harness = "op
     profile_dir: join(root, "profile"),
     reference_dir: join(root, "reference"),
     prompt_path: join(root, "prompt.txt"),
-    record: recordOf(harness)
+    record: recordOf(routeFor(harness, auth))
   }
   for (const directory of [job.workspace, job.profile_dir, job.reference_dir, job.output_dir]) yield* fs.makeDirectory(directory, { recursive: true })
   yield* fs.writeFileString(job.prompt_path, "Inspect source and write a report.")
@@ -90,7 +91,7 @@ const writeSources = (directory: string, sources: Readonly<Record<string, string
 export const stagedRun = Effect.fn("stagedRun")(function*(plan: StagingPlan) {
   const harness = plan.harness ?? "opencode"
   const fs = yield* FileSystem.FileSystem
-  const { root, job, raw } = yield* stagedJob(harness)
+  const { root, job, raw } = yield* stagedJob(harness, plan.auth)
   const source = join(root, "source")
   const bin = join(root, "bin")
   const syncCalls = join(root, "sync-calls.txt")
@@ -103,7 +104,7 @@ export const stagedRun = Effect.fn("stagedRun")(function*(plan: StagingPlan) {
   yield* fs.writeFileString(join(bin, "sync"), `#!/bin/sh\necho "$*" >> '${syncCalls}'\n`)
   for (const name of [EXECUTABLES[harness], "sync"]) chmodSync(join(bin, name), 0o755)
   yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))
-  const staged: StagedRun = { root, job, raw, bin, syncCalls, credentialVariable: routeFor(harness).variable }
+  const staged: StagedRun = { root, job, raw, bin, syncCalls, credentialVariable: routeFor(harness, plan.auth).variable }
   return staged
 })
 
@@ -153,5 +154,5 @@ export const workerOn = Effect.fn("workerOn")((staged: RunToWorkOn, setting: Wor
 )
 
 export const preparedHarness = Effect.fn("preparedHarness")((staged: { readonly root: string; readonly job: WorkerJob }, key: string) =>
-  prepareHarnessInEffect({ root: staged.root, job: staged.job, credential: { variable: routeFor(staged.job.record.harness.name).variable, value: key } })
+  prepareHarnessInEffect({ root: staged.root, job: staged.job, credential: { variable: routeFor(staged.job.record.harness.name, staged.job.record.harness.auth).variable, value: key } })
 )
