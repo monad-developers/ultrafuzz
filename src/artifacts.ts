@@ -30,7 +30,7 @@ const reasonToExclude = (path: string): string | null => {
 }
 
 const executionFields = (record: RunRecord) => {
-  const { publication: _publication, collection: _collection, last_observed_at: _observed, usage: _usage, ...execution } = record
+  const { publication: _publication, collection: _collection, last_observed_at: _observed, usage: _usage, cleanup: _cleanup, ...execution } = record
   return execution
 }
 

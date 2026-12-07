@@ -98,9 +98,27 @@ const Publication = Schema.Struct({
   error: Schema.optional(Schema.String)
 })
 
+const CleanedResource = Schema.Struct({
+  kind: Schema.Literals(["modal-volume", "docker-volume", "docker-container"]),
+  name: Schema.String,
+  id: Schema.NullOr(Schema.String),
+  outcome: Schema.Literals(["deleted", "absent", "retained"]),
+  error: Schema.optional(Schema.String)
+})
+
+const Cleanup = Schema.Struct({
+  state: Schema.Literals(["deleted", "failed"]),
+  attempted_at: Schema.String,
+  deleted_at: Schema.NullOr(Schema.String),
+  retention_days: Schema.Finite,
+  resources: Schema.Array(CleanedResource),
+  error: Schema.optional(Schema.String)
+})
+
 const HostOwnedRunFields = Schema.Struct({
   unknown_since: Schema.optional(Schema.NullOr(Schema.String)),
-  unrecorded: Schema.optional(Schema.Boolean)
+  unrecorded: Schema.optional(Schema.Boolean),
+  cleanup: Schema.optional(Cleanup)
 })
 
 export const RunRecord = Schema.Struct({

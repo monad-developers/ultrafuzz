@@ -27,9 +27,15 @@ const NOTHING_TO_COLLECT: Collection = { state: "collected", path: null, report:
 
 export const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 
-export const settled = (record: RunRecord): boolean =>
-  record.state === "finished" && record.collection.state === "collected" &&
-  (record.publication.state === "disabled" || record.publication.state === "published")
+const storeRemovedAt = (record: RunRecord): string | undefined =>
+  record.cleanup?.state === "deleted" ? record.cleanup.deleted_at ?? record.cleanup.attempted_at : undefined
+
+const publicationIsClosed = (record: RunRecord): boolean => record.publication.state === "disabled" || record.publication.state === "published"
+
+export const settled = (record: RunRecord): boolean => {
+  if (record.state !== "finished") return false
+  return record.collection.state === "collected" ? publicationIsClosed(record) : storeRemovedAt(record) !== undefined
+}
 
 export const redactedSentence = (failure: unknown): string =>
   redactText(sentenceOf(failure), environmentSecrets()).text
@@ -55,7 +61,7 @@ export const endedWithNothingOnExecutor = (
   publication: { ...record.publication, state: "disabled" }
 })
 
-const neverReachedExecutor = (record: RunRecord): boolean => record.collection.state === "collected" && !record.collection.path
+export const neverReachedExecutor = (record: RunRecord): boolean => record.collection.state === "collected" && !record.collection.path
 
 const withPublicationOn = (repository: string) => (current: RunRecord): RunRecord => ({
   ...current,
@@ -64,11 +70,13 @@ const withPublicationOn = (repository: string) => (current: RunRecord): RunRecor
 
 const isFinalWithCompletionRecord = (record: RunRecord): boolean => record.state === "finished" && !record.unrecorded
 
+const isFinalWithoutStore = (record: RunRecord): boolean => record.state === "finished" && storeRemovedAt(record) !== undefined
+
 const transcriptWasOmitted = (omitted: ReadonlyArray<OmittedOutput>): boolean => omitted.some((item) => WORKER_TRANSCRIPT.test(item.path))
 
 const mergeCompletionRecord = (merge: { readonly host: RunRecord; readonly worker: RunRecord; readonly runtimeId: string | undefined }): RunRecord => {
   const { host, worker } = merge
-  const { unrecorded: _unrecorded, unknown_since: _unknown, ...complete } = worker
+  const { unrecorded: _unrecorded, unknown_since: _unknown, cleanup: _cleanup, ...complete } = worker
   return {
     ...complete,
     label: host.label,
@@ -77,7 +85,8 @@ const mergeCompletionRecord = (merge: { readonly host: RunRecord; readonly worke
     harness: { ...host.harness, version: worker.harness.version },
     executor: { ...host.executor, runtime_id: merge.runtimeId ?? host.executor.runtime_id },
     publication: host.publication,
-    state: "finished"
+    state: "finished",
+    ...(host.cleanup === undefined ? {} : { cleanup: host.cleanup })
   }
 }
 
@@ -277,6 +286,13 @@ export class RunReconciler extends Context.Service<RunReconciler, {
           ? current
           : { ...current, status: draft.status, omitted: draft.omitted, collection: draft.collection, publication: draft.publication }
 
+      const closeCollectionWithoutStore = Effect.fn("RunReconciler.closeCollectionWithoutStore")(function*(draft: RunRecord, removedAt: string) {
+        const error = `The store of this run was removed by cleanup at ${removedAt}. Nothing can be collected.`
+        if (draft.collection.state === "failed" && draft.collection.error === error) return draft
+        return yield* registry.update(draft.id, (current) =>
+          current.state === "finished" ? { ...current, collection: { state: "failed", path: null, report: null, error } } : current)
+      })
+
       const collectLocked = Effect.fn("RunReconciler.collectLocked")(function*(request: {
         readonly id: string
         readonly downloadAgain: boolean
@@ -291,6 +307,13 @@ export class RunReconciler extends Context.Service<RunReconciler, {
         const intactEarlierPackage = draft.collection.state === "collected" && (yield* files(isFile(join(artifacts, "run.yml"))))
         const nothingLeftToPublish = !publish || (draft.publication.state === "published" && !request.publishAgain)
         if (!downloadAgain && intactEarlierPackage && nothingLeftToPublish) return draft
+        const removedAt = storeRemovedAt(draft)
+        if (removedAt !== undefined && !intactEarlierPackage) return yield* closeCollectionWithoutStore(draft, removedAt)
+        if (removedAt !== undefined && downloadAgain) {
+          return yield* new ReconcilerFailure({
+            message: `Run ${id}: the store was removed by cleanup at ${removedAt}. The earlier package is kept, and the record is not changed.`
+          })
+        }
         return yield* Effect.uninterruptible(Effect.gen(function*() {
           const place = { collected: join(directory, "collected"), artifacts, stagedPrompt: join(directory, "staging/prompt.txt") }
           const packaged = downloadAgain || !intactEarlierPackage
@@ -353,7 +376,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
 
       const statusLocked = Effect.fn("RunReconciler.statusLocked")(function*(id: string) {
         const record = yield* registry.read(id)
-        if (isFinalWithCompletionRecord(record)) return yield* collectWhatIsLeft(id)
+        if (isFinalWithCompletionRecord(record) || isFinalWithoutStore(record)) return yield* collectWhatIsLeft(id)
         if (record.state === "prepared") return yield* reconcilePrepared(record)
         const readBeforeObservation = { state: record.state, runtime_id: record.executor.runtime_id, error: record.error }
         const ended = record.state === "finished"

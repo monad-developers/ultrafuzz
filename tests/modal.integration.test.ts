@@ -12,8 +12,8 @@ import { makeModalExecutor, ModalFailure, ModalSdk } from "../src/modal"
 import { sentenceOf } from "../src/thrown"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
-import { engineWith } from "./support/engine"
-import { workspaceAt } from "./support/workspace"
+import { engineWith, retentionAt } from "./support/engine"
+import { registryAt, workspaceAt } from "./support/workspace"
 
 const sdk = await import("modal")
 
@@ -31,8 +31,10 @@ const HOST_ENVIRONMENT = { ...process.env, [KEY_VARIABLE]: KEY }
 const root = enabled ? mkdtempSync(join(tmpdir(), "ultrafuzz-modal-integration-")) : ""
 const home = join(root, "home")
 const listingHome = join(root, "listing-home")
+const cleanupHome = join(root, "cleanup-home")
+const A_PART_OF_A_DAY = 0.00001
 const launched: Array<string> = []
-const progress: { passed: number; first?: RunRecord } = { passed: 0 }
+const progress: { passed: number; first?: RunRecord; cancelled?: RunRecord } = { passed: 0 }
 const connection: { client?: ModalClient } = {}
 
 const client = (): ModalClient => connection.client ??= new sdk.ModalClient()
@@ -164,7 +166,7 @@ const stopped = Effect.fn("stopped")(function*(sandbox: Sandbox) {
 
 const sandboxAndVolumeRemoved = Effect.fn("sandboxAndVolumeRemoved")(function*(id: string) {
   const sandbox = yield* Effect.option(asked(() => client().sandboxes.fromName(APP, id, { includeTerminated: true })))
-  if (progress.passed < 4) yield* reportOfUnfinishedRun(id, sandbox)
+  if (progress.passed < 5) yield* reportOfUnfinishedRun(id, sandbox)
   if (Option.isSome(sandbox)) yield* Effect.catch(stopped(sandbox.value), (error) => Console.error(`Could not stop the sandbox of run ${id}: ${error}`))
   yield* Effect.catch(asked(() => client().volumes.delete(id, { allowMissing: true })), (error) => Console.error(`Could not delete Modal Volume ${id}: ${error}`))
 })
@@ -275,6 +277,7 @@ onModal("a run that is cancelled in flight ends as cancelled and still collects 
     expectNoKey(join(home, "runs", run.id))
     expect(yield* exitCodeOf(done)).toBe(0)
     expect(yield* nameOfVolume(run.id)).toBe(run.id)
+    progress.cancelled = done
     progress.passed++
   }), 20 * MINUTE)
 
@@ -302,5 +305,50 @@ onModal("the removal of a store deletes the Volume of the run by the ID that the
     expect(yield* executor.inspectStore(run)).toEqual(Option.none())
     expect(yield* executor.removeStore({ record: run, expected: store })).toEqual([{ ...volume, outcome: "absent" }])
     expect(readFileSync(run.collection.report ?? "", "utf8")).toContain("# Test report")
+    progress.passed++
+  }), 10 * MINUTE)
+
+onModal("cleanup deletes the Volume of a run that ended longer ago than the retention period, by the ID in its record, keeps the local package, and has nothing left to remove in a second pass", () =>
+  Effect.gen(function*() {
+    expect(progress.cancelled).toBeDefined()
+    const { executor, ultrafuzz } = yield* engines
+    const run = yield* ultrafuzz.status(progress.cancelled?.id ?? "")
+    expect(launched).toContain(run.id)
+    expect(run).toMatchObject({ state: "finished", end: "cancelled", collection: { state: "collected" } })
+    const volumeId = run.executor.name === "modal" ? run.executor.volume_id ?? "" : ""
+    expect(volumeId).toMatch(/^vo-/)
+    const volume = { kind: "modal-volume", name: run.id, id: volumeId } as const
+
+    yield* (yield* workspaceAt(cleanupHome)).init
+    writeFileSync(join(cleanupHome, "ultrafuzz.toml"), `${readFileSync(join(home, "ultrafuzz.toml"), "utf8")}[retention]\ndays = ${A_PART_OF_A_DAY}\n`)
+    const registry = yield* registryAt(cleanupHome)
+    yield* registry.write(run)
+    expect(readdirSync(join(cleanupHome, "runs"))).toEqual([run.id])
+    yield* Effect.sleep("2 seconds")
+    const retention = yield* retentionAt({ home: cleanupHome, executors: ExecutorRegistry.loadedOnceBy(() => Effect.succeed(executor)) })
+
+    const dry = yield* retention.cleanup({ dryRun: true })
+    expect(dry.selected).toMatchObject([{ id: run.id, executor: "modal", outcome: "would-delete", store: volume, report_lost: false, resources: [] }])
+    expect(yield* nameOfVolume(run.id)).toBe(run.id)
+    expect((yield* registry.read(run.id)).cleanup).toBeUndefined()
+
+    const pass = yield* retention.cleanup({ dryRun: false })
+    expect(pass.selected).toMatchObject([{ id: run.id, outcome: "deleted", store: volume, resources: [{ ...volume, outcome: "deleted" }] }])
+    expect(yield* executor.inspectStore(run)).toEqual(Option.none())
+    const recorded = yield* registry.read(run.id)
+    expect(recorded.cleanup).toEqual({
+      state: "deleted",
+      attempted_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T/),
+      deleted_at: recorded.cleanup?.attempted_at ?? "",
+      retention_days: A_PART_OF_A_DAY,
+      resources: [{ ...volume, outcome: "deleted" }]
+    })
+    const { cleanup: _cleanup, ...rest } = recorded
+    expect(rest).toEqual(run)
+
+    expect((yield* retention.cleanup({ dryRun: false })).selected).toEqual([])
+    expect(readFileSync(join(home, "runs", run.id, "collected/raw/notes.md"), "utf8")).toBe("started\n")
+    expect(existsSync(join(home, "runs", run.id, "artifacts/run.yml"))).toBe(true)
+    expectNoKey(join(home, "runs", run.id))
     progress.passed++
   }), 10 * MINUTE)

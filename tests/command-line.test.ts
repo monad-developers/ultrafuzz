@@ -261,7 +261,7 @@ live("docs/cli.md has a table row for every command and, for every flag of the c
     const fs = yield* FileSystem.FileSystem
     const reference = yield* fs.readFileString(join(ROOT, "docs/cli.md"))
     const commands = yield* commandsOfTheTree
-    expect(commands).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "publish", "cancel", "recover", "profiles"])
+    expect(commands).toEqual(["init", "launch", "list", "status", "wait", "watch", "collect", "publish", "cancel", "recover", "cleanup", "profiles"])
     for (const command of commands) expect(reference).toContain(`| \`${command}`)
     const ofCommands = yield* Effect.forEach(commands, flagsOfCommand, { concurrency: 1 })
     const flags = new Set([...(yield* globalFlagsOfTheTree), ...ofCommands.flat()].map((flag) => flag.name))

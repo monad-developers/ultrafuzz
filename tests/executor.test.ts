@@ -36,7 +36,8 @@ const config: Config = {
   docker: { cpu: 2, memory_mib: 4096, timeout_seconds: 21600, image: "example/worker:1" },
   modal: modalTable,
   openrouter: { key_env: "EXAMPLE_KEY" },
-  repositories: {}
+  repositories: {},
+  retention: { days: 7 }
 }
 
 const recordOn = (settings: Config, request: { readonly name: ExecutorName; readonly seconds: number }) => {
@@ -266,6 +267,7 @@ for (const [name, platformWithStore] of PLATFORMS) {
       const store = (yield* executor.removeStore({ record: run, expected })).at(-1)
       expect(store).toMatchObject({ kind: expected.kind, name: expected.name, outcome: "retained" })
       expect(reasonOf(store)).toEndWith("It is left alone.")
+      expect(store).not.toHaveProperty("runtime")
       expect(hasStore()).toBe(true)
       expect((yield* storeOf(executor, run)).id).not.toBe(expected.id)
     }))
@@ -278,6 +280,7 @@ for (const [name, platformWithStore] of PLATFORMS) {
       const removed = yield* executor.removeStore({ record: run, expected })
       expect(removed.map((resource) => resource.outcome)).toEqual(removed.map(() => "retained"))
       for (const resource of removed) expect(reasonOf(resource)).toMatch(/^the (container|sandbox) still runs$/)
+      expect(removed.filter((resource) => resource.outcome === "retained" && resource.runtime === "alive").length).toBe(1)
       expect(hasStore()).toBe(true)
       expect(yield* executor.observe(run)).toMatchObject({ _tag: "Alive" })
     }))

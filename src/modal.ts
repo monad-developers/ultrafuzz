@@ -17,12 +17,14 @@ import {
   LaunchUnconfirmed,
   MODAL_MAX_RUN_SECONDS,
   notConfigured,
+  NO_RECORDED_VOLUME_ID,
   type Observation,
   type OmittedOutput,
   PackageRoot,
   recordOfItsStore,
   reportUnusableRecord,
   retained,
+  retainedWhileRuntimeRuns,
   RUN_ID_REFUSED,
   type RunResource,
   RUN_STORE_MOUNT,
@@ -72,7 +74,6 @@ const LOG_TAIL_CHARACTERS = 4000
 const COMMAND_STDERR_CHARACTERS = 500
 const VOLUME_LIST_PAGE = 100
 
-const NO_RECORDED_VOLUME_ID = "launched before store identities were recorded; remove the Volume by hand"
 const SANDBOX_STILL_RUNS = "the sandbox still runs"
 
 const HELPER_IMAGE = "debian:bookworm-slim"
@@ -1002,7 +1003,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     if (config.volume_id === undefined) return [retained(volume, NO_RECORDED_VOLUME_ID)]
     const client = yield* clientWithCredentials
     const sandbox = yield* Effect.scoped(sandboxOfRun({ client, config, id: record.id }))
-    if (Option.isSome(sandbox) && sandbox.value.exitCode === null) return [retained(volume, SANDBOX_STILL_RUNS)]
+    if (Option.isSome(sandbox) && sandbox.value.exitCode === null) return [retainedWhileRuntimeRuns(volume, SANDBOX_STILL_RUNS)]
     const store = yield* existingVolume({ client, place: config, name: config.volume_name })
     if (Option.isNone(store)) return [withOutcome(volume, "absent")]
     const volumeId = store.value.volumeId

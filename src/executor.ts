@@ -98,11 +98,22 @@ export interface RunResource {
   readonly id: string | null
 }
 
-type RemovedResource = RunResource & ({ readonly outcome: "deleted" | "absent" } | { readonly outcome: "retained"; readonly error: string })
+export type RemovedResource =
+  & RunResource
+  & ({ readonly outcome: "deleted" | "absent" } | { readonly outcome: "retained"; readonly error: string; readonly runtime?: "alive" })
 
 export const withOutcome = (resource: RunResource, outcome: "deleted" | "absent"): RemovedResource => ({ ...resource, outcome })
 
 export const retained = (resource: RunResource, error: string): RemovedResource => ({ ...resource, outcome: "retained", error })
+
+export const retainedWhileRuntimeRuns = (resource: RunResource, error: string): RemovedResource => ({
+  ...resource,
+  outcome: "retained",
+  error,
+  runtime: "alive"
+})
+
+export const NO_RECORDED_VOLUME_ID = "launched before store identities were recorded; remove the Volume by hand"
 
 export interface StoreToRemove {
   readonly record: RunRecord

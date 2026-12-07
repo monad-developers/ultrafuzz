@@ -11,6 +11,7 @@ In the code, with tests that call no model:
 - The Modal executor. Its unit tests use a fake client, and the real Modal client library with a stubbed connection. One live test uses a real Modal account and a stub harness. It passes there. It needs Modal credentials, so it runs by hand: not in CI and not in `bun run check`.
 - The worker: prompt delivery, deadlines, one continuation, export. Its tests use fake harness commands.
 - Local collection, redaction and the result package.
+- The `cleanup` command and the retention period. Its tests use fake executors, the fake `docker` command and the fake Modal client.
 - GitHub publication. Its tests use a local Git remote and a fake `gh` command.
 - Three profiles. The tests check that they load and stage. They do not run them.
 
@@ -20,7 +21,7 @@ Not done:
 - No real run has used the Recon fuzzer. The build of the worker image and the Worker image workflow start `recon` and `recon-generate` with `--help`, and the workflow fuzzes a small generated Chimera project with `recon`. The base of the image moved to Debian 13 for this. See [Tools in the worker image](worker-image.md).
 - No real run has reached its time limit. The collection of such a run is not tested.
 - No publication to a real GitHub repository.
-- The removal of the store of a run has run only against the fakes. Each of the two live tests has a case for it.
+- The removal of the store of a run, and the `cleanup` pass that asks for it, have run only against the fakes. Each of the two live tests has a case for the removal and a case for the pass.
 - Treat the Docker executor as untested on a commit until the `docker` job of the Check workflow passes for that commit.
 
 ## Not included in the experimental release
@@ -30,7 +31,7 @@ The specification describes these items. This release does not have them:
 - Installable plugin packages and the plugin commands. The executors and the publisher are part of this package.
 - Direct OpenAI and Anthropic API routes. All harnesses use OpenRouter.
 - ChatGPT and Claude subscription routes.
-- The `cleanup` command and the retention period. Each executor can remove the store of one run after a check of its identity ([Executors](executors.md#how-the-store-of-a-run-is-removed)), but no command calls that yet. Remove storage by hand, as shown in the [Docker](executors.md#docker-default) and [Modal](executors.md#modal) sections.
+- Automatic cleanup. The `cleanup` command and the retention period are there ([Cleanup](executors.md#cleanup)), but nothing starts the command for you: there is no timer, and `watch` removes nothing.
 - Launch retry with a request ID.
 - The `config`, `show` and `logs` commands.
 - The extra outcome states. A run has `state`, `status` and `end` only.

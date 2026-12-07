@@ -60,7 +60,8 @@ const config: Config = {
   defaults: { executor: "docker", harness: "opencode", model: "example/model", audit_profile: "v2/pareto" },
   docker: { cpu: 2, memory_mib: 4096, timeout_seconds: 3600, image: "example/worker:1" },
   openrouter: { key_env: "EXAMPLE_KEY" },
-  repositories: {}
+  repositories: {},
+  retention: { days: 7 }
 }
 
 const launchOf = Effect.fn("launchOf")(function*(executor: Executor, record: RunRecord) {
@@ -1220,7 +1221,7 @@ live("a container that still runs, pauses or restarts stops the removal with the
     for (const status of ["running", "paused", "restarting"]) {
       docker.holds(recorded, { status })
       expect(yield* executor.removeStore({ record: recorded, expected: STORE })).toEqual([
-        { ...CONTAINER, outcome: "retained", error: "the container still runs" },
+        { ...CONTAINER, outcome: "retained", error: "the container still runs", runtime: "alive" },
         { ...VOLUME, outcome: "retained", error: "the container still runs" }
       ])
     }
