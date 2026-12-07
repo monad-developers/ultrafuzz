@@ -63,6 +63,21 @@ test("a run record with every field and one with only the required fields are bo
   expect(isRunRecord(finished())).toBe(true)
 })
 
+test("a run record with the provider and the auth mode of its route and one without them are both run records, and a provider or a mode that no route has is refused", () => {
+  const routed = (route: unknown) => ({ ...record(), harness: { ...record().harness, ...Object(route) } })
+  expect(isRunRecord(record())).toBe(true)
+  expect(Object.keys(record().harness)).toEqual(["name", "model"])
+  for (const provider of ["openrouter", "openai", "anthropic"]) {
+    for (const auth of ["api-key", "subscription"]) expect([provider, auth, isRunRecord(routed({ provider, auth }))]).toEqual([provider, auth, true])
+  }
+  expect(isRunRecord(routed({ provider: "openai" }))).toBe(true)
+  expect(isRunRecord(routed({ auth: "api-key" }))).toBe(true)
+  expect(isRunRecord(routed({ provider: undefined, auth: undefined }))).toBe(true)
+  expect(isRunRecord(routed({ provider: "google", auth: "api-key" }))).toBe(false)
+  expect(isRunRecord(routed({ provider: "openai", auth: "oauth" }))).toBe(false)
+  expect(isRunRecord(routed({ provider: "openai", auth: null }))).toBe(false)
+})
+
 test("a key that this version does not know is no fault, at any depth", () => {
   const newer = { ...record(), added_later: { n: 1 }, usage: { ...record().usage, cache_tokens: 7 }, executor: { ...record().executor, gpu: "none" } }
   expect(isRunRecord(newer)).toBe(true)

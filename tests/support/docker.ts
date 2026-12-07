@@ -12,6 +12,7 @@ export const NAME = `ultrafuzz-${RUN}`
 export const CONTAINER_ID = `${"c0ffee".repeat(10)}abcd`
 export const VOLUME_CREATED_AT = "2026-11-03T12:00:00Z"
 export const KEY = "test-key-that-must-stay-out-of-every-argument"
+export const CREDENTIAL = { variable: "OPENROUTER_API_KEY", value: KEY }
 
 type DockerBlock = Extract<RunRecord["executor"], { name: "docker" }>
 

@@ -8,7 +8,7 @@
 
 1. Each exact secret that the caller gives becomes `[REDACTED]`. The longest secret is replaced first, so a secret that holds another one is replaced whole. An exact secret is always replaced, also when it is one of the public development fixtures below.
 2. A 64-digit hexadecimal value after the label `private key` or `secret key` (with a space, a hyphen, an underscore or nothing between the words) becomes `[REDACTED PRIVATE KEY]`. The first ten accounts of Anvil's documented development mnemonic are left alone. A 64-digit value without the label is a hash and stays.
-3. An OpenRouter key, a Google API key and a Modal token ID or secret become `[REDACTED]`. A Modal token has letters and digits only after `ak-` or `as-`, and no letter, digit, hyphen or underscore stands before the prefix: a slug such as `used-as-collateral-without-a-health-check` is ordinary text.
+3. An OpenRouter key, an Anthropic credential, an OpenAI key, a Google API key and a Modal token ID or secret become `[REDACTED]`. An OpenRouter key is `sk-or-v1-` and 32 or more characters. An Anthropic credential is `sk-ant-`, a kind of lower-case letters with optional digits (such as `api03`), a hyphen, and 20 or more characters. An OpenAI key is `sk-proj-`, `sk-svcacct-` or `sk-admin-` and 20 or more characters, or `sk-` and 40 or more characters. The characters are letters, digits, `_` and `-`. The floor of 40 keeps ordinary words and short slugs that start with `sk-`, such as `sk-learn`. A slug of 40 or more such characters after `sk-` at a word boundary is replaced. A Modal token has letters and digits only after `ak-` or `as-`, and no letter, digit, hyphen or underscore stands before the prefix: a slug such as `used-as-collateral-without-a-health-check` is ordinary text.
 4. A token of three base64url parts becomes `[REDACTED JWT]` when its first two parts decode to JSON and the header names an algorithm.
 5. A run of 12, 15, 18, 21 or 24 words of the BIP39 list, separated by white space only, becomes `[REDACTED MNEMONIC]` when its checksum is valid. Twelve words that only look like a mnemonic stay. Three public development mnemonics stay.
 
@@ -16,7 +16,9 @@ The function finds positive matches only. It is no proof that a text has no secr
 
 ## Secrets from the environment of the host
 
-- `environmentSecrets` returns the values of the variables whose name holds `TOKEN`, `KEY`, `PASSWORD` or `SECRET`, in any case.
+- `environmentSecrets` returns the values of the variables whose name holds `TOKEN`, `KEY`, `PASSWORD` or `SECRET`, in any case. A caller can name more variables, and their values are returned whatever their names are.
+- The reconciler names the variables of every `key_env` of the configuration, of all three provider tables, for the package of a collection. It reads the configuration when its layer is built and the environment at each collection. So a key in a variable such as `OPENAI_PROD` is replaced when a provider table names that variable.
+- A variable that only `--key-env` named at launch is not known at a later collection, unless its name holds one of the four words. The redaction of a failed host command (`src/host-command.ts`) and of a failure sentence knows variables by the four words only. In these cases the forms above still match a provider key.
 - A value shorter than eight characters is not taken. A value such as `1` or `false` is an ordinary word, and its replacement would change reports, transcripts and file names.
 - A key that a caller knows exactly, such as the key of a run, is given to `redactText` directly and has no length limit.
 
@@ -34,7 +36,7 @@ The function finds positive matches only. It is no proof that a text has no secr
 ## The result package
 
 - The host builds the package from the downloaded outputs and never changes them. It builds in a new directory beside the destination and puts it in place by a rename, so a failed build leaves the earlier package as it was. A failed build removes its directory. A removal that fails, or that does not end in 5 minutes, is given up: the build keeps its failure, and the directory `.ultrafuzz-artifacts-<random>` stays beside the destination.
-- Every file name and every text is redacted again, with the secrets that the host environment holds at that time and with the patterns. A worker that was stopped before its own pass leaves outputs that only this second pass redacts.
+- Every file name and every text is redacted again, with the secrets that the host environment holds at that time and with the patterns. A key that was rotated or unset since the launch is not among those secrets, and then only its form is found. A worker that was stopped before its own pass leaves outputs that only this second pass redacts.
 - A report, a prompt, a transcript, a session file, a file of the profile snapshot, `run.yml` and `usage.yml` are mandatory. When one of them cannot be packaged, the whole build fails with `Cannot package mandatory artifact <path>: <reason>. Original outputs remain in the run store.`
 - Every other file that cannot be packaged is left out and listed in `omitted` with its reason: a link or a special file, a fuzz corpus, Git metadata, a credential store, a binary file, a gzip file that does not unpack, a file of an interrupted redaction pass.
 - The package has no size rule. No file is compressed, left out or cut for its size, and the package has no largest size. A `.gz` file of the outputs is unpacked, redacted and packed again under its own name.

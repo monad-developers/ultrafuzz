@@ -34,6 +34,7 @@ import {
   type StatusFailure
 } from "./reconciler"
 import { type CleanedRun, Retention } from "./retention"
+import { type Credential, modelRefusal, type Route, routeOf } from "./routes"
 import type { StopSignal } from "./runtime"
 import { type InputToStage, stagingOperations } from "./source"
 import { RunRegistry, type RunRegistryFailure } from "./store"
@@ -194,6 +195,9 @@ const isSameRepository = (address: string, other: string): boolean => {
 const oldestFirst = (a: RunRecord, b: RunRecord): number => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
 
 const isLabel = (label: string): boolean => /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,119}$/.test(label)
+
+const sourceNotConfigured = ({ source }: Route): string =>
+  `Credential source ${source.table}.${source.key} is not configured. Add an [${source.table}] table with ${source.key} to ultrafuzz.toml, or pass --key-env at launch.`
 
 const runIdAt = (now: DateTime.Utc, random: Uint8Array): string => {
   const stamp = DateTime.formatIso(now).replace(/[-:]/g, "")
@@ -413,12 +417,19 @@ export class Engine extends Context.Service<Engine, {
         if (!Number.isInteger(requestedTimeoutSeconds) || requestedTimeoutSeconds < 3600 || requestedTimeoutSeconds > 24 * 3600) {
           return yield* failed("Timeout must be between 3600 and 86400 seconds, including continuation and export time.")
         }
-        const keyName = options.key_env ?? config.openrouter.key_env
+        const selected = routeOf({ harness, auth: options.auth ?? config.defaults.auth })
+        if (Result.isFailure(selected)) return yield* failed(selected.failure)
+        const route = selected.success
+        const keyName = options.key_env ?? config[route.source.table]?.[route.source.key]
+        if (keyName === undefined) return yield* failed(sourceNotConfigured(route))
         if (!ENVIRONMENT_VARIABLE_NAME.test(keyName)) return yield* failed("Invalid key environment variable name")
         const apiKey = (yield* HostEnvironment)[keyName]
-        if (!apiKey) return yield* failed(`Set ${keyName} to an OpenRouter API key.`)
+        if (!apiKey) return yield* failed(`Set ${keyName} to ${route.credential}.`)
+        const credential: Credential = { variable: route.variable, value: apiKey }
         const model = options.model ?? config.defaults.model
         if (!model.trim()) return yield* failed("A model is required")
+        const wrongProvider = modelRefusal(route, model)
+        if (wrongProvider !== undefined) return yield* failed(wrongProvider)
         yield* beforeTheRunIsRecorded
 
         const createdAt = yield* DateTime.now
@@ -430,7 +441,7 @@ export class Engine extends Context.Service<Engine, {
           ultrafuzz_version: VERSION,
           source: { repository: repository.url, commit: "", scope: repository.scope },
           profile: { name: profile.name, sha256: "" },
-          harness: { name: harness, model, effort: options.effort ?? config.defaults.effort },
+          harness: { name: harness, model, effort: options.effort ?? config.defaults.effort, provider: route.provider, auth: route.auth },
           state: "prepared",
           status: "pending",
           end: null,
@@ -505,7 +516,7 @@ export class Engine extends Context.Service<Engine, {
           if (launching.state === "finished") return launching
           handOver.reachedExecutor = true
           return yield* Effect.uninterruptible(Effect.gen(function*() {
-            const launched = yield* platform.launch({ record: launching, stagingDirectory, apiKey })
+            const launched = yield* platform.launch({ record: launching, stagingDirectory, credential })
             const acceptedAt = yield* nowIso
             const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
               ...current,
@@ -524,7 +535,7 @@ export class Engine extends Context.Service<Engine, {
         }).pipe(failInSystemWords)
 
         const recordFailedLaunch = Effect.fn("Engine.recordFailedLaunch")(function*(failure: unknown) {
-          const detail = redactText(redactedSentence(failure), [apiKey]).text
+          const detail = redactText(redactedSentence(failure), [credential.value]).text
           const platformMayHaveAcceptedRun = handOver.reachedExecutor && !(failure instanceof LaunchNotStarted)
           const at = yield* nowIso
           const storeLeft = failure instanceof LaunchUnconfirmed ? failure.storeId : undefined

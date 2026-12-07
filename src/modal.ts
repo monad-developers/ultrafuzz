@@ -745,7 +745,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     const submitted: Effect.Effect<Launched, FailedSubmission<Failure>> = Effect.gen(function*() {
       const store = yield* Effect.mapError(Effect.interruptible(fillStore), stoppedBeforeWorkerRequest)
       return yield* Effect.uninterruptible(Effect.gen(function*() {
-        const secret = yield* Effect.mapError(asked(() => client.secrets.fromObject({ OPENROUTER_API_KEY: submission.apiKey })), stoppedBeforeWorkerRequest)
+        const secret = yield* Effect.mapError(asked(() => client.secrets.fromObject({ [submission.credential.variable]: submission.credential.value })), stoppedBeforeWorkerRequest)
         const worker = yield* Effect.mapError(
           asked(() =>
             client.sandboxes.create(app, image, {

@@ -1,4 +1,5 @@
 import { Schema, type Types } from "effect"
+import { AUTH_MODES, type AuthMode, PROVIDERS } from "./routes"
 
 export const VERSION = "0.2.0-experimental"
 
@@ -128,7 +129,14 @@ export const RunRecord = Schema.Struct({
   ultrafuzz_version: Schema.String,
   source: Schema.Struct({ repository: Schema.String, commit: Schema.String, scope: Schema.optional(Schema.String) }),
   profile: Schema.Struct({ name: Schema.String, sha256: Schema.String }),
-  harness: Schema.Struct({ name: Harness, version: Schema.optional(Schema.String), model: Schema.String, effort: Schema.optional(Schema.String) }),
+  harness: Schema.Struct({
+    name: Harness,
+    version: Schema.optional(Schema.String),
+    model: Schema.String,
+    effort: Schema.optional(Schema.String),
+    provider: Schema.optional(Schema.Literals(PROVIDERS)),
+    auth: Schema.optional(Schema.Literals(AUTH_MODES))
+  }),
   state: Schema.Literals(["prepared", "launching", "running", "finished"]),
   status: Schema.Literals(["pending", "succeeded", "failed"]),
   end: Schema.NullOr(Schema.Literals([...HarnessEnd.literals, "cancelled", "lost"])),
@@ -178,6 +186,7 @@ export interface LaunchOptions {
   readonly revision?: string | undefined
   readonly publish?: boolean | undefined
   readonly harness?: Harness | undefined
+  readonly auth?: AuthMode | undefined
   readonly model?: string | undefined
   readonly effort?: string | undefined
   readonly properties?: string | undefined

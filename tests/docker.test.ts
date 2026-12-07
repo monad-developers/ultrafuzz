@@ -13,9 +13,10 @@ import { type Executor, ExecutorFailure, ExecutorRegistry, LaunchNotStarted, Lau
 import { settled } from "../src/reconciler"
 import { RunRegistry } from "../src/store"
 import { Subprocess } from "../src/subprocess"
-import type { RunRecord } from "../src/types"
+import { HARNESSES, type RunRecord } from "../src/types"
 import {
   CONTAINER_ID,
+  CREDENTIAL,
   dockerHost,
   dockerRun,
   type DockerCall,
@@ -44,6 +45,7 @@ import { workspaceWithSource } from "./support/cloud"
 import * as it from "./support/effect"
 import { engineWith } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
+import { routeFor } from "./support/worker"
 import { temporaryDirectory } from "./support/workspace"
 
 const live = it.liveLayer(Layer.mergeAll(BunFileSystem.layer, Subprocess.layer, TestConsole.layer))
@@ -65,7 +67,7 @@ const config: Config = {
 }
 
 const launchOf = Effect.fn("launchOf")(function*(executor: Executor, record: RunRecord) {
-  return (yield* executor.launch({ record, stagingDirectory: yield* stagedRun(record), apiKey: KEY })).runtimeId
+  return (yield* executor.launch({ record, stagingDirectory: yield* stagedRun(record), credential: CREDENTIAL })).runtimeId
 })
 
 const argsOf = (calls: ReadonlyArray<DockerCall>): ReadonlyArray<ReadonlyArray<string>> => calls.map((call) => call.args)
@@ -131,7 +133,7 @@ live("a launch on Docker answers with the container ID alone, and the record in 
   Effect.gen(function*() {
     const { docker, executor } = yield* dockerHost()
     const run = dockerRun()
-    expect(yield* executor.launch({ record: run, stagingDirectory: yield* stagedRun(run), apiKey: KEY })).toEqual({ runtimeId: CONTAINER_ID })
+    expect(yield* executor.launch({ record: run, stagingDirectory: yield* stagedRun(run), credential: CREDENTIAL })).toEqual({ runtimeId: CONTAINER_ID })
     expect(docker.uploads.at(-1)?.run?.executor).toEqual(run.executor)
   }))
 
@@ -142,7 +144,7 @@ live("a launch uploads the staged inputs and then the job with a new deadline, a
     const run = dockerRun()
     const stagingDirectory = yield* stagedRun(run)
     const before = yield* Clock.currentTimeMillis
-    yield* executor.launch({ record: run, stagingDirectory, apiKey: KEY })
+    yield* executor.launch({ record: run, stagingDirectory, credential: CREDENTIAL })
     const [inputs, start] = docker.uploads
     const [, copyOfStart] = docker.find("cp")
     const startArchive = fileOfStdin(copyOfStart)
@@ -202,6 +204,20 @@ live("the key is in no argument, no label and no uploaded file of a launch, a st
     for (const upload of docker.uploads) expect(upload.text).not.toContain(KEY)
     expect(docker.uploads.map((upload) => upload.text).join("")).toContain("Audit the source.")
   }))
+
+for (const harness of HARNESSES) {
+  live(`the create line of a ${harness} run names the one variable of its route, and the value is in the environment of the client and in no argument`, () =>
+    Effect.gen(function*() {
+      const { docker, executor } = yield* dockerHost()
+      const run = dockerRun()
+      const { variable } = routeFor(harness)
+      yield* executor.launch({ record: run, stagingDirectory: yield* stagedRun(run), credential: { variable, value: KEY } })
+      const passedByName = docker.find("create").flatMap((call) => call.args.flatMap((argument, index) => argument === "--env" ? [call.args[index + 1]] : []))
+      expect(passedByName).toEqual([variable])
+      expect(docker.calls.flatMap((call) => call.clientEnvironment === undefined ? [] : [call.clientEnvironment])).toEqual([{ [variable]: KEY }])
+      expect(JSON.stringify(argsOf(docker.calls))).not.toContain(KEY)
+    }))
+}
 
 live("a run without a configured image builds the Dockerfile of the package, from a context that holds only the runtime, and says so", () =>
   Effect.gen(function*() {
@@ -382,7 +398,7 @@ live("a staged input that is a link out of the staged run is refused before a vo
     const stagingDirectory = yield* stagedRun(run)
     for (const target of ["../../../outside", "/etc/hostname"]) {
       yield* fs.symlink(target, join(stagingDirectory, "reference/escape"))
-      const failure = yield* Effect.flip(executor.launch({ record: run, stagingDirectory, apiKey: KEY }))
+      const failure = yield* Effect.flip(executor.launch({ record: run, stagingDirectory, credential: CREDENTIAL }))
       expect(failure.message).toBe("Input symlink escapes the staged run")
       yield* fs.remove(join(stagingDirectory, "reference/escape"))
     }
@@ -394,7 +410,7 @@ live("a failure before anything is created is LaunchNotStarted, and a record of 
     const { docker, executor } = yield* dockerHost()
     docker.scripts.set("info", exits({ code: 1, stderr: "permission problem of another kind" }))
     const stagingDirectory = yield* stagedRun(dockerRun())
-    const early = yield* Effect.flip(executor.launch({ record: dockerRun(), stagingDirectory, apiKey: KEY }))
+    const early = yield* Effect.flip(executor.launch({ record: dockerRun(), stagingDirectory, credential: CREDENTIAL }))
     expect(early).toBeInstanceOf(LaunchNotStarted)
     expect(early.message).toBe("docker info failed (exit 1): permission problem of another kind")
     const unusable: ReadonlyArray<readonly [RunRecord, string]> = [
@@ -407,7 +423,7 @@ live("a failure before anything is created is LaunchNotStarted, and a record of 
       ]
     ]
     for (const [record, sentence] of unusable) {
-      const refused = yield* Effect.flip(executor.launch({ record, stagingDirectory, apiKey: KEY }))
+      const refused = yield* Effect.flip(executor.launch({ record, stagingDirectory, credential: CREDENTIAL }))
       expect(refused).toBeInstanceOf(LaunchUnconfirmed)
       expect(refused.message).toBe(sentence)
     }
@@ -516,7 +532,7 @@ live("an interruption before the container is created ends the launch at once al
     docker.scripts.set("volume create", volume.holds)
     const handedBack: Array<string> = []
     const stagingDirectory = yield* stagedRun(dockerRun())
-    const launch = executor.launch({ record: dockerRun(), stagingDirectory, apiKey: KEY })
+    const launch = executor.launch({ record: dockerRun(), stagingDirectory, credential: CREDENTIAL })
     const fiber = yield* Effect.forkChild(Effect.uninterruptible(Effect.tap(launch, (launched) => Effect.sync(() => handedBack.push(launched.runtimeId)))))
     yield* volume.reached
     const exit = yield* Fiber.interrupt(fiber).pipe(Effect.andThen(Fiber.await(fiber)))
@@ -574,7 +590,7 @@ live("a directory at the place of the archive of the staging tree is still there
     const kept = join(`${stagingDirectory}.tar`, "keep.txt")
     yield* fs.makeDirectory(dirname(kept))
     yield* fs.writeFileString(kept, "not ours")
-    const failure = yield* Effect.flip(executor.launch({ record: dockerRun(), stagingDirectory, apiKey: KEY }))
+    const failure = yield* Effect.flip(executor.launch({ record: dockerRun(), stagingDirectory, credential: CREDENTIAL }))
     expect(failure).toBeInstanceOf(LaunchNotStarted)
     expect(docker.verbs()).toEqual(["info", "image inspect", "volume create", "create", "container inspect", "rm", "volume rm"])
     expect(yield* fs.readFileString(kept)).toBe("not ours")

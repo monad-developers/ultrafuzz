@@ -4,6 +4,7 @@ import { parse } from "smol-toml"
 import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, OWNER_ONLY_DIRECTORY, OWNER_ONLY_FILE, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
 import { catalogOfWorkspace, isToolLitter } from "./profiles"
+import { AUTH_MODES } from "./routes"
 import { sentenceOf } from "./thrown"
 import { ENVIRONMENT_VARIABLE_NAME, EXECUTORS, type ExecutorName, GITHUB_OWNER_AND_NAME, HARNESSES, SIMPLE_NAME, VERSION } from "./types"
 
@@ -24,10 +25,15 @@ const template = `# Ultrafuzz ${VERSION} — global configuration
 
 [defaults]
 executor = "docker" # "docker" or "modal". Pass --executor at launch to override it for one run.
+# The harness selects the provider: "opencode" runs OpenRouter models, "codex" runs OpenAI models,
+# "claude-code" runs Anthropic models.
 harness = "opencode"
-model = "" # Set an OpenRouter model ID, or pass --model at launch.
+# The model ID in the form of the provider of the harness: vendor/model for OpenRouter,
+# and the name that the OpenAI API or the Anthropic API gives the model. --model at launch overrides it.
+model = ""
 audit_profile = "v2/pareto" # The default profile. "ultrafuzz profiles" lists the others.
 # effort = "high"
+# auth = "api-key" # How the harness signs in to its provider. "api-key" is the default.
 
 # Runs on the local Docker Engine. No cloud account is needed.
 [docker]
@@ -48,8 +54,21 @@ timeout_seconds = 86100
 # environment = "main"
 # image = "your-registry/ultrafuzz:0.2.0"
 
+# Each table names the environment variable that holds the API key of one provider.
+# A launch reads only the variable of the provider of its harness, and only that key reaches the run.
+# Ultrafuzz sets no spending limit: use a key that has a spending limit at the provider.
+
+# Used by the harness "opencode".
 [openrouter]
 key_env = "OPENROUTER_API_KEY"
+
+# Used by the harness "codex".
+[openai]
+key_env = "OPENAI_API_KEY"
+
+# Used by the harness "claude-code".
+[anthropic]
+key_env = "ANTHROPIC_API_KEY"
 
 # Add one entry per target. The report is always collected to this machine.
 # [repositories.example]
@@ -145,6 +164,15 @@ const Repository = Schema.Struct({
 
 const RepositoryAlias = Schema.String.check(Schema.isPattern(SIMPLE_NAME))
 
+const keySource = Schema.optionalKey(
+  Schema.Struct({
+    key_env: needed(
+      text().check(Schema.isPattern(ENVIRONMENT_VARIABLE_NAME, { message: "must name an environment variable." })),
+      "a non-empty string"
+    )
+  }).annotate(table)
+)
+
 const ConfigFile = Schema.Struct({
   defaults: needed(
     Schema.Struct({
@@ -152,7 +180,8 @@ const ConfigFile = Schema.Struct({
       harness: needed(oneOf(HARNESSES), `one of ${HARNESSES.join(", ")}`),
       model: needed(Schema.String.annotate({ message: must("a string") }), "a string"),
       effort: Schema.optionalKey(text()),
-      audit_profile: text().pipe(Schema.withDecodingDefaultKey(Effect.succeed(AUDIT_PROFILE_WHEN_OMITTED)))
+      audit_profile: text().pipe(Schema.withDecodingDefaultKey(Effect.succeed(AUDIT_PROFILE_WHEN_OMITTED))),
+      auth: Schema.optionalKey(oneOf(AUTH_MODES))
     }).annotate(table),
     "a TOML table"
   ),
@@ -160,15 +189,9 @@ const ConfigFile = Schema.Struct({
   modal: Schema.optionalKey(
     Schema.Struct({ ...resources, app: needed(text(), "a non-empty string"), environment: Schema.optionalKey(text()) }).annotate(table)
   ),
-  openrouter: needed(
-    Schema.Struct({
-      key_env: needed(
-        text().check(Schema.isPattern(ENVIRONMENT_VARIABLE_NAME, { message: "must name an environment variable." })),
-        "a non-empty string"
-      )
-    }).annotate(table),
-    "a TOML table"
-  ),
+  openrouter: keySource,
+  openai: keySource,
+  anthropic: keySource,
   repositories: Schema.Record(RepositoryAlias, Repository).annotate(table).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
   retention: Schema.Struct({
     days: positive("a positive number").pipe(Schema.withDecodingDefaultKey(Effect.succeed(RETENTION_DAYS_WHEN_OMITTED)))
@@ -181,7 +204,9 @@ export interface Config {
   readonly defaults: ConfigFile["defaults"] & { readonly executor: ExecutorName }
   readonly docker?: ConfigFile["docker"] | undefined
   readonly modal?: ConfigFile["modal"] | undefined
-  readonly openrouter: ConfigFile["openrouter"]
+  readonly openrouter?: ConfigFile["openrouter"] | undefined
+  readonly openai?: ConfigFile["openai"] | undefined
+  readonly anthropic?: ConfigFile["anthropic"] | undefined
   readonly repositories: ConfigFile["repositories"]
   readonly retention: ConfigFile["retention"]
 }
@@ -215,9 +240,14 @@ const CHECKED_BEFORE_REPOSITORIES = [
   "?",
   "defaults",
   "openrouter",
+  "openai",
+  "anthropic",
   "defaults.?",
   "openrouter.?",
+  "openai.?",
+  "anthropic.?",
   "defaults.harness",
+  "defaults.auth",
   "defaults.executor",
   "docker",
   "docker.?",
@@ -246,7 +276,7 @@ const CHECKED_PER_REPOSITORY = [
   RESULTS_NOT_AUDITED
 ]
 
-const CHECKED_AFTER_REPOSITORIES = ["openrouter.key_env"]
+const CHECKED_AFTER_REPOSITORIES = ["openrouter.key_env", "openai.key_env", "anthropic.key_env"]
 
 const CHECKED_AFTER_PROFILE_CATALOG = ["defaults.model", "defaults.effort", "defaults.audit_profile", "modal.app", "modal.environment"]
 

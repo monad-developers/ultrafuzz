@@ -19,7 +19,12 @@ const integration = process.env["ULTRAFUZZ_DOCKER_TEST"] === "1" ? it.live : it.
 const REPOSITORY = resolve(import.meta.dir, "..")
 const TARGET = { url: "https://github.com/rheo-xyz/very-liquid-vaults", revision: "e50384709a696c86ab0440bbbc3dd14a5f4ff6ec" }
 const KEY = "fake-openrouter-key-for-the-docker-integration-test"
-const ENVIRONMENT = { ULTRAFUZZ_DOCKER_TEST_KEY: KEY }
+const OPENAI_KEY = "fake-openai-key-for-the-docker-integration-test"
+const ANTHROPIC_KEY = "fake-anthropic-key-for-the-docker-integration-test"
+const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY]
+const ENVIRONMENT = { ULTRAFUZZ_DOCKER_TEST_KEY: KEY, ULTRAFUZZ_DOCKER_TEST_OPENAI_KEY: OPENAI_KEY, ULTRAFUZZ_DOCKER_TEST_ANTHROPIC_KEY: ANTHROPIC_KEY }
+const TESTS_OF_THIS_FILE = 7
+const NAME_OF_A_CREDENTIAL = /API_KEY|TOKEN|SECRET|AUTH/
 const MINUTE = 60_000
 
 const launched: Array<string> = []
@@ -52,9 +57,16 @@ const filesThatHoldTheKey = Effect.fn("filesThatHoldTheKey")(function*(directory
   const found: Array<string> = []
   for (const path of yield* listing(directory)) {
     const file = join(directory, path)
-    if ((yield* fs.lstat(file)).type === "File" && Buffer.from(yield* fs.readFile(file)).toString("latin1").includes(KEY)) found.push(path)
+    if ((yield* fs.lstat(file)).type !== "File") continue
+    const text = Buffer.from(yield* fs.readFile(file)).toString("latin1")
+    if (KEYS.some((key) => text.includes(key))) found.push(path)
   }
   return found
+})
+
+const credentialVariablesOf = Effect.fn("credentialVariablesOf")(function*(container: string) {
+  const entries = (yield* inspect("container", "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", container)).split("\n")
+  return entries.map((entry) => entry.split("=")[0] ?? "").filter((variable) => NAME_OF_A_CREDENTIAL.test(variable))
 })
 
 const packageWithTheTestImage = Effect.fn("packageWithTheTestImage")(function*(root: string) {
@@ -121,7 +133,7 @@ const removeRunFromDocker = Effect.fn("removeRunFromDocker")(function*(id: strin
 const removeOwnRunsFromDocker = Effect.fn("removeOwnRunsFromDocker")(function*(home: string) {
   const own = [...launched, ...(yield* runsInRegistry(home))].filter((id) => !broughtByRecoverFromOtherWorkspaces.has(id))
   for (const id of new Set(own)) {
-    if (progress.passed < 5) yield* Effect.ignore(describeRunThatDidNotPass(home, id))
+    if (progress.passed < TESTS_OF_THIS_FILE) yield* Effect.ignore(describeRunThatDidNotPass(home, id))
     yield* Effect.ignore(removeRunFromDocker(id))
   }
 }, (removal) => Effect.ignore(removal))
@@ -151,6 +163,10 @@ const engineOnTheDockerOfThisHost = Layer.unwrap(Effect.gen(function*() {
       "timeout_seconds = 3600",
       "[openrouter]",
       'key_env = "ULTRAFUZZ_DOCKER_TEST_KEY"',
+      "[openai]",
+      'key_env = "ULTRAFUZZ_DOCKER_TEST_OPENAI_KEY"',
+      "[anthropic]",
+      'key_env = "ULTRAFUZZ_DOCKER_TEST_ANTHROPIC_KEY"',
       "[repositories.target]",
       `url = ${JSON.stringify(pinned)}`,
       "[repositories.small]",
@@ -187,6 +203,8 @@ integration("a run on a real public target ends with a local report and no publi
     expect(yield* inspect("container", "inspect", "--format", '{{index .Config.Labels "ultrafuzz.run"}} {{index .Config.Labels "ultrafuzz.schema"}}', name)).toBe(`${run.id} ultrafuzz.run.v2`)
     expect(yield* inspect("volume", "inspect", "--format", '{{index .Labels "ultrafuzz.run"}}', name)).toBe(run.id)
     expect(yield* inspect("container", "inspect", "--format", "{{.Path}} {{json .Args}} {{json .Config.Labels}}", name)).not.toContain(KEY)
+    expect(yield* credentialVariablesOf(name)).toEqual(["OPENROUTER_API_KEY"])
+    expect(run.harness).toMatchObject({ name: "opencode", provider: "openrouter", auth: "api-key" })
 
     const done = yield* engine.wait(run.id)
     progress.first = done
@@ -392,3 +410,67 @@ integration("cleanup removes the container and the volume of a run that ended lo
     expect(again.selected.map((selected) => [selected.id, selected.outcome])).toEqual([[ID_OF_NO_RUN, "failed"]])
     progress.passed++
   })), 20 * MINUTE)
+
+const DIRECT_ROUTES = [
+  {
+    harness: "codex",
+    provider: "openai",
+    variable: "CODEX_API_KEY",
+    key: OPENAI_KEY,
+    session: "0199c0de-0000-7000-8000-0000000c0de1",
+    usage: {
+      input_tokens: 30,
+      output_tokens: 4,
+      cost_usd: null,
+      cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
+    },
+    lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"']
+  },
+  {
+    harness: "claude-code",
+    provider: "anthropic",
+    variable: "ANTHROPIC_API_KEY",
+    key: ANTHROPIC_KEY,
+    session: "c1a0de00-0000-4000-8000-0000000c0de2",
+    usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
+    lines: ["Base address: none"]
+  }
+] as const
+
+for (const route of DIRECT_ROUTES) {
+  integration(`a ${route.harness} run gets the key of its provider as ${route.variable} and no other credential, and its record names the route`, () =>
+    onTheEngine(Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const engine = yield* Engine
+      const home = yield* WorkspaceHome
+      const launch = engine.launch({ repository: "small", label: `route-${route.harness}`, harness: route.harness, model: "fake-fast", effort: "high" })
+      const run = yield* Effect.provideService(launch, HostEnvironment, ENVIRONMENT)
+      launched.push(run.id)
+      const name = `ultrafuzz-${run.id}`
+      expect(run.harness).toEqual({ name: route.harness, model: "fake-fast", effort: "high", provider: route.provider, auth: "api-key" })
+      expect(yield* credentialVariablesOf(name)).toEqual([route.variable])
+      const shown = yield* inspect("container", "inspect", "--format", "{{.Path}} {{json .Args}} {{json .Config.Labels}}", name)
+      expect(KEYS.filter((key) => shown.includes(key))).toEqual([])
+
+      const done = yield* engine.wait(run.id)
+      expect(done).toMatchObject({
+        state: "finished",
+        status: "succeeded",
+        end: "completed",
+        exit_code: 0,
+        session_id: route.session,
+        harness: { name: route.harness, provider: route.provider, auth: "api-key", version: "0.0.0-test" },
+        collection: { state: "collected" }
+      })
+      expect(done.usage).toEqual(route.usage)
+      const report = yield* fs.readFileString(done.collection.report ?? "")
+      expect(report).toContain(`Harness: ${route.harness}\n`)
+      expect(report).toContain(`Credential variables: ${route.variable}\n`)
+      expect(report).toContain(`Length of the key: ${route.key.length}\n`)
+      for (const line of route.lines) expect(report).toContain(`${line}\n`)
+      expect(yield* fs.readFileString(join(home, "runs", run.id, "artifacts/run.yml"))).toContain(`provider: ${route.provider}\n`)
+      expect(yield* filesThatHoldTheKey(join(home, "runs", run.id))).toEqual([])
+      expect(yield* inspect("container", "inspect", "--format", "{{.State.Status}} {{.State.ExitCode}}", name)).toBe("exited 0")
+      progress.passed++
+    })), 10 * MINUTE)
+}

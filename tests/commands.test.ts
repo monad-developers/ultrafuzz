@@ -156,6 +156,75 @@ live("status, wait, collect and list show where the local report is", () =>
     expect(JSON.parse((yield* cli(home, "list", "--json")).out).runs[0].collection).toEqual(record.collection)
   }))
 
+const openaiRoute = { provider: "openai", auth: "api-key" } as const
+
+live("status shows the provider and the auth mode of a run whose record holds them, in one line after the summary, and wait, collect and list do not", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const record = yield* settledRun(home, { harness: { name: "codex", model: "gpt-example", ...openaiRoute } })
+    const report = reportOf(home)
+    expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nModel route: openai, api-key\nReport: ${report}\n` })
+    for (const command of ["wait", "collect"]) {
+      expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${report}\n` })
+    }
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  ${report}\n`)
+    for (const command of ["status", "wait", "collect"]) {
+      const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+      expect(Object.keys(json)).toEqual(["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"])
+      expect(json.run.harness).toEqual(record.harness)
+    }
+  }))
+
+live("status shows no route line for a run whose record has no provider or no auth mode, and a failed run shows the route before its error", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home)
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n`)
+    yield* writeRecord(home, { ...finished(home), harness: { name: "codex", model: "gpt-example", provider: "openai" } })
+    expect((yield* cli(home, "status", id)).out).toBe(`${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n`)
+    const { harness: _absent, ...withoutHarness } = finished(home)
+    yield* (yield* FileSystem.FileSystem).writeFileString(join(home, "runs", id, "run.json"), JSON.stringify(withoutHarness))
+    expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n` })
+    yield* writeRecord(home, { ...finished(home), harness: { name: "claude-code", model: "sonnet", provider: "anthropic", auth: "subscription" }, error: "the harness said no" })
+    expect((yield* cli(home, "status", id)).out).toBe(
+      `${id}  baseline  succeeded (completed)\nModel route: anthropic, subscription\nError: the harness said no\nReport: ${reportOf(home)}\n`
+    )
+  }))
+
+live("launch takes the auth mode from --auth: a word that is no mode is refused by the command line, and a mode that the harness does not offer by the launch, before a run is recorded", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const launched = { count: 0 }
+    const counted = executorThat({ launch: () => Effect.sync(() => ({ runtimeId: `container-${++launched.count}` })) })
+    const launch = (...flags: ReadonlyArray<string>) =>
+      cli(home, "launch", "example", "--label", "one", ...flags).pipe(Effect.provide(counted), Effect.provideService(HostEnvironment, { [KEY_VARIABLE]: "key-of-the-test" }))
+    expect(yield* launch("--auth", "oauth")).toEqual(refusal("--auth must be one of api-key, subscription."))
+    expect(yield* launch("--auth", "")).toEqual(refusal("--auth must be one of api-key, subscription."))
+    expect(yield* launch("--auth", "subscription")).toEqual(refusal("The harness opencode does not offer the auth mode subscription. It offers: api-key."))
+    expect(yield* launch("--auth", "subscription", "--harness", "codex", "--model", "gpt-example")).toEqual(
+      refusal("The harness codex does not offer the auth mode subscription. It offers: api-key.")
+    )
+    expect(yield* launch("--harness", "codex", "--model", "gpt-example")).toEqual(
+      refusal("Credential source openai.key_env is not configured. Add an [openai] table with key_env to ultrafuzz.toml, or pass --key-env at launch.")
+    )
+    expect(yield* launch("--harness", "codex")).toEqual(
+      refusal(
+        "Credential source openai.key_env is not configured. Add an [openai] table with key_env to ultrafuzz.toml, or pass --key-env at launch."
+      )
+    )
+    expect(yield* launch("--harness", "codex", "--key-env", KEY_VARIABLE)).toEqual(
+      refusal(
+        "Model example/model is an OpenRouter model ID. OpenRouter models run with the harness opencode. The harness codex runs OpenAI models: give the model ID as the OpenAI API names it."
+      )
+    )
+    expect(yield* launch("--auth", "api-key", "--model", "gpt-example")).toEqual(
+      refusal(
+        "Model gpt-example is not an OpenRouter model ID: OpenRouter IDs have the form vendor/model. OpenAI models run with the harness codex, and Anthropic models run with the harness claude-code."
+      )
+    )
+    expect([launched.count, (yield* (yield* registryAt(home)).list).length]).toEqual([0, 0])
+  }))
+
 live("a collected run without a report says so and names the evidence, and its report path is null", () =>
   Effect.gen(function*() {
     const home = yield* workspace

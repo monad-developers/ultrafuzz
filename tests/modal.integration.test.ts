@@ -23,10 +23,16 @@ const APP = process.env.ULTRAFUZZ_MODAL_TEST_APP || "ultrafuzz-test"
 const TARGET = { url: "https://github.com/rheo-xyz/very-liquid-vaults", revision: "e50384709a696c86ab0440bbbc3dd14a5f4ff6ec" }
 const KEY = "fake-openrouter-key-for-the-modal-integration-test"
 const KEY_VARIABLE = "ULTRAFUZZ_MODAL_TEST_KEY"
+const OPENAI_KEY = "fake-openai-key-for-the-modal-integration-test"
+const OPENAI_VARIABLE = "ULTRAFUZZ_MODAL_TEST_OPENAI_KEY"
+const ANTHROPIC_KEY = "fake-anthropic-key-for-the-modal-integration-test"
+const ANTHROPIC_VARIABLE = "ULTRAFUZZ_MODAL_TEST_ANTHROPIC_KEY"
+const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY]
+const TESTS_OF_THIS_FILE = 7
 const MINUTE = 60_000
 const RUN_ID = /^\d{8}-\d{6}-[a-f0-9]{8}$/
 const GIT_ENVIRONMENT = { ...process.env, GIT_TERMINAL_PROMPT: "0" }
-const HOST_ENVIRONMENT = { ...process.env, [KEY_VARIABLE]: KEY }
+const HOST_ENVIRONMENT = { ...process.env, [KEY_VARIABLE]: KEY, [OPENAI_VARIABLE]: OPENAI_KEY, [ANTHROPIC_VARIABLE]: ANTHROPIC_KEY }
 
 const root = enabled ? mkdtempSync(join(tmpdir(), "ultrafuzz-modal-integration-")) : ""
 const home = join(root, "home")
@@ -53,7 +59,9 @@ const files = (directory: string): Array<string> =>
 
 const expectNoKey = (directory: string): void => {
   for (const path of files(directory)) {
-    if (lstatSync(path).isFile()) expect(readFileSync(path, "latin1").includes(KEY) ? path : "").toBe("")
+    if (!lstatSync(path).isFile()) continue
+    const text = readFileSync(path, "latin1")
+    expect(KEYS.some((key) => text.includes(key)) ? path : "").toBe("")
   }
 }
 
@@ -71,8 +79,12 @@ const packageRoot = Effect.gen(function*() {
     return yield* Effect.die(new Error("dist/worker.js is missing. Run bun run build before the Modal integration test."))
   }
   mkdirSync(join(directory, "dist"), { recursive: true })
-  const script = readFileSync(join(REPOSITORY, "tests/fixtures/modal/opencode")).toString("base64")
-  writeFileSync(join(directory, "Dockerfile"), readFileSync(join(REPOSITORY, "tests/fixtures/modal/Dockerfile"), "utf8").replace("@OPENCODE_BASE64@", script))
+  const base64Of = (fixture: string): string => readFileSync(join(REPOSITORY, "tests/fixtures", fixture)).toString("base64")
+  const dockerfile = readFileSync(join(REPOSITORY, "tests/fixtures/modal/Dockerfile"), "utf8")
+    .replace("@OPENCODE_BASE64@", base64Of("modal/opencode"))
+    .replace("@CODEX_BASE64@", base64Of("routes/codex"))
+    .replace("@CLAUDE_BASE64@", base64Of("routes/claude"))
+  writeFileSync(join(directory, "Dockerfile"), dockerfile)
   cpSync(join(REPOSITORY, "dist/worker.js"), join(directory, "dist/worker.js"))
   cpSync(join(REPOSITORY, "plugins"), join(directory, "plugins"), { recursive: true })
   return directory
@@ -119,6 +131,10 @@ const configOf = (targets: { readonly pinned: string; readonly small: string }):
     "timeout_seconds = 3600",
     "[openrouter]",
     `key_env = "${KEY_VARIABLE}"`,
+    "[openai]",
+    `key_env = "${OPENAI_VARIABLE}"`,
+    "[anthropic]",
+    `key_env = "${ANTHROPIC_VARIABLE}"`,
     "[repositories.target]",
     `url = ${JSON.stringify(targets.pinned)}`,
     "[repositories.small]",
@@ -166,7 +182,7 @@ const stopped = Effect.fn("stopped")(function*(sandbox: Sandbox) {
 
 const sandboxAndVolumeRemoved = Effect.fn("sandboxAndVolumeRemoved")(function*(id: string) {
   const sandbox = yield* Effect.option(asked(() => client().sandboxes.fromName(APP, id, { includeTerminated: true })))
-  if (progress.passed < 5) yield* reportOfUnfinishedRun(id, sandbox)
+  if (progress.passed < TESTS_OF_THIS_FILE) yield* reportOfUnfinishedRun(id, sandbox)
   if (Option.isSome(sandbox)) yield* Effect.catch(stopped(sandbox.value), (error) => Console.error(`Could not stop the sandbox of run ${id}: ${error}`))
   yield* Effect.catch(asked(() => client().volumes.delete(id, { allowMissing: true })), (error) => Console.error(`Could not delete Modal Volume ${id}: ${error}`))
 })
@@ -200,6 +216,7 @@ onModal("a run on a real public target ends with a local report and no publicati
     expect(run.source.commit).toBe(TARGET.revision)
     expect(run).toMatchObject({ state: "running", executor: { name: "modal", app: APP, volume_name: run.id }, publication: { state: "disabled" } })
     expect(run.executor.runtime_id).toMatch(/^sb-/)
+    expect(run.harness).toMatchObject({ name: "opencode", provider: "openrouter", auth: "api-key" })
     const named = yield* Effect.promise(() => client().sandboxes.fromName(APP, run.id, { includeTerminated: true }))
     expect<string | null>(named.sandboxId).toBe(run.executor.runtime_id)
     expect(yield* nameOfVolume(run.id, { version: 2 })).toBe(run.id)
@@ -352,3 +369,61 @@ onModal("cleanup deletes the Volume of a run that ended longer ago than the rete
     expectNoKey(join(home, "runs", run.id))
     progress.passed++
   }), 10 * MINUTE)
+
+const DIRECT_ROUTES = [
+  {
+    harness: "codex",
+    provider: "openai",
+    variable: "CODEX_API_KEY",
+    key: OPENAI_KEY,
+    session: "0199c0de-0000-7000-8000-0000000c0de1",
+    usage: {
+      input_tokens: 30,
+      output_tokens: 4,
+      cost_usd: null,
+      cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
+    },
+    lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"']
+  },
+  {
+    harness: "claude-code",
+    provider: "anthropic",
+    variable: "ANTHROPIC_API_KEY",
+    key: ANTHROPIC_KEY,
+    session: "c1a0de00-0000-4000-8000-0000000c0de2",
+    usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
+    lines: ["Base address: none"]
+  }
+] as const
+
+for (const route of DIRECT_ROUTES) {
+  onModal(`a ${route.harness} run gets the key of its provider as ${route.variable} and no other credential, and its record names the route`, () =>
+    Effect.gen(function*() {
+      const { ultrafuzz } = yield* engines
+      const run = yield* ultrafuzz.launch({ repository: "small", label: `route-${route.harness}`, harness: route.harness, model: "fake-fast", effort: "high" })
+      launched.push(run.id)
+      expect(run.harness).toEqual({ name: route.harness, model: "fake-fast", effort: "high", provider: route.provider, auth: "api-key" })
+
+      const done = yield* ultrafuzz.wait(run.id)
+      expect(done).toMatchObject({
+        state: "finished",
+        status: "succeeded",
+        end: "completed",
+        exit_code: 0,
+        session_id: route.session,
+        harness: { name: route.harness, provider: route.provider, auth: "api-key", version: "0.0.0-test" },
+        collection: { state: "collected" }
+      })
+      expect(done.usage).toEqual(route.usage)
+      const report = readFileSync(done.collection.report ?? "", "utf8")
+      expect(report).toContain(`Harness: ${route.harness}\n`)
+      expect(report).toContain(`Credential variables: ${route.variable}\n`)
+      expect(report).toContain(`Length of the key: ${route.key.length}\n`)
+      for (const line of route.lines) expect(report).toContain(`${line}\n`)
+      expect(readFileSync(join(home, "runs", run.id, "artifacts/run.yml"), "utf8")).toContain(`provider: ${route.provider}\n`)
+      expectNoKey(join(home, "runs", run.id))
+      expect(yield* exitCodeOf(done)).toBe(0)
+      expect(yield* nameOfVolume(run.id)).toBe(run.id)
+      progress.passed++
+    }), 20 * MINUTE)
+}

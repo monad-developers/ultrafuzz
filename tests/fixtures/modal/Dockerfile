@@ -9,4 +9,9 @@ RUN echo "@OPENCODE_BASE64@" | base64 -d > /usr/local/bin/opencode \
     && chmod 755 /usr/local/bin/opencode \
     && test "$(opencode --version)" = "0.0.0-test"
 
+RUN echo "@CODEX_BASE64@" | base64 -d > /usr/local/bin/codex \
+    && echo "@CLAUDE_BASE64@" | base64 -d > /usr/local/bin/claude \
+    && chmod 755 /usr/local/bin/codex /usr/local/bin/claude \
+    && test "$(codex --version)" = "0.0.0-test" && test "$(claude --version)" = "0.0.0-test"
+
 WORKDIR /run-data

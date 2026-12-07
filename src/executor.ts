@@ -3,6 +3,7 @@ import { Console, Context, DateTime, Effect, FileSystem, Layer, Option, Result, 
 import { create as createTar } from "tar"
 import type { Config } from "./config"
 import { ANY_EXECUTE_BIT, BYTES_PER_MEBIBYTE, failInSystemWords, type FileSystemFailure, isFile, isInside } from "./files"
+import type { Credential } from "./routes"
 import { parsedJson, sentenceOf } from "./thrown"
 import { checked, ExecutorName, type ExecutorRecord, RunId, RunRecord, WorkerJob } from "./types"
 
@@ -69,7 +70,7 @@ export const workerBundleMissing = (): ExecutorRefused => refused("Worker bundle
 export interface Submission {
   readonly record: RunRecord
   readonly stagingDirectory: string
-  readonly apiKey: string
+  readonly credential: Credential
 }
 
 export interface StoreFailure {

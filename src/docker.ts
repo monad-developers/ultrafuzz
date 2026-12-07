@@ -75,7 +75,6 @@ const LABELLED_VOLUME_FORMAT = `{{.Name}} {{.Label "${RUN_ID_LABEL}"}}`
 const STORE_FORMAT = `{{.Name}} {{.CreatedAt}} {{index .Labels "${RUN_ID_LABEL}"}} {{index .Labels "${RECORD_SCHEMA_LABEL}"}}`
 const STORE_FORMAT_FIELDS = 4
 
-const KEY_PASSED_BY_NAME = ["--env", "OPENROUTER_API_KEY"]
 const START_AS_ROOT = ["--user", "0:0"]
 const INIT_REAPS_ORPHANS = "--init"
 const SHOWN_ON_STDERR = { _tag: "ShownOnStderr" } as const
@@ -242,8 +241,14 @@ const containerDeadlineTimer = (timeoutSeconds: number): Array<string> => [
   String(timeoutSeconds + CONTAINER_TIMER_MARGIN_SECONDS)
 ]
 
-const createArguments = (creation: { readonly id: string; readonly docker: DockerRecord; readonly image: string }): DockerArguments => {
+const createArguments = (creation: {
+  readonly id: string
+  readonly docker: DockerRecord
+  readonly image: string
+  readonly credentialVariable: string
+}): DockerArguments => {
   const { docker, id, image } = creation
+  const credentialPassedByName = ["--env", creation.credentialVariable]
   return [
     "create",
     "--name",
@@ -258,7 +263,7 @@ const createArguments = (creation: { readonly id: string; readonly docker: Docke
     String(docker.cpu),
     "--memory",
     `${docker.memory_mib}m`,
-    ...KEY_PASSED_BY_NAME,
+    ...credentialPassedByName,
     ...START_AS_ROOT,
     "--workdir",
     RUN_STORE_MOUNT,
@@ -483,7 +488,7 @@ export const dockerExecutor = Effect.gen(function*() {
   }, failInSystemWords, Effect.mapError((cause) => new ExecutorFailure({ cause })))
 
   const launch = Effect.fn("Docker.launch")(function*(submission: Submission) {
-    const { apiKey, record } = submission
+    const { credential, record } = submission
     const stagingDirectory = resolve(submission.stagingDirectory)
 
     const nothingLeftOrUnconfirmed = (docker: DockerRecord) => <E>(failure: E) =>
@@ -513,8 +518,8 @@ export const dockerExecutor = Effect.gen(function*() {
     const { docker, image, privateStartDirectory } = yield* Effect.interruptible(beforeCreate)
     const createFillAndStart = Effect.gen(function*() {
       const answer = yield* stdoutOrFail({
-        args: createArguments({ id: record.id, docker, image }),
-        clientEnvironment: { OPENROUTER_API_KEY: apiKey }
+        args: createArguments({ id: record.id, docker, image, credentialVariable: credential.variable }),
+        clientEnvironment: { [credential.variable]: credential.value }
       })
       yield* fillStoreThenStart({ docker, stagingDirectory, privateStartDirectory })
       const launched: Launched = { runtimeId: runtimeIdOf({ answer, containerName: docker.container_name }) }

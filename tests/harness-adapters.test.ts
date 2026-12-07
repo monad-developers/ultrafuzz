@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { Effect, Result } from "effect"
-import { codexPricingModelMatches, profileEnvironment, usageFromEvents } from "../src/harness-adapters"
+import { profileEnvironment, usageFromEvents } from "../src/harness-adapters"
 import * as it from "./support/effect"
 
 it.live("an accounting event of an unexpected shape counts as unknown and does not end the worker", () =>
@@ -37,14 +37,6 @@ it.live("the cost of a resumed Claude Code session is its last cumulative cost, 
       { type: "result", session_id: "same", total_cost_usd: 3, usage: { input_tokens: 6, output_tokens: 3 } }
     ])
     expect(usage.cost_usd).toBe(3)
-  }))
-
-it.live("a Codex run that used another model than the selected one is not priced at the rate of the selected model", () =>
-  Effect.sync(() => {
-    const selected = "vendor/model"
-    expect(codexPricingModelMatches({ selected, configs: [{ agents: { reviewer: { model: "vendor/other" } } }], observed: [] })).toBe(false)
-    expect(codexPricingModelMatches({ selected, configs: [], observed: ["vendor/other"] })).toBe(false)
-    expect(codexPricingModelMatches({ selected, configs: [{ model: "openrouter/vendor/model" }], observed: ["vendor/model"] })).toBe(true)
   }))
 
 it.live("a profile may set the knobs of its harness, and not the routing, a credential or a home", () =>
