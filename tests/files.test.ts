@@ -6,19 +6,26 @@ import { join } from "node:path"
 import { Effect, FileSystem, Layer, Option, Result } from "effect"
 import {
   copyOneFileOrLink,
+  copyWholeTree,
   directoryHeldOpen,
+  existsFollowingLinks,
   failInSystemWords,
   FileSystemFailure,
+  ifPresent,
   isFile,
   isInside,
   isMissing,
   isNonemptyFile,
   isText,
+  namesInAnyOrder,
   newFileWithOwnerAndMode,
   readSmallRegularFile,
+  readTextWithoutByteOrderMark,
   regularFileHeldOpen,
+  removeWholeTree,
   sha256OfFile,
   sizeOfRegularFile,
+  sortedNamesIn,
   textWithByteOrderMarkKept
 } from "../src/files"
 import * as it from "./support/effect"
@@ -90,6 +97,106 @@ live("a copy of one file or link replaces a file that is there, keeps the mode, 
       `Path is a directory: cp returned EISDIR (${place("tree")} is a directory (not copied)) ${place("tree")}`
     ])
     expect(yield* fs.exists(place("copied-tree"))).toBe(false)
+  }))
+
+live("a read of the text of a file drops a byte order mark at the start and no other, and a path with nothing fails as a missing path", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    const file = join(directory, "marked.json")
+    yield* fs.writeFile(file, Uint8Array.from([0xef, 0xbb, 0xbf, 0x7b, 0xef, 0xbb, 0xbf, 0x7d]))
+    expect(yield* readTextWithoutByteOrderMark(file)).toBe("{\uFEFF}")
+    expect(textWithByteOrderMarkKept(yield* fs.readFile(file))).toBe("\uFEFF{\uFEFF}")
+    const missing = join(directory, "nothing")
+    expect(yield* ifPresent(readTextWithoutByteOrderMark(missing))).toEqual(Option.none())
+    expect((yield* Effect.flip(failInSystemWords(readTextWithoutByteOrderMark(missing)))).message).toBe(`ENOENT: no such file or directory, open '${missing}'`)
+    expect((yield* Effect.flip(failInSystemWords(readTextWithoutByteOrderMark(directory)))).message).toBe("EISDIR: illegal operation on a directory, read")
+  }))
+
+live("a path exists when it leads to something through its links: a link to a file does, a link to nothing and a path with nothing do not, and a path below a file fails in the words of the system", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    const place = (name: string): string => join(directory, name)
+    yield* fs.writeFileString(place("file"), "text\n")
+    yield* fs.symlink("file", place("link"))
+    yield* fs.symlink("nothing", place("dangling"))
+    const paths = [place("file"), directory, place("link"), place("dangling"), place("nothing")]
+    expect(yield* Effect.forEach(paths, existsFollowingLinks, { concurrency: 1 })).toEqual([true, true, true, false, false])
+    const belowAFile = yield* Effect.flip(failInSystemWords(existsFollowingLinks(place("file/below"))))
+    expect([belowAFile.code, belowAFile.message]).toEqual(["ENOTDIR", `ENOTDIR: not a directory, access '${place("file/below")}'`])
+  }))
+
+live("the names in a directory come sorted by code unit from the sorted listing and as the same set from the other, and a path with nothing fails as a missing path", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    const names = ["b", "a", "B", "9", "10", ".hidden", "sub"]
+    yield* Effect.forEach(names.slice(0, -1), (name) => fs.writeFileString(join(directory, name), ""), { concurrency: 1, discard: true })
+    yield* fs.makeDirectory(join(directory, "sub/deeper"), { recursive: true })
+    expect(yield* sortedNamesIn(directory)).toEqual([".hidden", "10", "9", "B", "a", "b", "sub"])
+    expect(new Set(yield* namesInAnyOrder(directory))).toEqual(new Set(names))
+    expect((yield* namesInAnyOrder(directory)).length).toBe(names.length)
+    const missing = join(directory, "nothing")
+    expect(yield* ifPresent(sortedNamesIn(missing))).toEqual(Option.none())
+    expect(yield* ifPresent(namesInAnyOrder(missing))).toEqual(Option.none())
+    expect((yield* Effect.flip(failInSystemWords(sortedNamesIn(missing)))).message).toBe(`ENOENT: no such file or directory, scandir '${missing}'`)
+    expect((yield* Effect.flip(failInSystemWords(namesInAnyOrder(missing)))).message).toBe(`ENOENT: no such file or directory, scandir '${missing}'`)
+  }))
+
+live("a copy of a whole tree brings every directory, file and link, a link with a relative target becomes a link to the absolute path in the source tree, and a file that is there is kept or replaced as the caller says", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    const from = join(directory, "from")
+    const to = join(directory, "to")
+    yield* fs.makeDirectory(join(from, "sub/deeper"), { recursive: true })
+    yield* fs.writeFileString(join(from, "a.txt"), "the text of the source\n")
+    yield* fs.writeFileString(join(from, "sub/deeper/b.txt"), "b\n")
+    yield* fs.symlink("a.txt", join(from, "link"))
+    yield* copyWholeTree({ from, to, existingFiles: "kept" })
+    expect(yield* sortedNamesIn(to)).toEqual(["a.txt", "link", "sub"])
+    expect(yield* fs.readFileString(join(to, "sub/deeper/b.txt"))).toBe("b\n")
+    expect([(yield* fs.lstat(join(to, "link"))).type, yield* fs.readLink(join(to, "link"))]).toEqual(["SymbolicLink", join(from, "a.txt")])
+    yield* fs.writeFileString(join(to, "a.txt"), "a text that was there\n")
+    yield* fs.writeFileString(join(from, "sub/new.txt"), "new\n")
+    yield* copyWholeTree({ from, to, existingFiles: "kept" })
+    expect([yield* fs.readFileString(join(to, "a.txt")), yield* fs.readFileString(join(to, "sub/new.txt"))]).toEqual(["a text that was there\n", "new\n"])
+    yield* copyWholeTree({ from, to, existingFiles: "replaced" })
+    expect(yield* fs.readFileString(join(to, "a.txt"))).toBe("the text of the source\n")
+    const missing = join(directory, "nothing")
+    expect((yield* Effect.flip(failInSystemWords(copyWholeTree({ from: missing, to: join(directory, "other"), existingFiles: "kept" })))).code).toBe("ENOENT")
+  }))
+
+live("a removal of a whole tree takes a directory with everything below it, takes a link and not what it points to, takes one file, and a path with nothing is no failure", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    const place = (name: string): string => join(directory, name)
+    yield* fs.makeDirectory(place("tree/sub/deeper"), { recursive: true })
+    yield* fs.writeFileString(place("tree/sub/deeper/file"), "text\n")
+    yield* fs.makeDirectory(place("kept"))
+    yield* fs.writeFileString(place("kept/file"), "stays\n")
+    yield* fs.symlink(place("kept"), place("link"))
+    yield* fs.writeFileString(place("one"), "text\n")
+    yield* Effect.forEach([place("tree"), place("link"), place("one"), place("nothing")], removeWholeTree, { concurrency: 1, discard: true })
+    expect(yield* sortedNamesIn(directory)).toEqual(["kept"])
+    expect(yield* fs.readFileString(place("kept/file"))).toBe("stays\n")
+  }))
+
+live("a removal without the option for a whole tree takes one file or one link, and fails for a directory, also an empty one", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    const place = (name: string): string => join(directory, name)
+    yield* fs.makeDirectory(place("empty"))
+    yield* fs.writeFileString(place("one"), "text\n")
+    yield* fs.symlink(place("empty"), place("link"))
+    yield* Effect.forEach([place("one"), place("link")], (path) => fs.remove(path, { force: true }), { concurrency: 1, discard: true })
+    const refusals = yield* Effect.all([fs.remove(place("empty")), fs.remove(place("empty"), { force: true })].map((removal) => Effect.flip(failInSystemWords(removal))), { concurrency: 1 })
+    expect(refusals.map((refusal) => refusal.code)).toEqual(["ERR_FS_EISDIR", "ERR_FS_EISDIR"])
+    expect(refusals.map((refusal) => refusal.message.startsWith("Path is a directory: rm returned EISDIR"))).toEqual([true, true])
+    expect(yield* sortedNamesIn(directory)).toEqual(["empty"])
   }))
 
 live("only a regular file is a file, and only one with more than white space is nonempty", () =>

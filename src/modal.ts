@@ -44,7 +44,7 @@ import {
   WORKER_COMMAND,
   workerBundleMissing
 } from "./executor"
-import { failInSystemWords, type FileSystemFailure, isFile, sha256OfFile, textWithByteOrderMarkKept } from "./files"
+import { failInSystemWords, type FileSystemFailure, isFile, namesInAnyOrder, sha256OfFile, textWithByteOrderMarkKept } from "./files"
 import { redactedSentence } from "./redaction"
 import { sentenceOf } from "./thrown"
 import { type ExecutorRecord, isRunId, type RunRecord } from "./types"
@@ -836,7 +836,7 @@ export const makeModalExecutor = Effect.gen(function*() {
     const directory = dirname(archive)
     const partPrefix = `${basename(archive)}.`
     yield* removedQuietly(archive)
-    for (const name of yield* Effect.orElseSucceed(fs.readDirectory(directory), (): Array<string> => [])) {
+    for (const name of yield* Effect.orElseSucceed(withFiles(namesInAnyOrder(directory)), (): Array<string> => [])) {
       if (name.startsWith(SDK_COPY_TEMPORARY_FILE_PREFIX) || (name.startsWith(partPrefix) && name.endsWith(".part"))) {
         yield* removedQuietly(join(directory, name))
       }

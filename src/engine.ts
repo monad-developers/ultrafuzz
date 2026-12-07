@@ -22,7 +22,7 @@ import {
   withHandlesOf,
   withStoreId
 } from "./executor"
-import { failInSystemWords, type FileSystemFailure, ifPresent, isNonemptyFile } from "./files"
+import { failInSystemWords, type FileSystemFailure, ifPresent, isNonemptyFile, readTextWithoutByteOrderMark, sortedNamesIn } from "./files"
 import { WorkspaceHome } from "./home"
 import { ProfileCatalog, type ProfileError } from "./profiles"
 import {
@@ -399,7 +399,7 @@ export class Engine extends Context.Service<Engine, {
           }
         }
         const properties = inputs.find((input) => input.name === "properties")
-        if (properties && ((yield* fs.stat(properties.path)).type !== "File" || !(yield* fs.readFileString(properties.path)).trim())) {
+        if (properties && ((yield* fs.stat(properties.path)).type !== "File" || !(yield* files(readTextWithoutByteOrderMark(properties.path))).trim())) {
           return yield* failed("Properties must be a nonempty report file.")
         }
         return inputs
@@ -682,7 +682,7 @@ export class Engine extends Context.Service<Engine, {
         const selected = (run: RunRecord): boolean => selection._tag === "Label" ? run.label === selection.label : !settled(run)
 
         const selectedRunsOldestFirst = Effect.gen(function*() {
-          const names = [...Option.getOrElse(yield* ifPresent(fs.readDirectory(runsDirectory)), () => [])].sort()
+          const names = Option.getOrElse(yield* files(ifPresent(sortedNamesIn(runsDirectory))), () => [])
           const runs: Array<RunRecord> = []
           for (const name of names) {
             const run = isRunId(name) ? yield* usableRecord(name) : null

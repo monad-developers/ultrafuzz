@@ -39,12 +39,16 @@ import {
 import {
   copyOneFileOrLink,
   directoryHeldOpen,
+  existsFollowingLinks,
   failInSystemWords,
   FileSystemFailure,
   ifPresent,
   namedByItsPath,
+  namesInAnyOrder,
   notRegularFile,
+  readTextWithoutByteOrderMark,
   regularFileHeldOpen,
+  removeWholeTree,
   TEMPORARY_FILE_REMOVAL_LIMIT
 } from "./files"
 import { type HarnessEvent, isAccountingEvent, jsonObjectOfLine, sessionFromEvent, usageFromEvents } from "./harness-adapters"
@@ -186,10 +190,9 @@ const workerIsRoot = (): boolean => process.getuid?.() === 0
 const nowIso = Effect.map(DateTime.now, DateTime.formatIso)
 
 const nonemptyReport = Effect.fn("Worker.nonemptyReport")(function*(path: string) {
-  const fs = yield* FileSystem.FileSystem
   const written = Effect.gen(function*() {
     const held = yield* regularFileHeldOpen(path)
-    return held.size > 0 && (yield* fs.readFileString(held.path)).trim().length > 0
+    return held.size > 0 && (yield* readTextWithoutByteOrderMark(held.path)).trim().length > 0
   })
   return yield* Effect.orElseSucceed(Effect.scoped(written), () => false)
 })
@@ -202,10 +205,10 @@ const removeHarnessAutoDiscoveryInputs: (snapshotRoot: string) => Effect.Effect<
 )(
   function*(snapshotRoot: string) {
     const fs = yield* FileSystem.FileSystem
-    for (const name of yield* fs.readDirectory(snapshotRoot)) {
+    for (const name of yield* namesInAnyOrder(snapshotRoot)) {
       const path = join(snapshotRoot, name)
       const info = yield* fs.lstat(path)
-      if (autoDiscoveredDirectoryNames.has(name) || autoDiscoveredFileNames.has(name)) yield* fs.remove(path, { recursive: true, force: true })
+      if (autoDiscoveredDirectoryNames.has(name) || autoDiscoveredFileNames.has(name)) yield* removeWholeTree(path)
       else if (info.type === "Directory" && !directoriesThatAreNotSource.has(name)) yield* removeHarnessAutoDiscoveryInputs(path)
     }
   },
@@ -223,7 +226,7 @@ const giveToHarnessUser: (path: string) => Effect.Effect<void, FileSystemFailure
     yield* fs.chown(path, HARNESS_UID, HARNESS_UID)
     if (info.type !== "Directory") return
     yield* fs.chmod(path, info.mode | OWNER_ACCESS)
-    for (const name of yield* fs.readDirectory(path)) yield* giveToHarnessUser(join(path, name))
+    for (const name of yield* namesInAnyOrder(path)) yield* giveToHarnessUser(join(path, name))
   },
   failInSystemWords
 )
@@ -236,7 +239,7 @@ const makeReadOnlyForHarness: (path: string) => Effect.Effect<void, FileSystemFa
     if (info.type === "SymbolicLink") return
     if (workerIsRoot()) yield* fs.chown(path, 0, 0)
     yield* fs.chmod(path, info.type === "Directory" ? 0o555 : 0o444)
-    if (info.type === "Directory") for (const name of yield* fs.readDirectory(path)) yield* makeReadOnlyForHarness(join(path, name))
+    if (info.type === "Directory") for (const name of yield* namesInAnyOrder(path)) yield* makeReadOnlyForHarness(join(path, name))
   },
   failInSystemWords
 )
@@ -482,7 +485,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (running.harness !== undefined) yield* running.harness.signal("SIGTERM")
   })
 
-  const stopMarkerExists = Effect.orElseSucceed(fs.exists(join(root, "cancelled")), () => false)
+  const stopMarkerExists = Effect.orElseSucceed(existsFollowingLinks(join(root, "cancelled")), () => false).pipe(Effect.provideService(FileSystem.FileSystem, fs))
 
   const noticeStopMarker = Effect.gen(function*() {
     if (!stopRequested() && (yield* stopMarkerExists)) yield* requestStop

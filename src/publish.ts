@@ -1,7 +1,7 @@
 import { dirname, join, resolve } from "node:path"
 import { Context, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
 import { gitHubIdentity, withoutUserInformation } from "./config"
-import { byName, failInSystemWords, type FileSystemFailure, ifPresent, textWithByteOrderMarkKept, TREE_REMOVAL_LIMIT } from "./files"
+import { byName, failInSystemWords, type FileSystemFailure, ifPresent, removeWholeTree, textWithByteOrderMarkKept, TREE_REMOVAL_LIMIT } from "./files"
 import { Git, type GitCall } from "./git"
 import { GitHubCli, type GitHubCliFailure, type PullRequest } from "./github"
 import { PUBLICATION_FAILURE_TAIL, redactedTail, whatTheCommandSaid } from "./host-command"
@@ -119,11 +119,13 @@ export class Publisher extends Context.Service<Publisher, {
       const git = yield* Git
       const gh = yield* GitHubCli
 
+      const files = Effect.provideService(FileSystem.FileSystem, fs)
+
       const gitForPublication = (call: Omit<GitCall, "use">) => git.run({ ...call, use: "results-publication" })
 
       const temporaryDirectory = Effect.acquireRelease(
         fs.makeTempDirectory({ prefix: "ultrafuzz-publish-" }),
-        (path) => fs.remove(path, { recursive: true, force: true }).pipe(Effect.timeoutOption(TREE_REMOVAL_LIMIT), Effect.ignore)
+        (path) => files(removeWholeTree(path)).pipe(Effect.timeoutOption(TREE_REMOVAL_LIMIT), Effect.ignore)
       )
 
       const packageFilesBelow: (root: string, prefix: string) => Effect.Effect<Array<string>, PublicationFailed | FileSystemFailure> = Effect.fn(

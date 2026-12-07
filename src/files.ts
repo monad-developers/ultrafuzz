@@ -70,6 +70,39 @@ export const copyOneFileOrLink = Effect.fn("Files.copyOneFileOrLink")((from: str
   })
 )
 
+export const copyWholeTree = Effect.fn("Files.copyWholeTree")(function*(tree: {
+  readonly from: string
+  readonly to: string
+  readonly existingFiles: "kept" | "replaced"
+}) {
+  const fs = yield* FileSystem.FileSystem
+  yield* fs.copy(tree.from, tree.to, { overwrite: tree.existingFiles === "replaced" })
+})
+
+export const removeWholeTree = Effect.fn("Files.removeWholeTree")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  yield* fs.remove(path, { recursive: true, force: true })
+})
+
+export const existsFollowingLinks = Effect.fn("Files.existsFollowingLinks")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return yield* fs.exists(path)
+})
+
+export const readTextWithoutByteOrderMark = Effect.fn("Files.readTextWithoutByteOrderMark")(function*(path: string) {
+  const fs = yield* FileSystem.FileSystem
+  return yield* fs.readFileString(path)
+})
+
+export const namesInAnyOrder = Effect.fn("Files.namesInAnyOrder")(function*(directory: string) {
+  const fs = yield* FileSystem.FileSystem
+  return yield* fs.readDirectory(directory)
+})
+
+export const sortedNamesIn = Effect.fn("Files.sortedNamesIn")(function*(directory: string) {
+  return [...(yield* namesInAnyOrder(directory))].sort()
+})
+
 const DIRECTORY_ITSELF = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW
 const FILE_ITSELF_WITHOUT_A_WAIT = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
 
@@ -140,8 +173,7 @@ export const isFile = Effect.fn("Files.isFile")(function*(path: string) {
 })
 
 export const isNonemptyFile = Effect.fn("Files.isNonemptyFile")(function*(path: string) {
-  const fs = yield* FileSystem.FileSystem
-  return (yield* isFile(path)) && (yield* fs.readFileString(path)).trim().length > 0
+  return (yield* isFile(path)) && (yield* readTextWithoutByteOrderMark(path)).trim().length > 0
 })
 
 export const sizeOfRegularFile = Effect.fn("Files.sizeOfRegularFile")(function*(path: string) {

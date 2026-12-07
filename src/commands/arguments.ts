@@ -1,6 +1,6 @@
 import { resolve } from "node:path"
-import { Effect, FileSystem, Option, Predicate, Schema, SchemaGetter, SchemaIssue } from "effect"
-import { failInSystemWords } from "../files"
+import { Effect, Option, Predicate, Schema, SchemaGetter, SchemaIssue } from "effect"
+import { failInSystemWords, readTextWithoutByteOrderMark } from "../files"
 import { AUTH_MODES } from "../routes"
 import { invalidRunId } from "../store"
 import { parsedJson } from "../thrown"
@@ -135,8 +135,7 @@ const InputsDocument = Schema.Array(Schema.Unknown).annotate({ message: "--input
 const decodeInputsDocument = Schema.decodeUnknownEffect(InputsDocument)
 
 export const launchInputsOfFile = Effect.fn("Arguments.launchInputsOfFile")(function*(file: string) {
-  const fs = yield* FileSystem.FileSystem
-  const text = yield* failInSystemWords(fs.readFileString(resolve(file)))
+  const text = yield* failInSystemWords(readTextWithoutByteOrderMark(resolve(file)))
   const document = yield* parsedJson(text, (message) => new ArgumentRefused({ message }))
   const records = yield* Effect.mapError(decodeInputsDocument(document), inTheWordsOfItsCheck)
   return yield* Effect.forEach(records, launchInput, { concurrency: 1 })

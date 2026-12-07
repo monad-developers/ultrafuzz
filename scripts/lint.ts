@@ -4,7 +4,7 @@ import * as ts from "typescript"
 import { commentsIn, type Span, type TextSyntax } from "./lint-comments"
 import { exportFindings, type ExportRule } from "./lint-exports"
 
-type Rule = ExportRule | "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name" | "no-third-parameter" | "no-boolean-parameter" | "no-focused-test" | "no-unconditional-skip" | "no-open-record"
+type Rule = ExportRule | "no-comment" | "no-type-assertion" | "no-non-null" | "no-any" | "no-console" | "no-unknown-file-type" | "no-long-name" | "no-third-parameter" | "no-boolean-parameter" | "no-focused-test" | "no-unconditional-skip" | "no-open-record" | "no-raw-file-call"
 
 interface Violation {
   readonly rule: Rule
@@ -47,6 +47,16 @@ const rootsWithoutAnOpenRecord: ReadonlyArray<string> = ["src"]
 const filesAtABoundaryOfFreeJson: ReadonlyArray<string> = ["src/commands/arguments.ts", "src/harness-adapters.ts"]
 
 const recordTypes: ReadonlyArray<string> = ["Record", "ReadonlyRecord"]
+
+const rootsWithNamedFileCalls: ReadonlyArray<string> = ["src"]
+
+const MODULE_OF_THE_RAW_FILE_CALLS = "src/files.ts"
+
+const fileCallsKeptInOneModule: ReadonlyArray<string> = ["readFileString", "readDirectory", "copy", "exists"]
+
+const FILE_CALL_THAT_CAN_REMOVE_A_TREE = "remove"
+
+const optionsThatCanRemoveATree: ReadonlyArray<string> = ["recursive", "__proto__"]
 
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
 
@@ -259,6 +269,50 @@ const isAnOpenRecord = (node: ts.Node): boolean => {
     node.typeArguments?.[1]?.kind === ts.SyntaxKind.UnknownKeyword
 }
 
+const importedNamesOf = (source: ts.SourceFile): ReadonlySet<string> =>
+  new Set(source.statements.flatMap((statement) => {
+    const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined
+    if (clause === undefined) return []
+    const bindings = clause.namedBindings
+    const named = bindings === undefined ? [] : ts.isNamespaceImport(bindings) ? [bindings.name.text] : bindings.elements.map((element) => element.name.text)
+    return clause.name === undefined ? named : [clause.name.text, ...named]
+  }))
+
+const isWrittenWithoutRecursion = (options: ts.Expression): boolean =>
+  ts.isObjectLiteralExpression(options) && options.properties.every((option) =>
+    (ts.isPropertyAssignment(option) || ts.isShorthandPropertyAssignment(option)) &&
+    (ts.isIdentifier(option.name) || ts.isStringLiteralLike(option.name)) &&
+    !optionsThatCanRemoveATree.includes(option.name.text)
+  )
+
+const withItsParentheses = (node: ts.Node): ts.Node => ts.isParenthesizedExpression(node.parent) ? withItsParentheses(node.parent) : node
+
+const callThatCanRemoveATree = (member: ts.Node): ts.CallExpression | undefined => {
+  const callee = withItsParentheses(member)
+  const call = callee.parent
+  if (!ts.isCallExpression(call) || call.expression !== callee) return undefined
+  return call.arguments.some(ts.isSpreadElement) || !call.arguments.slice(1).every(isWrittenWithoutRecursion) ? call : undefined
+}
+
+const isTakenApartByAnAssignment = (node: ts.Node): boolean => {
+  const holder = node.parent
+  if (ts.isBinaryExpression(holder)) return holder.operatorToken.kind === ts.SyntaxKind.EqualsToken && holder.left === node
+  if (ts.isForOfStatement(holder)) return holder.initializer === node
+  if (ts.isArrayLiteralExpression(holder)) return isTakenApartByAnAssignment(holder)
+  return ts.isPropertyAssignment(holder) && holder.initializer === node && isTakenApartByAnAssignment(holder.parent)
+}
+
+const takenOutByAnAssignment = (node: ts.Node): string | undefined =>
+  (ts.isShorthandPropertyAssignment(node) || ts.isPropertyAssignment(node)) && ts.isIdentifier(node.name) && isTakenApartByAnAssignment(node.parent)
+    ? node.name.text
+    : undefined
+
+const objectTakenApartAt = (member: ts.Node): ts.Expression | undefined => {
+  const holder = member.parent.parent
+  if (ts.isVariableDeclaration(holder)) return holder.initializer
+  return ts.isBinaryExpression(holder) && holder.left === member.parent && !isTakenApartByAnAssignment(holder) ? holder.right : undefined
+}
+
 const startsAnHtmlComment = (token: ts.Node, text: string): boolean => {
   const start = token.getStart()
   if (token.kind === ts.SyntaxKind.LessThanToken) return text.startsWith("<!--", start)
@@ -275,6 +329,9 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
   const mayNameTheSkippedRunner = filesThatMakeTheSkippedRunner.includes(name)
   const mayReturnAFunctionOfThree = filesThatMakeATestFunction.includes(name)
   const openRecordsAreRefused = rootsWithoutAnOpenRecord.some(inRoot) && !filesAtABoundaryOfFreeJson.includes(name)
+  const rawFileCallsAreRefused = rootsWithNamedFileCalls.some(inRoot) && name !== MODULE_OF_THE_RAW_FILE_CALLS
+  const imported = rawFileCallsAreRefused ? importedNamesOf(source) : new Set<string>()
+  const isImported = (value: ts.Expression | undefined): boolean => value !== undefined && ts.isIdentifier(value) && imported.has(value.text)
   const mayHoldHtmlComments = javaScriptExtensions.includes(extname(file))
   const found: Array<Violation> = []
   const seenComments = new Set<number>()
@@ -331,6 +388,14 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
     if (taken === MEMBER_THAT_FOCUSES_A_TEST) report("no-focused-test", span(node))
     if (taken !== undefined && membersThatSkipATest.includes(taken)) report("no-unconditional-skip", span(node))
     if (openRecordsAreRefused && isAnOpenRecord(node)) report("no-open-record", span(node))
+    const fileMember = rawFileCallsAreRefused ? namedMemberOf(node) : undefined
+    if (fileMember !== undefined && !isImported(fileMember.object)) {
+      if (fileCallsKeptInOneModule.includes(fileMember.name)) report("no-raw-file-call", span(node))
+      const removal = fileMember.name === FILE_CALL_THAT_CAN_REMOVE_A_TREE ? callThatCanRemoveATree(node) : undefined
+      if (removal !== undefined) report("no-raw-file-call", span(removal))
+    }
+    const fileMemberTaken = rawFileCallsAreRefused ? takenOutOfAnObject(node) ?? takenOutByAnAssignment(node) : undefined
+    if (fileMemberTaken !== undefined && fileCallsKeptInOneModule.includes(fileMemberTaken) && !isImported(objectTakenApartAt(node))) report("no-raw-file-call", span(node))
     if (parametersAreChecked && isNamedFunction(node)) {
       const parameters = positionalParameters(node)
       const mirrorsBun = mayReturnAFunctionOfThree && (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && isReturnedByANamedFunction(node)
