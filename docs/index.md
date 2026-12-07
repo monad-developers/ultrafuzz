@@ -13,7 +13,7 @@ To run an audit:
 - [Configuration](config.md): the configuration file and the workspace directory.
 - [Profiles and inputs](profiles.md): the three bundled profiles, their inputs and their files.
 - [Executors](executors.md): Docker and Modal, what a run leaves there and how to remove it.
-- [Tools in the worker image](worker-image.md): the pinned tools of the image, and why Recon does not start.
+- [Tools in the worker image](worker-image.md): the pinned tools of the image and its Debian base.
 
 To follow and collect runs:
 

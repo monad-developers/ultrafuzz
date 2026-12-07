@@ -40,6 +40,8 @@ jobs:
             solc-select --help >/dev/null
             scribble --version
             covg-eval --help >/dev/null
+            recon --help >/dev/null
+            recon-generate --help >/dev/null
             git --version
             python3 --version
             ls /usr/include/python3.*/Python.h
@@ -54,7 +56,7 @@ jobs:
             done
             timeout --version
             for tool in sol2cg sol2test sol2bnd sol-storage-analyzer storage-trace roundme; do test -x "/usr/local/bin/$tool"; done
-            for tool in recon recon-generate solc jq rg git-lfs; do command -v "$tool"; done
+            for tool in solc jq rg git-lfs; do command -v "$tool"; done
             test -f /opt/ultrafuzz/worker.js
             test -d /opt/ultrafuzz/plugins
             id ultrafuzz
@@ -77,4 +79,44 @@ jobs:
             venv/bin/vyper -f bytecode src/Counter.vy | grep "^0x"
             solc-select use 0.8.30 --always-install
             solc --version | grep -F "0.8.30+commit"
+          '
+      - name: Fuzz a new Foundry project with Chimera and Recon as the unprivileged user
+        env:
+          FORGE_STD_COMMIT: f3dae6e6ee381f25eb6a246f7da9b85c91a68219
+          CHIMERA_COMMIT: 463c0d4134931de315234be94eb21f1f032ea138
+          SETUP_HELPERS_COMMIT: 3e1cfb2d50251fe4ee0ca5486b7f9f0b7107b531
+        run: |
+          for commit in "$FORGE_STD_COMMIT" "$CHIMERA_COMMIT" "$SETUP_HELPERS_COMMIT"; do
+            if ! printf "%s\n" "$commit" | grep -Eqx "[0-9a-f]{40}"; then
+              echo "Set FORGE_STD_COMMIT, CHIMERA_COMMIT and SETUP_HELPERS_COMMIT of this step to full commits (40 hexadecimal digits)."
+              exit 1
+            fi
+          done
+          docker run --rm --user 10001:10001 --env HOME=/tmp/home --env FOUNDRY_DYNAMIC_TEST_LINKING=false --env FORGE_STD_COMMIT --env CHIMERA_COMMIT --env SETUP_HELPERS_COMMIT --workdir /tmp --entrypoint sh ultrafuzz-worker:ci -ec '
+            set -x
+            mkdir -p /tmp/home
+            forge init --no-git --offline /tmp/smoke
+            cd /tmp/smoke
+            test -f foundry.toml
+            test ! -e lib/forge-std
+            pinned() {
+              git init --quiet "lib/$1"
+              git -C "lib/$1" fetch --quiet --depth 1 "https://github.com/$2" "$3"
+              git -C "lib/$1" checkout --quiet FETCH_HEAD
+              test "$(git -C "lib/$1" rev-parse HEAD)" = "$3"
+            }
+            pinned forge-std foundry-rs/forge-std "$FORGE_STD_COMMIT"
+            pinned chimera Recon-Fuzz/chimera "$CHIMERA_COMMIT"
+            pinned setup-helpers Recon-Fuzz/setup-helpers "$SETUP_HELPERS_COMMIT"
+            recon-generate
+            find test -name CryticTester.sol | grep .
+            test -f echidna.yaml
+            test ! -e lib/setup-helpers/lib/chimera/src
+            printf "\n@chimera/=lib/chimera/src/\n" >> remappings.txt
+            test "$(git -C lib/chimera rev-parse HEAD)" = "$CHIMERA_COMMIT"
+            test "$(git -C lib/setup-helpers rev-parse HEAD)" = "$SETUP_HELPERS_COMMIT"
+            forge build
+            recon --help
+            recon fuzz --help
+            timeout 600 recon fuzz . --contract CryticTester --config echidna.yaml --test-limit 20000
           '
