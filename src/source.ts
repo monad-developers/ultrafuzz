@@ -229,7 +229,7 @@ export const stagingOperations = Effect.gen(function*() {
 
   const writeArchive = (tree: string, file: string) =>
     Effect.tryPromise({
-      try: () => createTar({ cwd: tree, file, gzip: true, portable: true, mtime: UNIX_EPOCH }, ["."]),
+      try: () => createTar({ cwd: tree, file, gzip: true, portable: true, mtime: UNIX_EPOCH, strict: true }, ["."]),
       catch: (cause) => new SourceRefused({ message: sentenceOf(cause) })
     })
 

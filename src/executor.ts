@@ -239,7 +239,7 @@ export const tarOfDirectory = Effect.fn("Executor.tarOfDirectory")(function*(pac
   const fs = yield* FileSystem.FileSystem
   const names = yield* fs.readDirectory(pack.directory)
   yield* Effect.tryPromise({
-    try: () => createTar({ file: pack.archive, cwd: pack.directory, portable: true }, names.map((name) => `./${name}`)),
+    try: () => createTar({ file: pack.archive, cwd: pack.directory, portable: true, strict: true }, names.map((name) => `./${name}`)),
     catch: (cause) => refused(sentenceOf(cause))
   })
 }, failInSystemWords)
