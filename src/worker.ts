@@ -614,9 +614,11 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
     if (version._tag === "NotRun" || !exitedWithZero(version)) return yield* failed(`Harness unavailable: ${saidInsteadOfAVersion(version)}`)
     record.harness.version = version.stdout.trim()
     const prompt = yield* readTextKeepingBom(job.prompt_path)
-    yield* fs.writeFileString(join(job.output_dir, PROMPT_IN_OUTPUTS), prompt)
-    yield* fs.writeFileString(join(raw, "transcript.jsonl"), "")
-    yield* fs.writeFileString(join(raw, "stderr.log"), "")
+    yield* writeAsOwner([
+      { _tag: "WriteText", path: join(job.output_dir, PROMPT_IN_OUTPUTS), text: prompt },
+      { _tag: "WriteText", path: join(raw, "transcript.jsonl"), text: "" },
+      { _tag: "WriteText", path: join(raw, "stderr.log"), text: "" }
+    ])
     const first = yield* invoke({ context, prompt, cutoff: plan.initial })
     reached.lastCall = first
     record.exit_code = first.code
@@ -658,7 +660,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
 
   const replaceInLiveLogs = Effect.fn("Worker.replaceInLiveLogs")(function*(values: ReadonlyArray<string>) {
     for (const name of LIVE_LOGS) {
-      const belowRawItself = Effect.scoped(Effect.flatMap(directoryHeldOpen(raw), (held) => exactSecretsReplacedInFile(join(held, name), values)))
+      const belowRawItself = Effect.scoped(Effect.flatMap(directoryHeldOpen(raw), (held) => exactSecretsReplacedInFile({ held, name }, values)))
       const replaced = yield* Effect.result(defectAsFailure(Effect.timeoutOption(belowRawItself, LIVE_LOGS_REDACTED_AGAIN_WITHIN)))
       if (Result.isSuccess(replaced) && Option.isSome(replaced.success)) {
         record.redactions = (record.redactions ?? 0) + replaced.success.value

@@ -3,7 +3,7 @@ import { expect } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { readdirSync, readFileSync, readlinkSync } from "node:fs"
 import { join } from "node:path"
-import { Effect, FileSystem, Layer, Result } from "effect"
+import { Effect, FileSystem, Layer, Option, Result } from "effect"
 import {
   copyOneFileOrLink,
   directoryHeldOpen,
@@ -14,6 +14,7 @@ import {
   isMissing,
   isNonemptyFile,
   isText,
+  newFileWithOwnerAndMode,
   readSmallRegularFile,
   regularFileHeldOpen,
   sha256OfFile,
@@ -24,6 +25,7 @@ import * as it from "./support/effect"
 import { temporaryDirectory } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
+const unlessRoot = process.getuid?.() === 0 ? live.skip : live
 
 live("a failure of the file system is told in the sentence and with the code of the system", () =>
   Effect.gen(function*() {
@@ -231,4 +233,18 @@ live("only a regular file is held open for a read, without a wait: a link, a dir
       `Refused to open what is no regular file: ${at("pipe")}`,
       "ENOENT"
     ])
+  }))
+
+unlessRoot("a new file that cannot get the owner of the old one gets the access bits of its mode and no set-ID bit, and a new file that gets the owner gets the whole mode", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    const own = yield* fs.stat(directory)
+    const content = Buffer.from("text of the old file\n")
+    const modeOf = (name: string) => Effect.map(fs.stat(join(directory, name)), (info) => info.mode & 0o7777)
+    yield* newFileWithOwnerAndMode(join(directory, "of-another-owner"), { content, like: { uid: 0, gid: 0, mode: 0o106755 } })
+    yield* newFileWithOwnerAndMode(join(directory, "of-this-owner"), { content, like: { uid: Option.getOrThrow(own.uid), gid: Option.getOrThrow(own.gid), mode: 0o104750 } })
+    expect((yield* modeOf("of-another-owner")).toString(8)).toBe("755")
+    expect((yield* modeOf("of-this-owner")).toString(8)).toBe("4750")
+    expect(yield* fs.readFileString(join(directory, "of-another-owner"))).toBe("text of the old file\n")
   }))

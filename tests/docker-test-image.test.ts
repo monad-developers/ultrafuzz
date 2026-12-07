@@ -8,23 +8,35 @@ import { FIXTURE_KEY, stagedJob, workerOn } from "./support/worker"
 
 const live = it.liveLayer(BunFileSystem.layer)
 
+const fakeOpencodeOfDocker = Effect.gen(function*() {
+  const fs = yield* FileSystem.FileSystem
+  const dockerfile = yield* fs.readFileString(join(import.meta.dir, "fixtures/docker/Dockerfile"))
+  return `${/^COPY <<'EOF' \/usr\/local\/bin\/opencode\n([\s\S]*?)\nEOF$/m.exec(dockerfile)?.[1] ?? ""}\n`
+})
+
+const fakeOpencodeOfModal = Effect.flatMap(FileSystem.FileSystem, (fs) => fs.readFileString(join(import.meta.dir, "fixtures/modal/opencode")))
+
+const workerEndedOn = Effect.fn("workerEndedOn")(function*(script: string) {
+  const fs = yield* FileSystem.FileSystem
+  const { root, job } = yield* stagedJob()
+  const bin = join(root, "bin")
+  const source = join(root, "source")
+  yield* fs.makeDirectory(bin)
+  yield* fs.makeDirectory(source)
+  yield* fs.writeFileString(join(source, "Vault.sol"), "contract Vault {}\n")
+  createArchive({ gzip: true, cwd: source, file: join(root, "source.tar.gz") }, ["Vault.sol"])
+  yield* fs.writeFileString(join(bin, "opencode"), script, { mode: 0o755 })
+  yield* fs.writeFileString(join(bin, "sync"), "#!/bin/sh\n", { mode: 0o755 })
+  yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))
+  return { root, job, ended: yield* workerOn({ root, bin }) }
+})
+
 live("the fake harness of the image of the Docker integration test gives the worker a session, a report and a link to drop", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
-    const dockerfile = yield* fs.readFileString(join(import.meta.dir, "fixtures/docker/Dockerfile"))
-    const script = /^COPY <<'EOF' \/usr\/local\/bin\/opencode\n([\s\S]*?)\nEOF$/m.exec(dockerfile)?.[1] ?? ""
+    const script = yield* fakeOpencodeOfDocker
     expect(script).toStartWith("#!/bin/sh\n")
-    const { root, job } = yield* stagedJob()
-    const bin = join(root, "bin")
-    const source = join(root, "source")
-    yield* fs.makeDirectory(bin)
-    yield* fs.makeDirectory(source)
-    yield* fs.writeFileString(join(source, "Vault.sol"), "contract Vault {}\n")
-    createArchive({ gzip: true, cwd: source, file: join(root, "source.tar.gz") }, ["Vault.sol"])
-    yield* fs.writeFileString(join(bin, "opencode"), `${script}\n`, { mode: 0o755 })
-    yield* fs.writeFileString(join(bin, "sync"), "#!/bin/sh\n", { mode: 0o755 })
-    yield* fs.writeFileString(join(root, "job.json"), JSON.stringify(job))
-    const ended = yield* workerOn({ root, bin })
+    const { root, job, ended } = yield* workerEndedOn(script)
     expect(ended).toMatchObject({ state: "finished", status: "succeeded", end: "completed", exit_code: 0, session_id: "ses_dockertest", continuation: null })
     expect(ended.harness.version).toBe("0.0.0-test")
     const report = yield* fs.readFileString(join(job.output_dir, "raw/report.md"))
@@ -33,6 +45,25 @@ live("the fake harness of the image of the Docker integration test gives the wor
     expect(yield* fs.readLink(join(job.output_dir, "raw/outside-link"))).toBe("/etc/hostname")
     expect(yield* fs.exists(join(root, "complete.json"))).toBe(true)
   }))
+
+const FAKE_OPENCODE_OF_EACH_IMAGE = [
+  { test: "Docker", script: fakeOpencodeOfDocker },
+  { test: "Modal", script: fakeOpencodeOfModal }
+] as const
+
+for (const image of FAKE_OPENCODE_OF_EACH_IMAGE) {
+  live(`the fake harness of the image of the ${image.test} integration test leaves the key of the run in a file of mode 640 below a directory of the outputs, and the worker replaces the key there and keeps the mode`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const { job, ended } = yield* workerEndedOn(yield* image.script)
+      const left = join(job.output_dir, "raw/notes/key.txt")
+      expect(ended).toMatchObject({ state: "finished", status: "succeeded", end: "completed", redactions: 1 })
+      expect(ended.error).toBeUndefined()
+      expect(yield* fs.readFileString(left)).toBe("[REDACTED]\n")
+      expect((yield* fs.stat(left)).mode & 0o7777).toBe(0o640)
+      expect(yield* fs.readDirectory(join(job.output_dir, "raw/notes"))).toEqual(["key.txt"])
+    }))
+}
 
 const ROUTE_HARNESSES = [
   {

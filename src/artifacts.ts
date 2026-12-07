@@ -1,13 +1,18 @@
+import { constants } from "node:buffer"
 import { dirname, join, resolve } from "node:path"
 import { gzipSync } from "node:zlib"
-import { Effect, Exit, FileSystem, Option, Schema } from "effect"
+import { Context, Effect, Exit, FileSystem, Option, Schema } from "effect"
 import { Document, isScalar, parse, Scalar, stringify } from "yaml"
 import { TOKENS_MAY_REMAIN } from "./codex-login"
 import type { OmittedOutput } from "./executor"
-import { failInSystemWords, isInside, isText, TREE_REMOVAL_LIMIT } from "./files"
+import { failInSystemWords, isInside, isText, sizeOfRegularFile, TREE_REMOVAL_LIMIT } from "./files"
 import { OWNERSHIP_MANIFEST } from "./publish"
-import { asBuffer, eachOutputInNameOrder, gunzipped, isRedactionTemporary, type OutputEntry, redactText } from "./redaction"
+import { asBuffer, eachOutputInNameOrder, gunzippedUpTo, isRedactionTemporary, type OutputEntry, redactText, type Unpacked } from "./redaction"
 import type { RunRecord } from "./types"
+
+export const PackagerMemory = Context.Reference<{ readonly longestTextBytes: number }>("ultrafuzz/PackagerMemory", {
+  defaultValue: () => ({ longestTextBytes: constants.MAX_STRING_LENGTH })
+})
 
 class PackagingFailed extends Schema.TaggedError<PackagingFailed>()("PackagingFailed", { message: Schema.String }) {}
 
@@ -61,6 +66,8 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   readonly secrets: ReadonlyArray<string>
 }) {
   const fs = yield* FileSystem.FileSystem
+  const { longestTextBytes } = yield* PackagerMemory
+  const longestText = `the longest text that the packager can hold in memory (${longestTextBytes} bytes)`
   const { record } = request
   const secrets = [...request.secrets]
   const source = resolve(request.collected)
@@ -94,6 +101,8 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   const leaveOutOrRefuse = (path: string, reason: { readonly whenMandatory: string; readonly whenOptional: string }) =>
     isMandatory(path) ? Effect.fail(refusedArtifact(path, reason.whenMandatory)) : Effect.sync(() => omit(path, reason.whenOptional))
 
+  const inBothCases = (reason: string) => ({ whenMandatory: reason, whenOptional: reason })
+
   const stageOne = Effect.fn("ArtifactPackager.stageOne")(function*(entry: OutputEntry) {
     if (entry.path === "run.yml" || entry.path === "usage.yml") return
     if (isRedactionTemporary(entry.path)) return omit(entry.path, "file of an interrupted redaction pass excluded")
@@ -101,13 +110,16 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
     found.redactions += safeName.count
     forget(safeName.text)
     const exclusion = entry.kind !== "file" ? `${entry.kind} excluded` : reasonToExclude(entry.path)
-    if (exclusion !== null) return yield* leaveOutOrRefuse(entry.path, { whenMandatory: exclusion, whenOptional: exclusion })
+    if (exclusion !== null) return yield* leaveOutOrRefuse(entry.path, inBothCases(exclusion))
+    const size = yield* sizeOfRegularFile(join(source, entry.path))
+    if (size !== undefined && size > longestTextBytes) return yield* leaveOutOrRefuse(entry.path, inBothCases(`longer than ${longestText}`))
     const read = asBuffer(yield* fs.readFile(join(source, entry.path)))
     const arrivedCompressed = entry.path.endsWith(".gz")
-    const content = arrivedCompressed ? gunzipped(read) : Option.some(read)
-    if (Option.isNone(content)) return yield* leaveOutOrRefuse(entry.path, { whenMandatory: "invalid gzip data", whenOptional: "unreadable gzip artifact" })
-    if (!isText(content.value)) return yield* leaveOutOrRefuse(entry.path, { whenMandatory: "not valid UTF-8 text", whenOptional: "binary artifact excluded" })
-    const sanitized = redactText(content.value.toString("utf8"), secrets)
+    const content: Unpacked = arrivedCompressed ? gunzippedUpTo(read, longestTextBytes) : { _tag: "Unpacked", bytes: read }
+    if (content._tag === "NoGzip") return yield* leaveOutOrRefuse(entry.path, { whenMandatory: "invalid gzip data", whenOptional: "unreadable gzip artifact" })
+    if (content._tag === "LongerThanTheLimit") return yield* leaveOutOrRefuse(entry.path, inBothCases(`unpacks to more than ${longestText}`))
+    if (!isText(content.bytes)) return yield* leaveOutOrRefuse(entry.path, { whenMandatory: "not valid UTF-8 text", whenOptional: "binary artifact excluded" })
+    const sanitized = redactText(content.bytes.toString("utf8"), secrets)
     found.redactions += sanitized.count
     if (entry.path === PROMPT_FILE) inline.prompt = Option.some(sanitized)
     const text = Buffer.from(sanitized.text)

@@ -1,10 +1,22 @@
+import { constants } from "node:buffer"
 import { join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { validateMnemonic } from "@scure/bip39"
 import { wordlist } from "@scure/bip39/wordlists/english.js"
 import { Effect, FileSystem, Option, Predicate } from "effect"
-import { byName, failInSystemWords, type FileSystemFailure, ifPresent, isText, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
-import { sentenceOf } from "./thrown"
+import {
+  byName,
+  directoryHeldOpen,
+  failInSystemWords,
+  fileHeldOpenIfRegular,
+  type FileSystemFailure,
+  isText,
+  namedByItsPath,
+  newFileWithOwnerAndMode,
+  type OwnerAndMode,
+  TEMPORARY_FILE_REMOVAL_LIMIT
+} from "./files"
+import { sentenceOf, systemCode } from "./thrown"
 
 const bip39Words = new Set(wordlist)
 
@@ -169,12 +181,24 @@ export const isRedactionTemporary = (path: string): boolean => REDACTION_TEMPORA
 
 const redactionTemporaryPath = (path: string): string => `${path}.ultrafuzz-redact-${process.pid}.tmp`
 
-export const gunzipped = (bytes: Buffer): Option.Option<Buffer> => {
+export type Unpacked =
+  | { readonly _tag: "Unpacked"; readonly bytes: Buffer }
+  | { readonly _tag: "NoGzip" }
+  | { readonly _tag: "LongerThanTheLimit" }
+
+const OUTPUT_ABOVE_ITS_LIMIT = "ERR_BUFFER_TOO_LARGE"
+
+export const gunzippedUpTo = (bytes: Buffer, limitBytes: number): Unpacked => {
   try {
-    return Option.some(gunzipSync(bytes))
-  } catch {
-    return Option.none()
+    return { _tag: "Unpacked", bytes: gunzipSync(bytes, { maxOutputLength: limitBytes }) }
+  } catch (cause) {
+    return { _tag: systemCode(cause) === OUTPUT_ABOVE_ITS_LIMIT ? "LongerThanTheLimit" : "NoGzip" }
   }
+}
+
+const gunzipped = (bytes: Buffer): Option.Option<Buffer> => {
+  const unpacked = gunzippedUpTo(bytes, constants.MAX_LENGTH)
+  return unpacked._tag === "Unpacked" ? Option.some(unpacked.bytes) : Option.none()
 }
 
 export const asBuffer = (bytes: Uint8Array): Buffer => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -190,6 +214,9 @@ const kindOf = (type: FileSystem.File.Type): OutputKind => type === "File" ? "fi
 
 export type WalkStep = "continue" | "stop"
 
+const inNameOrder = <Entry extends { readonly name: string }>(listed: ReadonlyArray<Entry>): Array<Entry> =>
+  [...listed].sort((a, b) => a.name.localeCompare(b.name) || byName(a, b))
+
 export const eachOutputInNameOrder = <E, R>(
   root: string,
   visit: (entry: OutputEntry) => Effect.Effect<WalkStep, E, R>
@@ -198,7 +225,7 @@ export const eachOutputInNameOrder = <E, R>(
     function*(prefix: string) {
       const fs = yield* FileSystem.FileSystem
       const listed = yield* failInSystemWords(fs.readDirectoryEntries(join(root, prefix)))
-      for (const entry of [...listed].sort((a, b) => a.name.localeCompare(b.name) || byName(a, b))) {
+      for (const entry of inNameOrder(listed)) {
         const path = prefix ? `${prefix}/${entry.name}` : entry.name
         const step = entry.type === "Directory" ? yield* below(path) : yield* visit({ path, kind: kindOf(entry.type) })
         if (step === "stop") return "stop"
@@ -227,35 +254,41 @@ const encodedAsBefore = (text: string, decoded: Decoded): Buffer => {
   return decoded.insideGzip ? gzipSync(content) : content
 }
 
-const replacedWhole = Effect.fn("Redaction.replacedWhole")(function*(path: string, content: Buffer) {
+interface FileBelow {
+  readonly held: string
+  readonly name: string
+}
+
+const replacedWhole = Effect.fn("Redaction.replacedWhole")(function*(file: FileBelow, replacement: { readonly content: Buffer; readonly like: OwnerAndMode }) {
   const fs = yield* FileSystem.FileSystem
-  const original = yield* fs.lstat(path)
+  const path = join(file.held, file.name)
   const temporary = redactionTemporaryPath(path)
   yield* fs.remove(temporary, { force: true })
-  const writeNewFileOnly = fs.writeFile(temporary, content, { mode: 0o600, flag: "wx" })
-  const copyOwnerWhenRoot = Option.match(Option.all([original.uid, original.gid]), {
-    onNone: () => Effect.void,
-    onSome: ([uid, gid]) => Effect.ignore(fs.chown(temporary, uid, gid))
-  })
-  const copyMode = fs.chmod(temporary, original.mode & 0o7777)
-  yield* writeNewFileOnly.pipe(
-    Effect.andThen(copyOwnerWhenRoot),
-    Effect.andThen(copyMode),
+  yield* newFileWithOwnerAndMode(temporary, replacement).pipe(
     Effect.andThen(fs.rename(temporary, path)),
     Effect.onError(() => fs.remove(temporary, { force: true }).pipe(Effect.timeoutOption(TEMPORARY_FILE_REMOVAL_LIMIT), Effect.ignore)),
     Effect.uninterruptible
   )
 }, failInSystemWords)
 
-export const exactSecretsReplacedInFile = Effect.fn("Redaction.exactSecretsReplacedInFile")(function*(path: string, secrets: ReadonlyArray<string>) {
+const CODES_OF_AN_ENTRY_THAT_CHANGED = new Set(["ELOOP", "ENOTDIR", "ENOENT", "ENXIO"])
+
+const changedSinceItWasListed = (failure: FileSystemFailure): boolean => failure.code !== undefined && CODES_OF_AN_ENTRY_THAT_CHANGED.has(failure.code)
+
+const unlessItChanged = <A, R>(opened: Effect.Effect<A, FileSystemFailure, R>) =>
+  Effect.catchIf(Effect.asSome(opened), changedSinceItWasListed, () => Effect.succeedNone)
+
+const regularFileBelow = (file: FileBelow) => Effect.map(unlessItChanged(fileHeldOpenIfRegular(join(file.held, file.name))), Option.flatten)
+
+export const exactSecretsReplacedInFile = Effect.fn("Redaction.exactSecretsReplacedInFile")(function*(file: FileBelow, secrets: ReadonlyArray<string>) {
   const fs = yield* FileSystem.FileSystem
-  const info = yield* failInSystemWords(ifPresent(fs.lstat(path)))
-  if (Option.isNone(info) || info.value.type !== "File") return 0
-  const decoded = decodedForRedaction(asBuffer(yield* failInSystemWords(fs.readFile(path))), path)
+  const opened = yield* regularFileBelow(file)
+  if (Option.isNone(opened)) return 0
+  const decoded = decodedForRedaction(asBuffer(yield* failInSystemWords(fs.readFile(opened.value.path))), file.name)
   const replaced = exactSecretsReplaced(decoded.text, secrets)
-  if (replaced.count > 0) yield* replacedWhole(path, encodedAsBefore(replaced.text, decoded))
+  if (replaced.count > 0) yield* replacedWhole(file, { content: encodedAsBefore(replaced.text, decoded), like: opened.value })
   return replaced.count
-})
+}, Effect.scoped)
 
 export const redactDirectory = Effect.fn("Redaction.redactDirectory")(function*(pass: {
   readonly root: string
@@ -265,18 +298,39 @@ export const redactDirectory = Effect.fn("Redaction.redactDirectory")(function*(
 }) {
   const fs = yield* FileSystem.FileSystem
   const found = { count: 0 }
-  yield* eachOutputInNameOrder(pass.root, (entry) =>
-    Effect.gen(function*() {
-      if (yield* pass.stopBeforeNextFile) return "stop"
-      if (entry.kind !== "file" || isRedactionTemporary(entry.path)) return "continue"
-      const path = join(pass.root, entry.path)
-      const decoded = decodedForRedaction(asBuffer(yield* failInSystemWords(fs.readFile(path))), entry.path)
-      const redacted = redactText(decoded.text, [...pass.secrets])
-      if (redacted.count === 0) return "continue"
-      found.count += redacted.count
-      yield* replacedWhole(path, encodedAsBefore(redacted.text, decoded))
-      pass.onReplaced?.(entry.path, redacted.count)
+  const namedBelowTheRoot = (held: string, path: string) => namedByItsPath(join(pass.root, path), held)
+
+  const redactOne = Effect.fn("Redaction.redactOne")(function*(file: FileBelow, path: string) {
+    const opened = yield* regularFileBelow(file)
+    if (Option.isNone(opened)) return
+    const read = Effect.mapError(failInSystemWords(fs.readFile(opened.value.path)), namedBelowTheRoot(opened.value.path, path))
+    const decoded = decodedForRedaction(asBuffer(yield* read), path)
+    const redacted = redactText(decoded.text, [...pass.secrets])
+    if (redacted.count === 0) return
+    found.count += redacted.count
+    yield* replacedWhole(file, { content: encodedAsBefore(redacted.text, decoded), like: opened.value })
+    pass.onReplaced?.(path, redacted.count)
+  }, Effect.scoped)
+
+  const below: (held: string, prefix: string) => Effect.Effect<WalkStep, FileSystemFailure, FileSystem.FileSystem> = Effect.fn("Redaction.redactBelow")(
+    function*(held: string, prefix: string) {
+      const directoryBelow = Effect.fn("Redaction.directoryBelow")(function*(name: string, path: string) {
+        const inner = yield* unlessItChanged(directoryHeldOpen(join(held, name)))
+        return Option.isNone(inner) ? "continue" : yield* Effect.mapError(below(inner.value, path), namedBelowTheRoot(inner.value, path))
+      }, Effect.scoped)
+      for (const entry of inNameOrder(yield* failInSystemWords(fs.readDirectoryEntries(held)))) {
+        const path = prefix ? `${prefix}/${entry.name}` : entry.name
+        if (entry.type === "Directory") {
+          if ((yield* directoryBelow(entry.name, path)) === "stop") return "stop"
+          continue
+        }
+        if (yield* pass.stopBeforeNextFile) return "stop"
+        if (entry.type === "File" && !isRedactionTemporary(path)) yield* redactOne({ held, name: entry.name }, path)
+      }
       return "continue"
-    }))
+    }
+  )
+
+  yield* Effect.scoped(Effect.flatMap(directoryHeldOpen(pass.root), (held) => Effect.mapError(below(held, ""), namedBelowTheRoot(held, ""))))
   return found.count
 })

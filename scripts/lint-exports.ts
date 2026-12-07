@@ -20,6 +20,7 @@ interface ReadFile {
 const SOURCE_ROOT = "src/"
 
 const exportsThatOnlyTestsImport: Readonly<Record<string, ReadonlyArray<string>>> = {
+  "src/artifacts.ts": ["PackagerMemory"],
   "src/config.ts": ["BundledProfiles"],
   "src/docker-cli.ts": ["DockerCliFailure"],
   "src/docker.ts": ["CleanupTimeLimit"],
