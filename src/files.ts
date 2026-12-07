@@ -92,12 +92,46 @@ export const namedByItsPath = (path: string, below: string) => (failure: FileSys
   return new FileSystemFailure({ reason, code: failure.code, cause: new Error(reason) })
 }
 
-export const regularFileHeldOpen = Effect.fn("Files.regularFileHeldOpen")(function*(path: string) {
+export interface OwnerAndMode {
+  readonly uid: number
+  readonly gid: number
+  readonly mode: number
+}
+
+export const fileHeldOpenIfRegular = Effect.fn("Files.fileHeldOpenIfRegular")(function*(path: string) {
   const descriptor = yield* descriptorHeldOpen(path, FILE_ITSELF_WITHOUT_A_WAIT)
   const opened = yield* Effect.try({ try: () => fstatSync(descriptor), catch: inWordsOfTheSystem })
-  if (!opened.isFile()) return yield* notRegularFile(path)
-  return { path: `/proc/self/fd/${descriptor}`, size: opened.size }
+  if (!opened.isFile()) return Option.none()
+  return Option.some({ path: `/proc/self/fd/${descriptor}`, size: opened.size, uid: opened.uid, gid: opened.gid, mode: opened.mode })
 })
+
+export const regularFileHeldOpen = Effect.fn("Files.regularFileHeldOpen")(function*(path: string) {
+  const held = yield* fileHeldOpenIfRegular(path)
+  if (Option.isNone(held)) return yield* notRegularFile(path)
+  return held.value
+})
+
+const NEW_FILE_ITSELF = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
+const PERMISSION_BITS = 0o7777
+
+interface NewFile {
+  readonly content: Uint8Array
+  readonly like: OwnerAndMode
+}
+
+const filledThroughItsHandle = async (handle: FileHandle, file: NewFile): Promise<void> => {
+  await handle.writeFile(file.content)
+  await handle.chown(file.like.uid, file.like.gid).catch(() => undefined)
+  await handle.chmod(file.like.mode & PERMISSION_BITS)
+}
+
+export const newFileWithOwnerAndMode = Effect.fn("Files.newFileWithOwnerAndMode")((path: string, file: NewFile) =>
+  Effect.acquireUseRelease(
+    Effect.tryPromise({ try: () => open(path, NEW_FILE_ITSELF, OWNER_ONLY_FILE), catch: inWordsOfTheSystem }),
+    (handle) => Effect.tryPromise({ try: () => filledThroughItsHandle(handle, file), catch: inWordsOfTheSystem }),
+    (handle) => Effect.ignore(Effect.tryPromise(() => handle.close()))
+  )
+)
 
 export const isFile = Effect.fn("Files.isFile")(function*(path: string) {
   const fs = yield* FileSystem.FileSystem

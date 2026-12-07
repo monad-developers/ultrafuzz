@@ -4,6 +4,7 @@ import { Duration, Effect, FileSystem, Layer } from "effect"
 import { runMain } from "../../../src/runtime"
 import { Subprocess } from "../../../src/subprocess"
 import { workerEntry, WorkerLimits } from "../../../src/worker"
+import { isThisFile } from "../../support/open-file"
 
 const argumentAfter = (flag: string): string => process.argv[process.argv.indexOf(flag) + 1] ?? ""
 
@@ -24,7 +25,7 @@ const OneFileIsNeverRead = Layer.effect(
   FileSystem.FileSystem,
   Effect.map(FileSystem.FileSystem, (files) => ({
     ...files,
-    readFile: (path: string) => path === neverRead ? readThatNeverEndsAndKeepsTheProcessAlive : files.readFile(path)
+    readFile: (path: string) => isThisFile(path, neverRead) ? readThatNeverEndsAndKeepsTheProcessAlive : files.readFile(path)
   }))
 )
 

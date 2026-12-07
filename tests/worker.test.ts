@@ -13,6 +13,7 @@ import { deadlines, splitAtSafeCut, WorkerLimits } from "../src/worker"
 import { packaged } from "./support/artifacts"
 import { chatGptLogin, LOGIN_TOKENS, LOGIN_VARIABLE, REFRESHED_TOKENS } from "./support/codex-login"
 import * as it from "./support/effect"
+import { isThisFile } from "./support/open-file"
 import { stopOn } from "./support/stop"
 import { TestTime } from "./support/time"
 import { FIXTURE_KEY, type StagedRun, stagedRun, workerOn } from "./support/worker"
@@ -431,7 +432,7 @@ live("the worker does not wait for a redaction pass that is stuck in one file: i
     yield* fs.writeFileString(join(staged.root, "job.json"), JSON.stringify(job))
     const neverReadsOneFile = Layer.effect(
       FileSystem.FileSystem,
-      Effect.map(FileSystem.FileSystem, (files) => ({ ...files, readFile: (path: string) => path === stuck ? Effect.never : files.readFile(path) }))
+      Effect.map(FileSystem.FileSystem, (files) => ({ ...files, readFile: (path: string) => isThisFile(path, stuck) ? Effect.never : files.readFile(path) }))
     )
     const started = yield* Clock.currentTimeMillis
     const record = yield* workerOn(staged, { limits: { grace: 1000 }, files: Layer.provide(neverReadsOneFile, BunFileSystem.layer) })
@@ -1618,7 +1619,7 @@ live("a redaction pass that reaches its time limit stops before the next file, a
         rename: (from: string, to: string) =>
           Effect.tap(files.rename(from, to), () =>
             Effect.sync(() => {
-              firstFile.redacted ||= to === first
+              firstFile.redacted ||= reaches(to, first)
             }))
       }))
     )

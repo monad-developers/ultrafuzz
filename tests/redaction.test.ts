@@ -3,7 +3,8 @@ import { expect, test } from "bun:test"
 import { join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { Clock, Effect, FileSystem, Option, PlatformError } from "effect"
-import { environmentSecrets, isRedactionTemporary, redactDirectory, redactText } from "../src/redaction"
+import { directoryHeldOpen } from "../src/files"
+import { environmentSecrets, exactSecretsReplacedInFile, isRedactionTemporary, redactDirectory, redactText } from "../src/redaction"
 import { collectedOutputs, redactedInPlace } from "./support/artifacts"
 import * as it from "./support/effect"
 import { TestTime } from "./support/time"
@@ -98,6 +99,11 @@ timed("the removal of the temporary file of a redacted file that could not be pu
     expect((yield* Clock.currentTimeMillis) - started).toBe(10_000)
     expect(yield* fs.readFileString(join(source, "raw/a-first.txt"))).toBe("known-secret\n")
   }))
+
+const linkOnceInPlaceOf = (fs: FileSystem.FileSystem, swap: { readonly path: string; readonly target: string }) => {
+  const made = { times: 0 }
+  return Effect.suspend(() => made.times++ > 0 ? Effect.void : Effect.andThen(fs.rename(swap.path, `${swap.path}.moved`), fs.symlink(swap.target, swap.path)))
+}
 
 const VALID_MNEMONIC = "legal winner thank year wave sausage worth useful legal winner thank yellow"
 
@@ -329,4 +335,72 @@ live("a redaction pass does not follow a symbolic link to a file outside the dir
     yield* fs.writeFileString(join(source, "raw/session.jsonl"), '{"key":"known-secret"}\n')
     expect(yield* redactedInPlace(source, ["known-secret"])).toBe(1)
     expect(yield* fs.readFileString(join(root, "outside.txt"))).toBe("known-secret")
+  }))
+
+live("a directory that a link replaces after the pass read a file in it is not followed: the file is rewritten in the directory that was there, and the file behind the link stays", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, source } = yield* collectedOutputs
+    const outside = join(root, "outside")
+    yield* fs.makeDirectory(outside)
+    yield* fs.makeDirectory(join(source, "a"))
+    yield* fs.writeFileString(join(outside, "settings.conf"), "of another owner\n")
+    yield* fs.writeFileString(join(source, "a/settings.conf"), "key = known-secret\n")
+    const afterTheFirstRead = linkOnceInPlaceOf(fs, { path: join(source, "a"), target: outside })
+    const whereTheDirectoryChanges: FileSystem.FileSystem = { ...fs, readFile: (path) => Effect.tap(fs.readFile(path), () => afterTheFirstRead) }
+    expect(yield* Effect.provideService(redactedInPlace(source, ["known-secret"]), FileSystem.FileSystem, whereTheDirectoryChanges)).toBe(1)
+    expect(yield* fs.readFileString(join(outside, "settings.conf"))).toBe("of another owner\n")
+    expect(yield* fs.readDirectory(outside)).toEqual(["settings.conf"])
+    expect(yield* fs.readFileString(join(source, "a.moved/settings.conf"))).toBe("key = [REDACTED]\n")
+  }))
+
+live("a directory that a link replaces after the pass listed it is not entered: the files behind the link stay as they are", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, source } = yield* collectedOutputs
+    const outside = join(root, "outside")
+    yield* fs.makeDirectory(outside)
+    yield* fs.makeDirectory(join(source, "a"))
+    yield* fs.writeFileString(join(outside, "settings.conf"), "key = known-secret\n")
+    const afterTheFirstListing = linkOnceInPlaceOf(fs, { path: join(source, "a"), target: outside })
+    const whereTheDirectoryChanges: FileSystem.FileSystem = { ...fs, readDirectoryEntries: (path) => Effect.tap(fs.readDirectoryEntries(path), () => afterTheFirstListing) }
+    expect(yield* Effect.provideService(redactedInPlace(source, ["known-secret"]), FileSystem.FileSystem, whereTheDirectoryChanges)).toBe(0)
+    expect(yield* fs.readFileString(join(outside, "settings.conf"))).toBe("key = known-secret\n")
+    expect(yield* fs.readDirectory(outside)).toEqual(["settings.conf"])
+  }))
+
+live("a redaction pass gives the new file its owner and its mode through the open file and never by a path, so a link at the name of its temporary file gets neither", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source } = yield* collectedOutputs
+    yield* fs.writeFileString(join(source, "c.txt"), "known-secret\n")
+    yield* fs.chmod(join(source, "c.txt"), 0o640)
+    const changedByPath: Array<string> = []
+    const noted = (path: string) => Effect.sync(() => changedByPath.push(path))
+    const whereEachChangeByPathIsNoted: FileSystem.FileSystem = {
+      ...fs,
+      chmod: (path, mode) => Effect.andThen(noted(path), fs.chmod(path, mode)),
+      chown: (path, uid, gid) => Effect.andThen(noted(path), fs.chown(path, uid, gid))
+    }
+    expect(yield* Effect.provideService(redactedInPlace(source, ["known-secret"]), FileSystem.FileSystem, whereEachChangeByPathIsNoted)).toBe(1)
+    expect(changedByPath).toEqual([])
+    expect(yield* fs.readFileString(join(source, "c.txt"))).toBe("[REDACTED]\n")
+    expect((yield* fs.stat(join(source, "c.txt"))).mode & 0o777).toBe(0o640)
+  }))
+
+live("a link that takes the place of a log before the log is read is not read: the log that was opened is rewritten, and the file behind the link stays", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { root, source } = yield* collectedOutputs
+    const outside = join(root, "outside.txt")
+    const log = join(source, "raw/transcript.jsonl")
+    yield* fs.writeFileString(outside, "known-token in a file of another owner\n")
+    yield* fs.writeFileString(log, '{"message":"known-token"}\n')
+    const beforeTheRead = linkOnceInPlaceOf(fs, { path: log, target: outside })
+    const whereTheLogChanges: FileSystem.FileSystem = { ...fs, readFile: (path) => Effect.andThen(beforeTheRead, fs.readFile(path)) }
+    const belowRawItself = Effect.flatMap(directoryHeldOpen(join(source, "raw")), (held) => exactSecretsReplacedInFile({ held, name: "transcript.jsonl" }, ["known-token"]))
+    expect(yield* Effect.provideService(Effect.scoped(belowRawItself), FileSystem.FileSystem, whereTheLogChanges)).toBe(1)
+    expect(yield* fs.readFileString(outside)).toBe("known-token in a file of another owner\n")
+    expect(yield* fs.readFileString(log)).toBe('{"message":"[REDACTED]"}\n')
+    expect((yield* fs.readDirectory(join(source, "raw"))).sort()).toEqual(["report.md", "transcript.jsonl", "transcript.jsonl.moved"])
   }))

@@ -660,7 +660,7 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
 
   const replaceInLiveLogs = Effect.fn("Worker.replaceInLiveLogs")(function*(values: ReadonlyArray<string>) {
     for (const name of LIVE_LOGS) {
-      const belowRawItself = Effect.scoped(Effect.flatMap(directoryHeldOpen(raw), (held) => exactSecretsReplacedInFile(join(held, name), values)))
+      const belowRawItself = Effect.scoped(Effect.flatMap(directoryHeldOpen(raw), (held) => exactSecretsReplacedInFile({ held, name }, values)))
       const replaced = yield* Effect.result(defectAsFailure(Effect.timeoutOption(belowRawItself, LIVE_LOGS_REDACTED_AGAIN_WITHIN)))
       if (Result.isSuccess(replaced) && Option.isSome(replaced.success)) {
         record.redactions = (record.redactions ?? 0) + replaced.success.value
