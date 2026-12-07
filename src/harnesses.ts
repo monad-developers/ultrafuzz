@@ -153,6 +153,8 @@ const XDG_DIRECTORIES = { XDG_CONFIG_HOME: ".config", XDG_DATA_HOME: ".local/sha
 
 const PATH_WHEN_THE_WORKER_HAS_NONE = "/usr/local/bin:/usr/bin:/bin"
 
+const FORGE_WITHOUT_DYNAMIC_TEST_LINKING = { FOUNDRY_DYNAMIC_TEST_LINKING: "false" } as const
+
 const isolatedHarnessEnvironment = (isolation: { readonly home: string; readonly credential: Option.Option<Credential>; readonly path: string }): Record<string, string> => ({
   HOME: isolation.home,
   PATH: isolation.path,
@@ -160,6 +162,7 @@ const isolatedHarnessEnvironment = (isolation: { readonly home: string; readonly
   TZ: "UTC",
   CI: "true",
   NO_COLOR: "1",
+  ...FORGE_WITHOUT_DYNAMIC_TEST_LINKING,
   ...Option.match(isolation.credential, { onNone: () => ({}), onSome: ({ variable, value }) => ({ [variable]: value }) }),
   ...Object.fromEntries(Object.entries(XDG_DIRECTORIES).map(([variable, directory]) => [variable, join(isolation.home, directory)]))
 })
