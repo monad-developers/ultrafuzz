@@ -4,7 +4,8 @@ import { StringDecoder } from "node:string_decoder"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { absurd, Clock, Context, Effect, FileSystem, Option, Predicate, Result, Schema, Stream } from "effect"
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml"
-import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, textWithByteOrderMarkKept } from "./files"
+import { LOGIN_FILE, LOGIN_FILE_LIMIT_BYTES, tokenValuesOf } from "./codex-login"
+import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, readSmallRegularFile, textWithByteOrderMarkKept } from "./files"
 import {
   adapterOf,
   fieldOf,
@@ -18,7 +19,7 @@ import {
   usageOfOpenCodeSteps
 } from "./harness-adapters"
 import { redactText } from "./redaction"
-import type { Credential } from "./routes"
+import { type AuthMode, type Credential, isLoginFile, type Route } from "./routes"
 import { type Command, type Ending, exitCode, type PipeError, Subprocess } from "./subprocess"
 import { sentenceOf, Thrown } from "./thrown"
 import type { Harness, Usage, WorkerJob } from "./types"
@@ -39,6 +40,7 @@ export interface HarnessContext {
   readonly raw: string
   readonly model: string
   readonly effort: string | undefined
+  readonly auth: AuthMode | undefined
   readonly key: string
 }
 
@@ -137,38 +139,47 @@ const XDG_DIRECTORIES = { XDG_CONFIG_HOME: ".config", XDG_DATA_HOME: ".local/sha
 
 const PATH_WHEN_THE_WORKER_HAS_NONE = "/usr/local/bin:/usr/bin:/bin"
 
-const isolatedHarnessEnvironment = (isolation: { readonly home: string; readonly credential: Credential; readonly path: string }): Record<string, string> => ({
+const isolatedHarnessEnvironment = (isolation: { readonly home: string; readonly credential: Option.Option<Credential>; readonly path: string }): Record<string, string> => ({
   HOME: isolation.home,
   PATH: isolation.path,
   LANG: "C.UTF-8",
   TZ: "UTC",
   CI: "true",
   NO_COLOR: "1",
-  [isolation.credential.variable]: isolation.credential.value,
+  ...Option.match(isolation.credential, { onNone: () => ({}), onSome: ({ variable, value }) => ({ [variable]: value }) }),
   ...Object.fromEntries(Object.entries(XDG_DIRECTORIES).map(([variable, directory]) => [variable, join(isolation.home, directory)]))
 })
 
 const serialized = (config: JsonObject, format: HarnessAdapter["config"]["format"]): string =>
   format === "toml" ? stringifyToml(config) : `${JSON.stringify(config, null, 2)}\n`
 
+const HOME_BELOW_ROOT = join("state", "home")
+
+const LOGIN_DIRECTORY_BELOW_ROOT = join(HOME_BELOW_ROOT, adapterOf("codex").nativeHomeBelowHome)
+
+export const LOGIN_FILE_BELOW_ROOT = join(LOGIN_DIRECTORY_BELOW_ROOT, LOGIN_FILE)
+
 export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(setup: {
   readonly root: string
   readonly job: WorkerJob
-  readonly credential: Credential
+  readonly route: Route
+  readonly credential: string
 }) {
   const fs = yield* FileSystem.FileSystem
-  const { root, job, credential } = setup
+  const { root, job, route } = setup
+  const credential: Credential = { variable: route.variable, value: setup.credential }
+  const placedAsLoginFile = isLoginFile(route)
   const adapter = adapterOf(job.record.harness.name)
-  const home = join(root, "state", "home")
+  const home = join(root, HOME_BELOW_ROOT)
   const nativeHome = join(home, adapter.nativeHomeBelowHome)
   const raw = join(job.output_dir, "raw")
   for (const directory of [home, nativeHome, raw]) yield* fs.makeDirectory(directory, { recursive: true })
-  const env = isolatedHarnessEnvironment({ home, credential, path: (yield* WorkerEnvironment)["PATH"] ?? PATH_WHEN_THE_WORKER_HAS_NONE })
+  const env = isolatedHarnessEnvironment({ home, credential: placedAsLoginFile ? Option.none() : Option.some(credential), path: (yield* WorkerEnvironment)["PATH"] ?? PATH_WHEN_THE_WORKER_HAS_NONE })
   for (const directory of Object.values(XDG_DIRECTORIES)) yield* fs.makeDirectory(join(home, directory), { recursive: true })
   yield* copyDirectory(join(job.profile_dir, "files", adapter.name), nativeHome)
   yield* copyDirectory(join(job.profile_dir, "skills"), join(nativeHome, "skills"))
   if (adapter.skillsAlsoBelowHome !== undefined) yield* copyDirectory(join(job.profile_dir, "skills"), join(home, adapter.skillsAlsoBelowHome, "skills"))
-  const settings = { model: withoutProviderPrefix(job.record.harness.model), effort: job.record.harness.effort }
+  const settings = { model: withoutProviderPrefix(job.record.harness.model), effort: job.record.harness.effort, auth: job.record.harness.auth }
   const fragment = yield* profileFragment(join(job.profile_dir, "config", adapter.config.fragment))
   const configPath = join(nativeHome, adapter.config.file)
   const places = { nativeHome, configPath, workspace: job.workspace, credentialVariable: credential.variable }
@@ -183,6 +194,7 @@ export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(se
   yield* copyDirectory(job.profile_dir, snapshot)
   yield* copyDirectory(nativeHome, join(snapshot, "installed", adapter.name))
   if (adapter.skillsAlsoBelowHome !== undefined) yield* copyDirectory(join(home, adapter.skillsAlsoBelowHome), join(snapshot, "installed", "user-agents"))
+  if (placedAsLoginFile) yield* writePrivately(join(root, LOGIN_FILE_BELOW_ROOT), credential.value)
   const context: HarnessContext = {
     name: adapter.name,
     executable: adapter.executable,
@@ -195,14 +207,42 @@ export const prepareHarness = Effect.fn("Harnesses.prepareHarness")(function*(se
     raw,
     model: settings.model,
     effort: settings.effort,
+    auth: settings.auth,
     key: credential.value
   }
   return context
 }, failInSystemWords)
 
+type LoginTakenBack =
+  | { readonly _tag: "Read"; readonly tokens: ReadonlyArray<string> }
+  | { readonly _tag: "Absent" }
+  | { readonly _tag: "Refused"; readonly reason: string }
+
+export const takeBackLoginFile = Effect.fn("Harnesses.takeBackLoginFile")(function*(root: string) {
+  const fs = yield* FileSystem.FileSystem
+  const directory = yield* ifPresent(fs.lstat(join(root, LOGIN_DIRECTORY_BELOW_ROOT)))
+  if (Option.isNone(directory)) return { _tag: "Absent" } satisfies LoginTakenBack
+  if (directory.value.type !== "Directory") {
+    return { _tag: "Refused", reason: "its directory was replaced by something that is not a directory, so nothing was read and nothing was removed" } satisfies LoginTakenBack
+  }
+  const path = join(root, LOGIN_FILE_BELOW_ROOT)
+  const file = yield* readSmallRegularFile(path, LOGIN_FILE_LIMIT_BYTES)
+  yield* fs.remove(path, { recursive: true, force: true })
+  switch (file._tag) {
+    case "Read":
+      return { _tag: "Read", tokens: tokenValuesOf(file.bytes.toString("utf8")) } satisfies LoginTakenBack
+    case "Absent":
+      return { _tag: "Absent" } satisfies LoginTakenBack
+    case "Refused":
+      return { _tag: "Refused", reason: `${file.reason}, so it was removed without being read` } satisfies LoginTakenBack
+    default:
+      return absurd<LoginTakenBack>(file)
+  }
+}, failInSystemWords)
+
 export const harnessCommand = (context: HarnessContext, sessionId?: string): Command => [
   context.executable,
-  ...adapterOf(context.name).arguments({ model: context.model, effort: context.effort }, sessionId)
+  ...adapterOf(context.name).arguments({ model: context.model, effort: context.effort, auth: context.auth }, sessionId)
 ]
 
 export type Captured =
@@ -310,9 +350,9 @@ const codexResponses = Effect.fn("Harnesses.codexResponses")(function*(directory
   return [...responses.values()]
 })
 
-const codexNativeUsage = Effect.fn("Harnesses.codexNativeUsage")(function*(directory: string) {
+const codexNativeUsage = Effect.fn("Harnesses.codexNativeUsage")(function*(directory: string, auth: AuthMode | undefined) {
   const responses = yield* codexResponses(directory)
-  return responses.length === 0 ? Option.none<Usage>() : Option.some(usageOfCodexResponses(responses))
+  return responses.length === 0 ? Option.none<Usage>() : Option.some(usageOfCodexResponses(responses, auth))
 })
 
 export const exportSessions = Effect.fn("Harnesses.exportSessions")(function*(run: SessionExportRun) {
@@ -324,7 +364,7 @@ export const exportSessions = Effect.fn("Harnesses.exportSessions")(function*(ru
   switch (plan._tag) {
     case "CopiedFromNativeHome": {
       yield* copyDirectory(join(context.nativeHome, plan.directory), destination)
-      const usage: Option.Option<Usage> = plan.usage === "from-codex-rollouts" ? yield* codexNativeUsage(destination) : Option.none()
+      const usage: Option.Option<Usage> = plan.usage === "from-codex-rollouts" ? yield* codexNativeUsage(destination, context.auth) : Option.none()
       return usage
     }
     case "ExportedFromOpenCodeDatabase": {

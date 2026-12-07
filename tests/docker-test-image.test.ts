@@ -40,6 +40,7 @@ const ROUTE_HARNESSES = [
     auth: "api-key",
     command: "codex",
     variable: "CODEX_API_KEY",
+    shown: "CODEX_API_KEY",
     session: "0199c0de-0000-7000-8000-0000000c0de1",
     usage: {
       input_tokens: 30,
@@ -47,13 +48,34 @@ const ROUTE_HARNESSES = [
       cost_usd: null,
       cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
     },
-    lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"', "Arguments: exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -"]
+    lines: [
+      "Provider lines in config.toml: 0",
+      'Credential store: cli_auth_credentials_store = "file"',
+      "Forced login method: none",
+      "Arguments: exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -"
+    ]
+  },
+  {
+    harness: "codex",
+    auth: "subscription",
+    command: "codex",
+    variable: "ULTRAFUZZ_CODEX_AUTH_JSON",
+    shown: "",
+    session: "0199c0de-0000-7000-8000-0000000c0de1",
+    usage: { input_tokens: 30, output_tokens: 4, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." },
+    lines: [
+      "Provider lines in config.toml: 0",
+      'Credential store: cli_auth_credentials_store = "file"',
+      'Forced login method: forced_login_method = "chatgpt"',
+      "Arguments: exec --json --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox -"
+    ]
   },
   {
     harness: "claude-code",
     auth: "api-key",
     command: "claude",
     variable: "ANTHROPIC_API_KEY",
+    shown: "ANTHROPIC_API_KEY",
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
     lines: ["Base address: none", "Arguments: --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model claude-example"]
@@ -63,6 +85,7 @@ const ROUTE_HARNESSES = [
     auth: "subscription",
     command: "claude",
     variable: "CLAUDE_CODE_OAUTH_TOKEN",
+    shown: "CLAUDE_CODE_OAUTH_TOKEN",
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: {
       input_tokens: 6,
@@ -76,7 +99,7 @@ const ROUTE_HARNESSES = [
 ] as const
 
 for (const route of ROUTE_HARNESSES) {
-  live(`the fake ${route.command} command of the test images reports to the worker that ${route.variable} is its one credential variable`, () =>
+  live(`the fake ${route.command} command of the test images reports to the worker ${route.shown === "" ? `no credential variable when its credential is ${route.variable}, a login file` : `that ${route.variable} is its one credential variable`}`, () =>
     Effect.gen(function*() {
       const fs = yield* FileSystem.FileSystem
       const script = yield* fs.readFileString(join(import.meta.dir, "fixtures/routes", route.command))
@@ -101,7 +124,7 @@ for (const route of ROUTE_HARNESSES) {
       const report = yield* fs.readFileString(join(job.output_dir, "raw/report.md"))
       expect(report.split("\n").filter((line) => /^(Harness|Credential variables|Length of the key): /.test(line))).toEqual([
         `Harness: ${route.harness}`,
-        `Credential variables: ${route.variable}`,
+        `Credential variables: ${route.shown}`,
         `Length of the key: ${FIXTURE_KEY.length}`
       ])
       for (const line of route.lines) expect(report).toContain(`${line}\n`)

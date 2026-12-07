@@ -1,5 +1,5 @@
 import { dirname, join, resolve } from "node:path"
-import { Context, Effect, FileSystem, Layer, Option, Order, type PlatformError, Predicate, Result, Schema, SchemaGetter, SchemaIssue } from "effect"
+import { absurd, Context, Effect, FileSystem, Layer, Option, Order, type PlatformError, Predicate, Result, Schema, SchemaGetter, SchemaIssue } from "effect"
 import { parse } from "smol-toml"
 import { failInSystemWords, type FileSystemFailure, ifPresent, isMissing, OWNER_ONLY_DIRECTORY, OWNER_ONLY_FILE, textWithByteOrderMarkKept } from "./files"
 import { WorkspaceHome } from "./home"
@@ -34,7 +34,8 @@ model = ""
 audit_profile = "v2/pareto" # The default profile. "ultrafuzz profiles" lists the others.
 # effort = "high"
 # auth = "api-key" # How the harness signs in to its provider. "api-key" is the default.
-# "subscription" runs "claude-code" on a Claude subscription, with the token that token_env names.
+# "subscription" runs "claude-code" on a Claude subscription, with the token that token_env names,
+# and "codex" on a ChatGPT subscription, with the login file that auth_file names.
 
 # Runs on the local Docker Engine. No cloud account is needed.
 [docker]
@@ -63,9 +64,11 @@ timeout_seconds = 86100
 [openrouter]
 key_env = "OPENROUTER_API_KEY"
 
-# Used by the harness "codex".
+# Used by the harness "codex". auth_file names the login file of the Codex CLI on this machine,
+# for runs with the auth mode "subscription". Ultrafuzz reads the file and never writes it.
 [openai]
 key_env = "OPENAI_API_KEY"
+# auth_file = "~/.codex/auth.json"
 
 # Used by the harness "claude-code". token_env names the variable that holds a token from "claude setup-token",
 # for runs with the auth mode "subscription". Ultrafuzz does not renew the token.
@@ -179,6 +182,18 @@ const keyOrTokenSource = Schema.optionalKey(
   Schema.Struct({ key_env: Schema.optionalKey(variableName), token_env: Schema.optionalKey(variableName) }).annotate(table).check(namesAKeyOrAToken)
 )
 
+const ABSOLUTE_OR_BELOW_HOME = /^(?:~\/|\/)[^/]/
+
+const loginFilePath = text().check(Schema.isPattern(ABSOLUTE_OR_BELOW_HOME, { message: "must be an absolute path or a path that starts with ~/." }))
+
+const namesAKeyOrALoginFile = Schema.makeFilter((source: { readonly key_env?: string; readonly auth_file?: string }) =>
+  source.key_env === undefined && source.auth_file === undefined ? { path: ["key_env"], issue: must("a non-empty string") } : undefined
+)
+
+const keyOrLoginFileSource = Schema.optionalKey(
+  Schema.Struct({ key_env: Schema.optionalKey(variableName), auth_file: Schema.optionalKey(loginFilePath) }).annotate(table).check(namesAKeyOrALoginFile)
+)
+
 const ConfigFile = Schema.Struct({
   defaults: needed(
     Schema.Struct({
@@ -196,7 +211,7 @@ const ConfigFile = Schema.Struct({
     Schema.Struct({ ...resources, app: needed(text(), "a non-empty string"), environment: Schema.optionalKey(text()) }).annotate(table)
   ),
   openrouter: keySource,
-  openai: keySource,
+  openai: keyOrLoginFileSource,
   anthropic: keyOrTokenSource,
   repositories: Schema.Record(RepositoryAlias, Repository).annotate(table).pipe(Schema.withDecodingDefaultKey(Effect.succeed({}))),
   retention: Schema.Struct({
@@ -217,8 +232,18 @@ export interface Config {
   readonly retention: ConfigFile["retention"]
 }
 
-export const variableNamedBy = (config: Config, source: CredentialSource): string | undefined =>
-  source.key === "token_env" ? config[source.table]?.token_env : config[source.table]?.key_env
+export const variableNamedBy = (config: Config, source: CredentialSource): string | undefined => {
+  switch (source.key) {
+    case "key_env":
+      return config[source.table]?.key_env
+    case "token_env":
+      return config[source.table]?.token_env
+    case "auth_file":
+      return undefined
+    default:
+      return absurd(source)
+  }
+}
 
 const decodeConfigFile = Schema.decodeUnknownEffect(ConfigFile, { onExcessProperty: "error", errors: "all" })
 
@@ -285,7 +310,7 @@ const CHECKED_PER_REPOSITORY = [
   RESULTS_NOT_AUDITED
 ]
 
-const CHECKED_AFTER_REPOSITORIES = ["openrouter.key_env", "openai.key_env", "anthropic.key_env", "anthropic.token_env"]
+const CHECKED_AFTER_REPOSITORIES = ["openrouter.key_env", "openai.key_env", "anthropic.key_env", "anthropic.token_env", "openai.auth_file"]
 
 const CHECKED_AFTER_PROFILE_CATALOG = ["defaults.model", "defaults.effort", "defaults.audit_profile", "modal.app", "modal.environment"]
 

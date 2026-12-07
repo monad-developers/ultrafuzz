@@ -2,7 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { Effect, FileSystem } from "effect"
+import { Effect, FileSystem, Layer } from "effect"
 import {
   copyOneFileOrLink,
   failInSystemWords,
@@ -12,6 +12,7 @@ import {
   isMissing,
   isNonemptyFile,
   isText,
+  readSmallRegularFile,
   sha256OfFile,
   sizeOfRegularFile,
   textWithByteOrderMarkKept
@@ -135,3 +136,55 @@ live("the SHA-256 of a file is the digest of its bytes, and a file that cannot b
     expect(yield* sha256OfFile(join(directory, "empty"))).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
     expect(yield* Effect.flip(sha256OfFile(join(directory, "nothing")))).toMatchObject({ _tag: "FileSystemFailure", code: "ENOENT" })
   }))
+
+const mkfifo = Effect.fn("mkfifo")(function*(path: string) {
+  const code = yield* Effect.promise(() => Bun.spawn(["mkfifo", path], { stdout: "ignore", stderr: "ignore" }).exited)
+  if (code !== 0) return yield* Effect.die(new Error(`mkfifo ended with code ${code}.`))
+})
+
+live("a small regular file is read whole up to the limit, a file of one byte more is refused, and a path with nothing is absent", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    yield* fs.writeFileString(join(directory, "at-the-limit"), "0123456789")
+    yield* fs.writeFileString(join(directory, "above"), "0123456789a")
+    yield* fs.writeFileString(join(directory, "empty"), "")
+    expect(yield* readSmallRegularFile(join(directory, "at-the-limit"), 10)).toEqual({ _tag: "Read", bytes: Buffer.from("0123456789") })
+    expect(yield* readSmallRegularFile(join(directory, "empty"), 10)).toEqual({ _tag: "Read", bytes: Buffer.alloc(0) })
+    expect(yield* readSmallRegularFile(join(directory, "above"), 10)).toEqual({ _tag: "Refused", reason: "it is larger than 10 bytes" })
+    expect(yield* readSmallRegularFile(join(directory, "nothing"), 10)).toEqual({ _tag: "Absent" })
+  }))
+
+live("a named pipe, a symbolic link and a directory are refused as not regular without being opened, and a link is not followed to its file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    yield* fs.writeFileString(join(directory, "target"), "behind the link")
+    yield* fs.symlink(join(directory, "target"), join(directory, "link"))
+    yield* fs.makeDirectory(join(directory, "directory"))
+    yield* mkfifo(join(directory, "pipe"))
+    for (const name of ["pipe", "link", "directory"]) {
+      expect([name, yield* readSmallRegularFile(join(directory, name), 100)]).toEqual([name, { _tag: "Refused", reason: "it is not a regular file" }])
+    }
+  }), 10_000)
+
+const whereEveryPathLooksRegular = (regular: string): Layer.Layer<FileSystem.FileSystem> =>
+  Layer.provide(
+    Layer.effect(FileSystem.FileSystem, Effect.map(FileSystem.FileSystem, (files) => ({ ...files, lstat: () => files.lstat(regular) }))),
+    BunFileSystem.layer
+  )
+
+live("a path that became a named pipe or a link after it was looked at is opened without waiting and without following, and is refused", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const directory = yield* temporaryDirectory
+    yield* fs.writeFileString(join(directory, "target"), "behind the link")
+    yield* fs.symlink(join(directory, "target"), join(directory, "link"))
+    yield* mkfifo(join(directory, "pipe"))
+    const swapped = (name: string) => Effect.provide(readSmallRegularFile(join(directory, name), 100), whereEveryPathLooksRegular(join(directory, "target")))
+    expect(yield* swapped("pipe")).toEqual({ _tag: "Refused", reason: "it is not a regular file" })
+    const link = yield* swapped("link")
+    expect(link._tag).toBe("Refused")
+    expect(link._tag === "Refused" ? link.reason : "").toMatch(/ELOOP|symbolic link/i)
+    expect(yield* swapped("target")).toEqual({ _tag: "Read", bytes: Buffer.from("behind the link") })
+  }), 10_000)

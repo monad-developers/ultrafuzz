@@ -17,6 +17,7 @@ export interface Credential {
 export type CredentialSource =
   | { readonly table: Provider; readonly key: "key_env" }
   | { readonly table: "anthropic"; readonly key: "token_env" }
+  | { readonly table: "openai"; readonly key: "auth_file" }
 
 export interface Route {
   readonly harness: Harness
@@ -59,8 +60,18 @@ const ROUTES: ReadonlyArray<Route> = [
     source: { table: "anthropic", key: "token_env" },
     variable: "CLAUDE_CODE_OAUTH_TOKEN",
     credential: "a token from claude setup-token"
+  },
+  {
+    harness: "codex",
+    provider: "openai",
+    auth: "subscription",
+    source: { table: "openai", key: "auth_file" },
+    variable: "ULTRAFUZZ_CODEX_AUTH_JSON",
+    credential: "a ChatGPT login of the Codex CLI"
   }
 ]
+
+export const isLoginFile = (route: Route): boolean => route.source.key === "auth_file"
 
 export const CREDENTIAL_SOURCES: ReadonlyArray<CredentialSource> = ROUTES.map((route) => route.source)
 
