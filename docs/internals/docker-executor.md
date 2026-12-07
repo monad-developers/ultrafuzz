@@ -67,9 +67,11 @@ The Docker executor runs one container and one named volume for each run, throug
 
 ## Unpacking an archive: `src/docker-archive.ts`
 
-- Every entry must be the copied file or directory, or lie below it. Another entry fails the whole read, and so does every entry that the tar library would skip with a warning, such as a path with `..`.
+- Every entry must be the copied file or directory, or lie below it. Another entry fails the whole read, and so does every entry that the tar library would skip with a warning, such as a path with `..`. The tar library stops at the first entry that fails, and it writes no entry after that one.
+- The first block of zeros is the end of an archive. The tar library does not read what follows it.
+- Docker does not compress the archive. The tar library reads a compressed archive all the same, and it stops at one whose content is more than 1,000 times as large as the file. This limit is the default of the library, and the executor does not change it.
 - Only regular files and directories are written, with mode 0644 and 0755 and the current user as owner. Modes and owners of the store are not kept.
-- No link is ever made, so a link in the store cannot redirect a later write. A symbolic link and a special file are left out and listed as omitted.
+- No link is ever made, so a link in the store cannot redirect a later write. A symbolic link and a special file are left out and listed as omitted. An entry for a sparse file counts as a special file, because its data in the archive is not the content of the file.
 - Docker stores the second name of a hard-linked file as a link entry. For a copied directory, such a name gets a copy of the file as a new regular file, when this archive gave the file as a regular file below the copied directory. An existing path is never replaced.
 - A link entry is small and its copy is a whole file. So the copies together get at most as many bytes as the archive has, and the other names are listed as omitted with that cause. Without this limit an archive of 1 mebibyte with 40 more names of one file would write 41 mebibytes.
 - For a record file no link entry gets a copy.
