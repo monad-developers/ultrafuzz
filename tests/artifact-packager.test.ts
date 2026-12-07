@@ -5,6 +5,7 @@ import { basename, join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { Clock, Effect, FileSystem, PlatformError } from "effect"
 import { parse } from "yaml"
+import { PackagerMemory } from "../src/artifacts"
 import { collectedOutputs, finishedRecord, packaged, redactedInPlace } from "./support/artifacts"
 import * as it from "./support/effect"
 import { listedLastNameFirst } from "./support/listing"
@@ -150,6 +151,53 @@ live("a text above 10 MiB keeps its name and its bytes, beside a gzip file that 
     expect(Number((yield* fs.stat(join(destination, "raw/notes/big.txt"))).size)).toBe(10 * MiB + 1)
     expect(gunzipSync(yield* fs.readFile(join(destination, "raw/notes/big.txt.gz"))).toString()).toBe("small")
   }), 30_000)
+
+const holdingAtMost = (longestTextBytes: number) => Effect.provideService(PackagerMemory, { longestTextBytes })
+
+const longestText = (bytes: number): string => `the longest text that the packager can hold in memory (${bytes} bytes)`
+
+live("the longest text that the packager holds is the longest text that the runtime can make: the package has no smaller bound of its own", () =>
+  Effect.gen(function*() {
+    expect((yield* PackagerMemory).longestTextBytes).toBe(2 ** 31 - 1)
+  }))
+
+live("a file that is longer than the longest text that the packager can hold, or that unpacks to more, is left out and listed, and the report and every other file are packaged", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { source, destination } = yield* collectedOutputs
+    yield* put(join(source, "raw/workspace/trace.txt"), "t".repeat(1025))
+    yield* put(join(source, "raw/workspace/trace.bin"), new Uint8Array(1025))
+    yield* put(join(source, "raw/workspace/fits.txt"), "f".repeat(1024))
+    yield* put(join(source, "raw/notes/dump.txt.gz"), gzipSync("d".repeat(1025)))
+    yield* put(join(source, "raw/notes/fits.txt.gz"), gzipSync("g".repeat(1024)))
+    const result = yield* packaged({ source, destination }).pipe(holdingAtMost(1024))
+    expect(result.omitted).toEqual([
+      { path: "raw/notes/dump.txt.gz", reason: `unpacks to more than ${longestText(1024)}` },
+      { path: "raw/workspace/trace.bin", reason: `longer than ${longestText(1024)}` },
+      { path: "raw/workspace/trace.txt", reason: `longer than ${longestText(1024)}` }
+    ])
+    expect(yield* filesBelow(destination)).toEqual(["prompt.txt", "raw/notes/fits.txt.gz", "raw/report.md", "raw/transcript.jsonl", "raw/workspace/fits.txt", "run.yml", "usage.yml"])
+    expect(yield* fs.readFileString(join(destination, "raw/report.md"))).toBe("# Report\nNo findings.\n")
+    expect(yield* fs.readFileString(join(destination, "raw/workspace/fits.txt"))).toBe("f".repeat(1024))
+    expect(gunzipSync(yield* fs.readFile(join(destination, "raw/notes/fits.txt.gz"))).toString()).toBe("g".repeat(1024))
+    expect(parse(yield* fs.readFileString(join(destination, "run.yml"))).omitted).toEqual(result.omitted)
+  }))
+
+live("a mandatory artifact that is longer than the longest text that the packager can hold, or that unpacks to more, refuses the whole package", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const cases = [
+      { path: "raw/transcript.jsonl", content: "t".repeat(1025), reason: `longer than ${longestText(1024)}` },
+      { path: "raw/sessions/large.jsonl.gz", content: gzipSync("s".repeat(1025)), reason: `unpacks to more than ${longestText(1024)}` }
+    ]
+    for (const { path, content, reason } of cases) {
+      const { source, destination } = yield* collectedOutputs
+      yield* put(join(source, path), content)
+      const failure = yield* Effect.flip(packaged({ source, destination }).pipe(holdingAtMost(1024)))
+      expect(failure.message).toBe(refusal(path, reason))
+      expect(yield* fs.exists(destination)).toBe(false)
+    }
+  }))
 
 live("two files whose names are the same after redaction refuse the package, so that neither replaces the other", () =>
   Effect.gen(function*() {

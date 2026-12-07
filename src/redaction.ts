@@ -1,3 +1,4 @@
+import { constants } from "node:buffer"
 import { join } from "node:path"
 import { gunzipSync, gzipSync } from "node:zlib"
 import { validateMnemonic } from "@scure/bip39"
@@ -15,7 +16,7 @@ import {
   type OwnerAndMode,
   TEMPORARY_FILE_REMOVAL_LIMIT
 } from "./files"
-import { sentenceOf } from "./thrown"
+import { sentenceOf, systemCode } from "./thrown"
 
 const bip39Words = new Set(wordlist)
 
@@ -180,12 +181,24 @@ export const isRedactionTemporary = (path: string): boolean => REDACTION_TEMPORA
 
 const redactionTemporaryPath = (path: string): string => `${path}.ultrafuzz-redact-${process.pid}.tmp`
 
-export const gunzipped = (bytes: Buffer): Option.Option<Buffer> => {
+export type Unpacked =
+  | { readonly _tag: "Unpacked"; readonly bytes: Buffer }
+  | { readonly _tag: "NoGzip" }
+  | { readonly _tag: "LongerThanTheLimit" }
+
+const OUTPUT_ABOVE_ITS_LIMIT = "ERR_BUFFER_TOO_LARGE"
+
+export const gunzippedUpTo = (bytes: Buffer, limitBytes: number): Unpacked => {
   try {
-    return Option.some(gunzipSync(bytes))
-  } catch {
-    return Option.none()
+    return { _tag: "Unpacked", bytes: gunzipSync(bytes, { maxOutputLength: limitBytes }) }
+  } catch (cause) {
+    return { _tag: systemCode(cause) === OUTPUT_ABOVE_ITS_LIMIT ? "LongerThanTheLimit" : "NoGzip" }
   }
+}
+
+const gunzipped = (bytes: Buffer): Option.Option<Buffer> => {
+  const unpacked = gunzippedUpTo(bytes, constants.MAX_LENGTH)
+  return unpacked._tag === "Unpacked" ? Option.some(unpacked.bytes) : Option.none()
 }
 
 export const asBuffer = (bytes: Uint8Array): Buffer => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)
