@@ -14,6 +14,14 @@ Ultrafuzz starts one security audit from one prompt and brings the agent's `repo
 >
 > The worker runs the agent with one credential: the OpenRouter, OpenAI or Anthropic API key of the harness of the run, or the token of a Claude subscription, or a copy of the ChatGPT login of the Codex CLI. Its network is not restricted. On Docker, anyone who can use Docker on the machine can read the credential until you remove the container. Ultrafuzz enforces timeouts. It does not enforce a spending limit, so use a key that has a spending limit at the provider. A profile is trusted: read it before you install it. See [Security](docs/security.md).
 
+## Results
+
+The two charts show the results of Benchmark A in the post [Can open-weight models achieve frontier security performance?](https://monad.xyz/blog/can-open-weight-models-achieve-frontier-security-performance) of 25 November 2026. The row "Ultrafuzz v0.2" is the Pareto workflow with DeepSeek V4.1 Flash 1017, as the mean of three runs. Its severity-weighted coverage is 85.5% for a recorded model spend of USD 39.20. Mythos 5.2 has 84.9% for USD 582.96. The post states that this small coverage difference does not establish a reliable performance advantage. The precision of the workflow is 26.4%, and that of Mythos 5.2 is 49.3%. The profile `v2/pareto` of this release holds Pareto v2, a later version of the workflow. The post tests Pareto v2 on Benchmark A only with a replay of its post-review instructions on saved hunter reports.
+
+![Bar chart of precision, relative recall, F1-score and severity-weighted coverage for 23 model configurations on Benchmark A. Ultrafuzz v0.2 with DeepSeek V4.1 Flash 1017: precision 26.4%, relative recall 73.5%, F1-score 38.8%, weighted coverage 85.5%. Mythos 5.2: 49.3%, 71.3%, 58.3%, 84.9%. Mythos 5.1: 71.6%, 60.2%, 65.4%, 67.3%.](docs/assets/pareto-v2-detection-metrics.svg)
+
+![Scatter chart of recorded model spend per audit and severity-weighted coverage for 23 model configurations on Benchmark A. Ultrafuzz v0.2 with DeepSeek V4.1 Flash 1017: 85.5% for USD 39.20. Mythos 5.2: 84.9% for USD 582.96. Mythos 5.1: 67.3% for USD 883.19. GPT-6.2 Astra: 77.1% for USD 23.68.](docs/assets/pareto-v2-spend-and-coverage.svg)
+
 ## Getting started
 
 You need a Linux x86-64 machine with Docker Engine, [Bun](https://bun.sh) 1.3 or later, Git, and an API key. The harness selects the provider: OpenCode runs OpenRouter models, Codex runs OpenAI models and Claude Code runs Anthropic models. The steps below use OpenCode with an OpenRouter key.
