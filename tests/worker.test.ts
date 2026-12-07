@@ -1546,10 +1546,10 @@ live("a stop marker that is there before the worker starts keeps the harness fro
 live("a run that reaches the deadline of its job during the first call ends as a timeout without a continuation, and the transcript so far is kept", () =>
   Effect.gen(function*() {
     const staged = yield* openCodeRun(() => "sleep 20")
-    const deadline = yield* deadlineIn(1000)
+    const deadline = yield* deadlineIn(3000)
     yield* stagedAgain(staged, (job) => {
       job.deadline_at = deadline
-      job.record.executor.timeout_seconds = 1
+      job.record.executor.timeout_seconds = 3
     })
     const record = yield* workerOn(staged)
     expect([record.end, record.continuation]).toEqual(["timeout", null])
@@ -1569,12 +1569,12 @@ live("the store is flushed and committed before and after the completion record,
 
 live("after the deadline the optional export is skipped and recorded, and each sync keeps its time", () =>
   Effect.gen(function*() {
-    const staged = yield* openCodeRun(({ raw }) => `echo changed > new.sol; echo ${FIXTURE_KEY} > '${raw}/note.txt'; trap 'sleep 1; exit 0' TERM; sleep 20 & wait`)
+    const staged = yield* openCodeRun(({ raw }) => `echo changed > new.sol; echo ${FIXTURE_KEY} > '${raw}/note.txt'; trap 'sleep 2; exit 0' TERM; sleep 20 & wait`)
     yield* syncThatTakes(staged, 0.3)
-    const deadline = yield* deadlineIn(1000)
+    const deadline = yield* deadlineIn(3000)
     yield* stagedAgain(staged, (job) => {
       job.deadline_at = deadline
-      job.record.executor.timeout_seconds = 1
+      job.record.executor.timeout_seconds = 3
     })
     const record = yield* workerOn(staged, { limits: { grace: 1000 } })
     expect(yield* Clock.currentTimeMillis).toBeGreaterThan(Date.parse(deadline))
@@ -2164,6 +2164,26 @@ live("a link that the harness left at raw/continuation.txt is not followed: no c
     expect(yield* completionOf(staged)).toEqual(record)
   }), 20_000)
 
+const whoseVersionCheckFirstRuns = (staged: StagedRun, command: string) =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) =>
+    fs.writeFileString(join(staged.bin, "opencode"), `#!/usr/bin/env bash\nif [ "$1" = "--version" ]; then ${command}; echo '1.19.3'; exit 0; fi\ncat >/dev/null\n${SESSION}\n`))
+
+for (const name of ["prompt.txt", "raw/transcript.jsonl", "raw/stderr.log"]) {
+  live(`a link that the version check of the harness left at ${name} is not followed: nothing is written behind it, and the run ends with the refusal as its error`, () =>
+    Effect.gen(function*() {
+      const fs = yield* FileSystem.FileSystem
+      const staged = yield* openCodeRun(({ raw }) => reportIn(raw))
+      const path = join(staged.job.output_dir, name)
+      yield* whoseVersionCheckFirstRuns(staged, `rm -f '${path}'; ${plantedLink(path, { root: staged.root, file: basename(name) })}`)
+      const record = yield* workerOn(staged)
+      expect(yield* fs.readDirectory(linkedOutside(staged.root))).toEqual([])
+      expect((yield* fs.lstat(path)).type).toBe("SymbolicLink")
+      expect(record).toMatchObject({ state: "finished", status: "failed", end: "error" })
+      expect(record.error).toBe(`Refused to write through a link: ${path}`)
+      expect(yield* completionOf(staged)).toEqual(record)
+    }), 20_000)
+}
+
 for (const name of ["usage.yml", "run.yml"]) {
   live(`a link that the harness left at ${name} is not followed: the worker ends with the refusal, without a completion record`, () =>
     Effect.gen(function*() {
@@ -2248,7 +2268,7 @@ live("the export child and the sync of the system start with an empty environmen
     const started: Array<{ readonly command: ReadonlyArray<string>; readonly env: Readonly<Record<string, string | undefined>> | undefined }> = []
     const record = yield* workerOn(staged, { spawned: (spawn) => started.push(spawn) })
     expect(record).toMatchObject({ state: "finished", status: "succeeded", end: "completed" })
-    expect(started.filter((spawn) => spawn.command.includes("--export-as-harness-user")).map((spawn) => spawn.env)).toEqual([{}, {}, {}])
+    expect(started.filter((spawn) => spawn.command.includes("--export-as-harness-user")).map((spawn) => spawn.env)).toEqual([{}, {}, {}, {}])
     expect(started.filter((spawn) => spawn.command[0] === "/usr/bin/sync").map((spawn) => spawn.env)).toEqual([{}, {}, {}, {}])
     expect(started.filter((spawn) => spawn.command[0] === "opencode").map((spawn) => spawn.env?.["OPENROUTER_API_KEY"])).toEqual([FIXTURE_KEY, FIXTURE_KEY])
   }), 20_000)
@@ -2370,7 +2390,7 @@ live("a named pipe that the harness left at the file of an exported session is n
     )
   }), 30_000)
 
-const EXPORT_CHILDREN_OF_A_RUN = ["the sessions", "the workspace", "usage.yml and run.yml"] as const
+const EXPORT_CHILDREN_OF_A_RUN = ["the files before the first call", "the sessions", "the workspace", "usage.yml and run.yml"] as const
 
 const stoppedAtItsStart = (which: typeof EXPORT_CHILDREN_OF_A_RUN[number]) =>
   Effect.gen(function*() {
