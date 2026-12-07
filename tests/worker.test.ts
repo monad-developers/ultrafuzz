@@ -5,6 +5,7 @@ import { closeSync } from "node:fs"
 import { basename, dirname, join, resolve } from "node:path"
 import { parse } from "yaml"
 import { Clock, DateTime, Deferred, Duration, Effect, Fiber, FileSystem, Layer, Option, PlatformError, Predicate, Result } from "effect"
+import { BuildOfThisProgram, type ProgramBuild } from "../src/build"
 import { adapterOf } from "../src/harness-adapters"
 import type { StopSignal } from "../src/runtime"
 import { type Command, exitCode, Subprocess } from "../src/subprocess"
@@ -128,6 +129,58 @@ live("a job with fields that the worker does not know keeps them, in their place
     expect(yield* fs.readFileString(join(staged.root, "run.json"))).toBe(yield* fs.readFileString(join(staged.root, "complete.json")))
     expect((yield* fs.readDirectory(staged.root)).filter((name) => name.endsWith(".tmp"))).toEqual([])
   }), 20_000)
+
+const WRITES_A_REPORT = ({ raw }: { readonly raw: string }): string => `cat >/dev/null\n${SESSION}\necho '# Report' > '${raw}/report.md'`
+
+const BUILD_OF_THE_COMMAND_LINE: ProgramBuild = { kind: "bundle", commit: "c".repeat(40), tree: "clean" }
+
+const BUILD_OF_ANOTHER_COMMIT: ProgramBuild = { kind: "bundle", commit: "d".repeat(40), tree: "modified" }
+
+const stagedRunLaunchedWith = Effect.fn("stagedRunLaunchedWith")(function*(ultrafuzz_build: unknown) {
+  const fs = yield* FileSystem.FileSystem
+  const staged = yield* stagedRun({ afterVersion: WRITES_A_REPORT })
+  const record = { ...staged.job.record, ultrafuzz_build }
+  yield* fs.writeFileString(join(staged.root, "job.json"), JSON.stringify({ ...staged.job, record }))
+  return { staged, keysOfTheJobRecord: Object.keys(record) }
+})
+
+live("the worker adds the build that it runs from to the build of ultrafuzz that the launch wrote, as its last key, in the completion record, in run.json and in run.yml of the outputs", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const launched = { command_line: BUILD_OF_THE_COMMAND_LINE, worker_sha256: "f".repeat(64) }
+    const { staged, keysOfTheJobRecord } = yield* stagedRunLaunchedWith(launched)
+    const finished = yield* workerOn(staged)
+    expect(finished.ultrafuzz_build).toEqual({ ...launched, worker: { kind: "source" } })
+    const complete = JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))
+    expect(complete.ultrafuzz_build).toEqual({ ...launched, worker: { kind: "source" } })
+    expect(Object.keys(complete.ultrafuzz_build)).toEqual(["command_line", "worker_sha256", "worker"])
+    expect(Object.keys(complete)).toEqual([...keysOfTheJobRecord, "redactions"])
+    expect(yield* fs.readFileString(join(staged.root, "run.json"))).toBe(yield* fs.readFileString(join(staged.root, "complete.json")))
+    expect(parse(yield* fs.readFileString(join(staged.job.output_dir, "run.yml"))).ultrafuzz_build).toEqual(complete.ultrafuzz_build)
+  }), 20_000)
+
+live("a worker that was built from another commit than the command line says so in the completion record: the two builds differ", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { staged } = yield* stagedRunLaunchedWith({ command_line: BUILD_OF_THE_COMMAND_LINE, worker_sha256: "f".repeat(64) })
+    yield* Effect.provideService(workerOn(staged), BuildOfThisProgram, BUILD_OF_ANOTHER_COMMIT)
+    const complete = JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))
+    expect(complete.ultrafuzz_build).toEqual({ command_line: BUILD_OF_THE_COMMAND_LINE, worker_sha256: "f".repeat(64), worker: BUILD_OF_ANOTHER_COMMIT })
+  }), 20_000)
+
+live("the worker gives a record without a build of ultrafuzz none, and it keeps a value there that is no build as the launch wrote it", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const older = yield* stagedRun({ afterVersion: WRITES_A_REPORT })
+    expect(Object.keys(yield* workerOn(older))).not.toContain("ultrafuzz_build")
+    expect(Object.keys(JSON.parse(yield* fs.readFileString(join(older.root, "complete.json"))))).not.toContain("ultrafuzz_build")
+    for (const ofALaterVersion of ["a later form", { command_line: "a later form", worker_sha256: "f".repeat(64) }]) {
+      const { staged } = yield* stagedRunLaunchedWith(ofALaterVersion)
+      yield* workerOn(staged)
+      const complete = JSON.parse(yield* fs.readFileString(join(staged.root, "complete.json")))
+      expect([complete.status, complete.ultrafuzz_build]).toEqual(["succeeded", ofALaterVersion])
+    }
+  }), 30_000)
 
 live("a stop request is a value: the worker stops the harness, exports and writes its record with the end cancelled", () =>
   Effect.gen(function*() {

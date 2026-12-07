@@ -2,10 +2,10 @@ import { isAbsolute, join, resolve } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
 import { create as createTar } from "tar"
 import type { Config } from "./config"
-import { ANY_EXECUTE_BIT, BYTES_PER_MEBIBYTE, failInSystemWords, type FileSystemFailure, isFile, isInside } from "./files"
+import { ANY_EXECUTE_BIT, BYTES_PER_MEBIBYTE, failInSystemWords, type FileSystemFailure, isFile, isInside, sha256OfFile } from "./files"
 import type { Credential } from "./routes"
 import { parsedJson, sentenceOf } from "./thrown"
-import { checked, ExecutorName, type ExecutorRecord, RunId, RunRecord, WorkerJob } from "./types"
+import { checked, ExecutorName, type ExecutorRecord, RunBuild, RunId, RunRecord, WorkerJob } from "./types"
 
 export const RUN_STORE_MOUNT = "/run-data"
 
@@ -195,6 +195,8 @@ export const withStoreId = (executor: ExecutorRecord, storeId: string | undefine
 export const withHandlesOf = (executor: ExecutorRecord, launched: Launched): ExecutorRecord =>
   withStoreId({ ...executor, runtime_id: launched.runtimeId }, launched.storeId)
 
+const stagedWorkerBundle = (stagingDirectory: string): string => join(stagingDirectory, "runtime/worker.js")
+
 export const stageRuntime = Effect.fn("Executor.stageRuntime")(function*(place: {
   readonly stagingDirectory: string
   readonly packageRoot: string
@@ -204,7 +206,7 @@ export const stageRuntime = Effect.fn("Executor.stageRuntime")(function*(place: 
   yield* fs.makeDirectory(destination, { recursive: true })
   const bundle = join(place.packageRoot, "dist/worker.js")
   if (!(yield* isFile(bundle))) return yield* workerBundleMissing()
-  yield* fs.copyFile(bundle, join(destination, "worker.js"))
+  yield* fs.copyFile(bundle, stagedWorkerBundle(place.stagingDirectory))
   yield* fs.copy(join(place.packageRoot, "plugins"), join(destination, "plugins"), { overwrite: true })
 }, failInSystemWords)
 
@@ -244,14 +246,18 @@ export const tarOfDirectory = Effect.fn("Executor.tarOfDirectory")(function*(pac
   })
 }, failInSystemWords)
 
+export const sha256OfStagedWorker = Effect.fn("Executor.sha256OfStagedWorker")((stagingDirectory: string) =>
+  Effect.option(sha256OfFile(stagedWorkerBundle(stagingDirectory)))
+)
+
 const isStagedJob = checked(Schema.Struct({
   deadline_at: WorkerJob.fields.deadline_at,
-  record: Schema.Struct({ state: RunRecord.fields.state, started_at: RunRecord.fields.started_at })
+  record: Schema.Struct({ state: RunRecord.fields.state, started_at: RunRecord.fields.started_at, ultrafuzz_build: Schema.optional(RunBuild) })
 }))
 
 const isTrustedAsWorkerJob = (staged: unknown): staged is WorkerJob => isStagedJob(staged)
 
-export const jobWithDeadlineFromNow = Effect.fn("Executor.jobWithDeadlineFromNow")(function*(start: {
+export const jobAtHandOver = Effect.fn("Executor.jobAtHandOver")(function*(start: {
   readonly stagingDirectory: string
   readonly timeoutSeconds: number
 }) {
@@ -263,6 +269,8 @@ export const jobWithDeadlineFromNow = Effect.fn("Executor.jobWithDeadlineFromNow
   staged.deadline_at = DateTime.formatIso(DateTime.add(now, { seconds: start.timeoutSeconds }))
   staged.record.started_at = DateTime.formatIso(now)
   staged.record.state = "launching"
+  const uploaded = yield* sha256OfStagedWorker(start.stagingDirectory)
+  if (staged.record.ultrafuzz_build !== undefined && Option.isSome(uploaded)) staged.record.ultrafuzz_build.worker_sha256 = uploaded.value
   return staged
 }, failInSystemWords)
 

@@ -1,4 +1,5 @@
 import { Schema, type Types } from "effect"
+import { ProgramBuild } from "./build"
 import { AUTH_MODES, type AuthMode, PROVIDERS } from "./routes"
 
 export const VERSION = "0.2.0-experimental"
@@ -122,6 +123,14 @@ const HostOwnedRunFields = Schema.Struct({
   cleanup: Schema.optional(Cleanup)
 })
 
+export const RunBuild = Schema.Struct({
+  command_line: ProgramBuild,
+  worker_sha256: Schema.String,
+  worker: Schema.optional(ProgramBuild)
+})
+export type RunBuild = Types.DeepMutable<typeof RunBuild.Type>
+export const isRunBuild = checked(RunBuild)
+
 export const RunRecord = Schema.Struct({
   schema: Schema.Literal("ultrafuzz.run.v2"),
   id: RunId,
@@ -157,6 +166,7 @@ export const RunRecord = Schema.Struct({
   executor: ExecutorRecord,
   collection: Collection,
   publication: Publication,
+  ultrafuzz_build: Schema.optional(RunBuild),
   error: Schema.optional(Schema.String)
 })
 export type RunRecord = Types.DeepMutable<typeof RunRecord.Type>

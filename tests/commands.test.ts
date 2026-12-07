@@ -246,6 +246,84 @@ live("status shows a Codex run on a ChatGPT subscription with its route and no c
     expect(JSON.parse((yield* cli(home, "status", id, "--json")).out).run.usage).toEqual(record.usage)
   }))
 
+const COMMIT = "0123456789abcdef0123456789abcdef01234567"
+
+const OTHER_COMMIT = "89abcdef0123456789abcdef0123456789abcdef"
+
+const WORKER_SHA256 = "fedcba9876543210".repeat(4)
+
+const BUILT = { kind: "bundle", commit: COMMIT, tree: "clean" } as const
+
+live("status shows the build of ultrafuzz of a run in one line after the route and the cost, with twelve characters of each commit and of the digest, and wait, collect and list do not", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const ultrafuzz_build = { command_line: BUILT, worker_sha256: WORKER_SHA256, worker: BUILT }
+    yield* settledRun(home, { harness: subscribed, usage: CLAUDE_USAGE, ultrafuzz_build })
+    const report = reportOf(home)
+    expect(yield* cli(home, "status", id)).toEqual({
+      code: 0,
+      err: "",
+      out:
+        `${id}  baseline  succeeded (completed)\nModel route: anthropic, subscription\nCost: ≈ $1.23 (subscription estimate)\nBuild: command line of commit 0123456789ab, worker of commit 0123456789ab, worker bundle fedcba987654\nReport: ${report}\n`
+    })
+    for (const command of ["wait", "collect"]) {
+      expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: `${id}  baseline  succeeded (completed)\nReport: ${report}\n` })
+    }
+    expect((yield* cli(home, "list")).out).toBe(`${id}  baseline  ${repository}  succeeded (completed)  ${report}\n`)
+  }))
+
+live("the JSON output of status, wait and collect has the build of ultrafuzz in full inside the run, as its last key, and no field of its own for it", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    const ultrafuzz_build = { command_line: BUILT, worker_sha256: WORKER_SHA256, worker: { kind: "source" } } as const
+    const record = yield* settledRun(home, { ultrafuzz_build })
+    for (const command of ["status", "wait", "collect"]) {
+      const json = JSON.parse((yield* cli(home, command, id, "--json")).out)
+      expect(Object.keys(json)).toEqual(["schema", "id", "state", "status", "end", "executor", "collection", "publication", "package_path", "report_path", "pr_url", "run"])
+      expect(json.run.ultrafuzz_build).toEqual(ultrafuzz_build)
+      expect(Object.keys(json.run)).toEqual(Object.keys(record))
+      expect(Object.keys(json.run).slice(-2)).toEqual(["publication", "ultrafuzz_build"])
+      expect(Object.keys(json.run.ultrafuzz_build)).toEqual(["command_line", "worker_sha256", "worker"])
+    }
+  }))
+
+live("the build line says when a program ran from source, when its tree had uncommitted changes and when its commit is unknown, and it shows a worker of another build than the command line", () =>
+  Effect.gen(function*() {
+    const home = yield* workspace
+    yield* settledRun(home)
+    const lineFor = Effect.fn("lineFor")(function*(ultrafuzz_build: RunRecord["ultrafuzz_build"]) {
+      yield* writeRecord(home, finished(home, { ultrafuzz_build }))
+      return (yield* cli(home, "status", id)).out.split("\n")[1]
+    })
+    const modified = { kind: "bundle", commit: COMMIT, tree: "modified" } as const
+    expect(yield* lineFor({ command_line: { kind: "source" }, worker_sha256: WORKER_SHA256 })).toBe("Build: command line from source, worker bundle fedcba987654")
+    expect(yield* lineFor({ command_line: modified, worker_sha256: WORKER_SHA256, worker: { kind: "source" } })).toBe(
+      "Build: command line of commit 0123456789ab with uncommitted changes, worker from source, worker bundle fedcba987654"
+    )
+    expect(yield* lineFor({ command_line: { kind: "bundle", commit: null }, worker_sha256: WORKER_SHA256, worker: { kind: "bundle", commit: OTHER_COMMIT, tree: "clean" } })).toBe(
+      "Build: command line of an unknown commit, worker of commit 89abcdef0123, worker bundle fedcba987654"
+    )
+    expect(yield* lineFor({ command_line: BUILT, worker_sha256: WORKER_SHA256, worker: modified })).toBe(
+      "Build: command line of commit 0123456789ab, worker of commit 0123456789ab with uncommitted changes, worker bundle fedcba987654"
+    )
+    expect(yield* lineFor({ command_line: BUILT, worker_sha256: "" })).toBe("Build: command line of commit 0123456789ab")
+  }))
+
+live("status shows no build line for a record from before the key existed and for a value there that is no build, and the JSON output has each run as it is stored", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    yield* settledRun(home)
+    const withoutLine = `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n`
+    expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: withoutLine })
+    expect(Object.keys(JSON.parse((yield* cli(home, "status", id, "--json")).out).run)).not.toContain("ultrafuzz_build")
+    for (const ofALaterVersion of ["a later form", { command_line: BUILT }, { command_line: { kind: "image" }, worker_sha256: WORKER_SHA256 }]) {
+      yield* fs.writeFileString(join(home, "runs", id, "run.json"), JSON.stringify({ ...finished(home), ultrafuzz_build: ofALaterVersion }))
+      expect(yield* cli(home, "status", id)).toEqual({ code: 0, err: "", out: withoutLine })
+      expect(JSON.parse((yield* cli(home, "status", id, "--json")).out).run.ultrafuzz_build).toEqual(ofALaterVersion)
+    }
+  }))
+
 live("launch takes the auth mode from --auth: a word that is no mode is refused by the command line, and a mode that the harness does not offer by the launch, before a run is recorded", () =>
   Effect.gen(function*() {
     const home = yield* workspace

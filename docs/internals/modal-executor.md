@@ -51,7 +51,7 @@ The module holds every time value as a Duration and converts where a foreign int
 
 The order is: client and credentials, app, image, staged runtime, check of the staged inputs, Volume (version 2), helper, upload and unpack, `job.json`, `run.json`, `sync`, stop of the helper with a wait, secret, worker sandbox.
 
-- The launch answers with the ID of the worker sandbox and the ID of the Volume. Before `job.json` and `run.json` are written, the executor puts the Volume ID into the record as `executor.volume_id`, so the record in the store names the Volume that holds it ([Run record](run-record.md)).
+- The launch answers with the ID of the worker sandbox and the ID of the Volume. Before `job.json` and `run.json` are written, the executor puts the Volume ID into the record as `executor.volume_id`, so the record in the store names the Volume that holds it ([Run record](run-record.md)). The record in the store also gets the SHA-256 of the staged worker bundle in `ultrafuzz_build.worker_sha256`.
 
 - A failure before the Volume is asked for is `LaunchNotStarted`: nothing was created. One case is apart: a record that is not a Modal record with valid names is refused before any of these steps, as `LaunchUnconfirmed`. The engine builds the record itself and never hands over such a record.
 - After that, the state of the failed submission decides what happens to the Volume, which holds the inputs of the run:

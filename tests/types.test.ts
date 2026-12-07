@@ -147,6 +147,55 @@ test("the cleanup block is checked in place: the schema changes none of its valu
   }
 })
 
+const SOURCE = { kind: "source" }
+const BUILT = { kind: "bundle", commit: "e".repeat(40), tree: "clean" }
+const BUILT_FROM_CHANGES = { kind: "bundle", commit: "e".repeat(40), tree: "modified" }
+const BUILT_WITHOUT_COMMIT = { kind: "bundle", commit: null }
+const WORKER_SHA256 = "f".repeat(64)
+
+test("a record with the build of ultrafuzz, of each kind and with or without the build of the worker, and a record from before the key existed are run records", () => {
+  expect(["ultrafuzz_build" in record(), isRunRecord(record()), isRunRecord(finished())]).toEqual([false, true, true])
+  for (const command_line of [SOURCE, BUILT, BUILT_FROM_CHANGES, BUILT_WITHOUT_COMMIT]) {
+    expect([command_line, isRunRecord({ ...record(), ultrafuzz_build: { command_line, worker_sha256: "" } })]).toEqual([command_line, true])
+    for (const worker of [SOURCE, BUILT, BUILT_FROM_CHANGES, BUILT_WITHOUT_COMMIT]) {
+      expect([worker, isRunRecord({ ...finished(), ultrafuzz_build: { command_line, worker_sha256: WORKER_SHA256, worker } })]).toEqual([worker, true])
+    }
+  }
+  expect(isRunRecord({ ...record(), ultrafuzz_build: { command_line: { ...BUILT, later_key: 1 }, worker_sha256: "", later_key: 1 } })).toBe(true)
+})
+
+test("a build of ultrafuzz with a missing part, with a commit that has no tree state or with a word that is no kind is no part of a run record", () => {
+  const launched = { command_line: BUILT, worker_sha256: WORKER_SHA256 }
+  const wrong: ReadonlyArray<unknown> = [
+    null,
+    "e".repeat(40),
+    {},
+    { command_line: BUILT },
+    { worker_sha256: WORKER_SHA256 },
+    { ...launched, worker_sha256: null },
+    { ...launched, command_line: "source" },
+    { ...launched, command_line: {} },
+    { ...launched, command_line: { kind: "image" } },
+    { ...launched, command_line: { kind: "bundle" } },
+    { ...launched, command_line: { kind: "bundle", commit: "e".repeat(40) } },
+    { ...launched, command_line: { kind: "bundle", commit: "e".repeat(40), tree: "dirty" } },
+    { ...launched, command_line: { kind: "bundle", commit: 7, tree: "clean" } },
+    { ...launched, worker: null },
+    { ...launched, worker: { kind: "bundle", commit: "e".repeat(40), tree: true } }
+  ]
+  expect(wrong.map((ultrafuzz_build) => isRunRecord({ ...record(), ultrafuzz_build }))).toEqual(wrong.map(() => false))
+})
+
+test("the build of ultrafuzz is checked in place: the schema changes none of its values and keeps the order of its keys", () => {
+  for (const worker of [SOURCE, BUILT_FROM_CHANGES, BUILT_WITHOUT_COMMIT]) {
+    const ultrafuzz_build = { command_line: BUILT, worker_sha256: WORKER_SHA256, worker }
+    const value = { ...finished(), ultrafuzz_build }
+    const decoded = Schema.decodeUnknownSync(RunRecord)(value)
+    expect<unknown>(decoded).toEqual(value)
+    expect(JSON.stringify(Schema.encodeSync(RunRecord)(decoded).ultrafuzz_build)).toBe(JSON.stringify(ultrafuzz_build))
+  }
+})
+
 test("a value with a wrong or missing field is no run record", () => {
   const { executor: _executor, ...withoutExecutor } = record()
   const { usage: _usage, ...withoutUsage } = record()

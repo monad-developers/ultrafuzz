@@ -9,7 +9,7 @@ import {
   type CancelAnswer,
   type Executor,
   ExecutorFailure,
-  jobWithDeadlineFromNow,
+  jobAtHandOver,
   type Launched,
   LaunchNotStarted,
   LaunchUnconfirmed,
@@ -475,7 +475,7 @@ export const dockerExecutor = Effect.gen(function*() {
     const { docker, privateStartDirectory, stagingDirectory } = filling
     const archiveBesideStaging = `${stagingDirectory}.tar`
     yield* uploaded({ container: docker.container_name, directory: stagingDirectory, archive: archiveBesideStaging })
-    const job = yield* onDisk(jobWithDeadlineFromNow({ stagingDirectory, timeoutSeconds: docker.timeout_seconds }))
+    const job = yield* onDisk(jobAtHandOver({ stagingDirectory, timeoutSeconds: docker.timeout_seconds }))
     const startFiles = join(privateStartDirectory, "files")
     yield* fs.makeDirectory(startFiles)
     yield* fs.writeFileString(join(startFiles, "job.json"), JSON.stringify(job), { mode: 0o644 })

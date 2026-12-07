@@ -194,6 +194,22 @@ test("the store of a launch holds the staged inputs with modes that the harness 
     expect(JSON.parse(readFileSync(join(store, "run.json"), "utf8"))).toEqual(job.record)
   }))
 
+test("the job and the record in the store of a launch have the SHA-256 of the worker bundle in that store, in the build that the launch wrote, and a record without that build gets none", () =>
+  Effect.gen(function*() {
+    const { executor, modal, staged, submission } = yield* modalWorld
+    const launching = record({ ultrafuzz_build: { command_line: { kind: "source" }, worker_sha256: "" } })
+    const stagingDirectory = staged()
+    writeFileSync(join(stagingDirectory, "job.json"), JSON.stringify({ ...jobIn(stagingDirectory), record: launching }))
+    yield* executor.launch({ ...submission(launching), stagingDirectory })
+    const store = modal.directoryOf(ID)
+    const uploaded = createHash("sha256").update(readFileSync(join(store, "runtime/worker.js"))).digest("hex")
+    const stored = jobIn(store).record
+    expect(stored.ultrafuzz_build).toEqual({ command_line: { kind: "source" }, worker_sha256: uploaded })
+    expect(JSON.parse(readFileSync(join(store, "run.json"), "utf8")).ultrafuzz_build).toEqual(stored.ultrafuzz_build)
+    yield* executor.launch(submission(record({ run: OTHER_ID })))
+    expect(Object.keys(jobIn(modal.directoryOf(OTHER_ID)).record)).not.toContain("ultrafuzz_build")
+  }))
+
 test("a launch starts one worker sandbox under the name of the run, with the limits of the record and the store, and answers with its ID", () =>
   Effect.gen(function*() {
     const { launch, modal } = yield* modalWorld

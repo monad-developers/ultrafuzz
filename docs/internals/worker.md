@@ -25,6 +25,7 @@ The worker is the program that runs inside the sandbox of a run. `scripts/build.
 ## The check of the job
 
 - The worker parses `job.json` and works on the parsed object. It writes that object back, so a key that the worker does not know stays, and every key keeps its place. A key that the worker adds, such as `redactions` or `error`, comes after the keys that were there.
+- The worker adds one value inside a key that was there: the build that it runs from, as the last key `worker` of `ultrafuzz_build` ([Run record](run-record.md#the-build-of-ultrafuzz)). It does so at its start, and only when the job has an `ultrafuzz_build` in the form that this version knows.
 - The worker checks only what it needs to write a completion record: `output_dir` is a string, `record.harness.name` is one of the harness names, and `record.omitted` is a list. A job that fails this check ends the worker with `Invalid worker job: <path>` and exit code 1.
 - A value that is wrong in another place is found where it is used, and the failure is recorded. For example, a job without `executor.timeout_seconds` gives a record with the error `Configured timeout must be positive`.
 - The record is redacted as text: the worker serializes it, replaces the secrets in the text and parses the result. A pattern such as a labelled private key can then match across a key and its value.
