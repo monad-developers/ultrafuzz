@@ -338,8 +338,8 @@ live("the configuration template is its frozen text", () =>
     const workspace = yield* workspaceAt(home)
     yield* workspace.init
     const template = yield* fs.readFile(join(home, "ultrafuzz.toml"))
-    expect(template.length).toBe(1699)
-    expect(createHash("sha256").update(template).digest("hex")).toBe("95d93a9ef8c2823ade9337bc9a06c32edc91fd00a81ae7638751be2ff14f33cf")
+    expect(template.length).toBe(1733)
+    expect(createHash("sha256").update(template).digest("hex")).toBe("4520612a5ca85fab26b19c6ae08d76211e1edfaba12777a2143248a557c49331")
   }))
 
 live("init installs each bundled profile file and directory with the name, the type and the mode that it has in the package", () =>
@@ -370,7 +370,7 @@ live("two inits of one workspace at the same time both succeed", () =>
     const workspace = yield* workspaceAt(home)
     yield* Effect.all([workspace.init, workspace.init, workspace.init], { concurrency: 3 })
     expect(yield* tree(join(home, "prompts"))).toEqual(yield* tree(bundledProfiles))
-    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(1699)
+    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(1733)
   }))
 
 const initFrom = Effect.fn("initFrom")(function*(bundle: string, home: string) {
@@ -669,15 +669,15 @@ live("a later init keeps the configuration file as the user edited it, and the e
     expect((yield* workspace.loadConfig).repositories["sample"]).toEqual({ url: "https://github.com/example/source", results_repository: "example/results", revision: "v1.2.3" })
   }))
 
-live("the configuration of a new workspace selects Docker with its table and the collaborative profile, has a Modal table, names no repository, and keeps a store for 7 days", () =>
+live("the configuration of a new workspace selects Docker and Pareto v2, gives both executors the CPUs and the memory of the Pareto runs and Modal its longest run, names no repository, and keeps a store for 7 days", () =>
   Effect.gen(function*() {
     const home = join(yield* temporaryDirectory, "home")
     const workspace = yield* workspaceAt(home)
     yield* workspace.init
     const loaded = yield* workspace.loadConfig
-    expect(loaded.defaults).toMatchObject({ executor: "docker", audit_profile: "v2/property-specification-collaborative" })
-    expect(loaded.docker).toEqual({ cpu: 4, memory_mib: 8192, timeout_seconds: 21600 })
-    expect(loaded.modal?.app).toBe("ultrafuzz")
+    expect(loaded.defaults).toEqual({ executor: "docker", harness: "opencode", model: "", audit_profile: "v2/pareto" })
+    expect(loaded.docker).toEqual({ cpu: 8, memory_mib: 65536, timeout_seconds: 21600 })
+    expect(loaded.modal).toEqual({ cpu: 8, memory_mib: 65536, timeout_seconds: 86100, app: "ultrafuzz" })
     expect(loaded.repositories).toEqual({})
     expect(loaded.retention).toEqual({ days: 7 })
   }))
@@ -691,6 +691,33 @@ live("the profiles of a new workspace are the three bundled profiles, each in th
     expect(profiles.map((profile) => profile.directory).sort()).toEqual(
       ["v2/pareto", "v2/property-specification-collaborative", "v2/stateful-fuzzing"].map((name) => join(home, "prompts", name))
     )
+  }))
+
+const OLDER_PARETO = {
+  "profile.json": JSON.stringify({ name: "v2/pareto", description: "An older copy", harnesses: ["opencode"], available: true }),
+  "prompt.mdx": "The older prompt.\n",
+  "config/opencode.env.json": "{}\n",
+  "skills/pareto-security-review/SKILL.md": "The older skill.\n"
+}
+
+const NEW_IN_THE_PACKAGE = ["config/claude-code.env.json", "config/claude-code.json", "config/codex.toml", "skills/pareto-security-review/references/delegation.md"]
+
+live("init on a workspace with an older copy of Pareto v2 changes no file of the copy and adds the files that the copy does not have, so the copy still refuses Codex", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = join(yield* temporaryDirectory, "home")
+    const copy = join(home, "prompts", "v2", "pareto")
+    for (const [path, text] of Object.entries(OLDER_PARETO)) {
+      yield* fs.makeDirectory(join(copy, path, ".."), { recursive: true })
+      yield* fs.writeFileString(join(copy, path), text)
+    }
+    yield* (yield* workspaceAt(home)).init
+    for (const [path, text] of Object.entries(OLDER_PARETO)) expect([path, yield* fs.readFileString(join(copy, path))]).toEqual([path, text])
+    for (const path of NEW_IN_THE_PACKAGE) {
+      expect([path, yield* fs.readFileString(join(copy, path))]).toEqual([path, yield* fs.readFileString(join(bundledProfiles, "v2", "pareto", path))])
+    }
+    const load = Effect.provide(ProfileCatalog.use((catalog) => catalog.load("v2/pareto", "codex")), Layer.provide(ProfileCatalog.layer, WorkspaceHome.at(home)))
+    expect((yield* Effect.flip(load)).message).toBe("Profile v2/pareto does not support codex. Supported: opencode")
   }))
 
 live("a workspace without a configuration file says to run init", () =>

@@ -172,6 +172,39 @@ timed("a 24-hour run on Docker is planned with the full day", () =>
     expect(yield* promptedTimeout(home, run.id)).toBe(86_400 - 1800)
   }))
 
+const COLLABORATIVE = "v2/property-specification-collaborative"
+
+const RunSettings = Schema.fromJsonString(Schema.Struct({ harness: Schema.String, model: Schema.String, effort: Schema.optionalKey(Schema.String) }))
+
+const promptedSettings = Effect.fn("promptedSettings")(function*(home: string, id: string) {
+  const fs = yield* FileSystem.FileSystem
+  const prompt = yield* fs.readFileString(join(home, "runs", id, "staging/prompt.txt"))
+  return Schema.decodeUnknownSync(RunSettings)(/\{[\s\S]*?\n\}/.exec(prompt)?.[0])
+})
+
+timed("the prompt of a run names the harness, the model and the effort that the run was launched with, and no effort when the run has none", () =>
+  Effect.gen(function*() {
+    const { home, launch } = yield* local
+    const chosen = yield* launch({ repository: "example", label: "chosen", harness: "claude-code", model: "vendor/chosen", effort: "high", audit_profile: COLLABORATIVE })
+    expect(yield* promptedSettings(home, chosen.id)).toEqual({ harness: "claude-code", model: "vendor/chosen", effort: "high" })
+    const configured = yield* launch({ repository: "example", label: "configured", harness: "codex", audit_profile: COLLABORATIVE })
+    expect(yield* promptedSettings(home, configured.id)).toEqual({ harness: "codex", model: "provider/example" })
+  }))
+
+const asInitWroteIt = engineOnCloud({ config: "of-init" })
+
+timed("the configuration that init wrote, with a model and a repository added, launches Pareto v2 with OpenCode and the resources of the template on each executor", () =>
+  Effect.gen(function*() {
+    const { launch } = yield* asInitWroteIt
+    const docker = yield* launch({ repository: "example", label: "docker", key_env: KEY_VARIABLE })
+    expect(docker.profile.name).toBe("v2/pareto")
+    expect(docker.harness).toEqual({ name: "opencode", model: "provider/example", effort: undefined })
+    expect(docker.executor).toMatchObject({ name: "docker", cpu: 8, memory_mib: 65_536, timeout_seconds: 21_600 })
+    const modal = yield* launch({ repository: "example", label: "modal", key_env: KEY_VARIABLE, executor: "modal" })
+    expect(modal.profile.name).toBe("v2/pareto")
+    expect(modal.executor).toMatchObject({ name: "modal", app: "ultrafuzz", cpu: 8, memory_mib: 65_536, timeout_seconds: 86_100 })
+  }))
+
 const modalOnly = engineOnCloud({ defaults: 'executor="modal"\n', tables: MODAL_TABLE })
 
 timed("an executor without a table in the configuration is refused by launch and by recover, before an executor is asked", () =>
@@ -209,9 +242,12 @@ timed("a run ID as properties stages the collected report of that run as an inpu
 
 timed("a launch of a profile that requires properties without them, or for a harness that the profile does not support, is refused before the executor is asked", () =>
   Effect.gen(function*() {
-    const { cloud, launch, requested } = yield* local
+    const fs = yield* FileSystem.FileSystem
+    const { home, cloud, launch, requested } = yield* local
     const withoutProperties = yield* Effect.flip(launch({ repository: "example", label: "no-input", audit_profile: "v2/stateful-fuzzing" }))
     expect(withoutProperties.message).toBe("v2/stateful-fuzzing requires --properties <file | run-id>.")
+    const forOneHarness = { name: "v2/pareto", description: "A copy that lists one harness", harnesses: ["opencode"], available: true }
+    yield* fs.writeFileString(join(home, "prompts/v2/pareto/profile.json"), JSON.stringify(forOneHarness))
     const otherHarness = yield* Effect.flip(launch({ repository: "example", label: "pareto", audit_profile: "v2/pareto", harness: "codex" }))
     expect(otherHarness.message).toBe("Profile v2/pareto does not support codex. Supported: opencode")
     expect([cloud.launches, requested]).toEqual([0, []])

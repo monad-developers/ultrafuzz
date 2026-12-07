@@ -46,7 +46,9 @@ It owns the stage order and retry procedure:
    suspected findings or expected verdicts.
 2. Render and launch the independent hunter tasks. Give each agent its complete
    rendered prompt and assignment. Use the host's delegation mechanism; the
-   scripts do not call a model. Keep reports on disk and track missing output.
+   scripts do not call a model. Read [delegation](references/delegation.md) for
+   how to start, wait for and close a subagent on OpenCode, Claude Code and
+   Codex. Keep reports on disk and track missing output.
 3. Merge batches, then merge the resulting candidate lists. Use the coverage
    helper to check heading mappings. This check measures report structure, not
    proof that all defects survived merging.

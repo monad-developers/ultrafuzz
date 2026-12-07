@@ -29,7 +29,8 @@ Tools leave files in a profile directory: Python writes `__pycache__` directorie
 
 - The prompt of a run is a heading, the run context as JSON, the working rules, and the body of `prompt.mdx`.
 - MDX is a distribution format here, not a template language. The body is trimmed and copied as text. Nothing in it is evaluated or replaced.
-- The run context names the repository, the commit, the scope, the paths of the run, the time, a suggested fuzzing budget and the inputs. The scope of a repository without one is the text `Entire supplied repository`. An input without a source run has no `source_run` key.
+- The run context names the repository, the commit, the scope, the paths of the run, the time, a suggested fuzzing budget, the inputs, and then the harness, the model and the effort of the run. The scope of a repository without one is the text `Entire supplied repository`. An input without a source run has no `source_run` key.
+- `harness` and `model` are the values of the run record, so the model is the text that the configuration or the launch gave. A run without an effort has no `effort` key: the harness then uses its own default, and no text stands for it. A profile whose workflow starts subagents reads these three values to tell each subagent what runs it.
 - The suggested fuzzing budget is a third of the time of the harness, at most four hours and at least one second.
 - `renderPrompt` reads `prompt.mdx` when it is called. A prompt file that is edited between staging and rendering gives a prompt that does not match the digest of the run.
 - A profile with `requires_properties` needs an input with the name `properties`.

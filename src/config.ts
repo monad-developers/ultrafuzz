@@ -26,13 +26,13 @@ const template = `# Ultrafuzz ${VERSION} — global configuration
 executor = "docker" # "docker" or "modal". Pass --executor at launch to override it for one run.
 harness = "opencode"
 model = "" # Set an OpenRouter model ID, or pass --model at launch.
-audit_profile = "v2/property-specification-collaborative"
+audit_profile = "v2/pareto" # The default profile. "ultrafuzz profiles" lists the others.
 # effort = "high"
 
 # Runs on the local Docker Engine. No cloud account is needed.
 [docker]
-cpu = 4
-memory_mib = 8192
+cpu = 8
+memory_mib = 65536
 timeout_seconds = 21600
 # image = "ultrafuzz-worker:0.2.0"
 
@@ -42,9 +42,9 @@ timeout_seconds = 21600
 # A run on Modal gets 86100 seconds at most; a larger timeout_seconds is lowered to that.
 [modal]
 app = "ultrafuzz"
-cpu = 4
-memory_mib = 8192
-timeout_seconds = 21600
+cpu = 8
+memory_mib = 65536
+timeout_seconds = 86100
 # environment = "main"
 # image = "your-registry/ultrafuzz:0.2.0"
 

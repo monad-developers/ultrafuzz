@@ -3,12 +3,14 @@ import { expect } from "bun:test"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { Effect, FileSystem } from "effect"
+import { parse as parseToml } from "smol-toml"
 import { adapterOf } from "../src/harness-adapters"
 import { harnessCommand, harnessUser, WorkerEnvironment } from "../src/harnesses"
-import { HARNESSES } from "../src/types"
+import { type Harness, HARNESSES } from "../src/types"
 import * as it from "./support/effect"
 import { withEnvironment } from "./support/host-tools"
 import { preparedHarness, stagedJob } from "./support/worker"
+import { bundledProfiles, catalogAt } from "./support/workspace"
 
 const live = it.liveLayer(BunFileSystem.layer)
 
@@ -138,4 +140,52 @@ live("a profile config fragment wins over the generated configuration, as docs/p
       permission: "allow",
       provider: { openrouter: { options: { baseURL: "https://example.invalid/v1", apiKey: "{env:OPENROUTER_API_KEY}" } } }
     })
+  }))
+
+const stagedWithPareto = Effect.fn("stagedWithPareto")(function*(harness: Harness) {
+  const fs = yield* FileSystem.FileSystem
+  const staged = yield* stagedJob(harness)
+  const catalog = yield* catalogAt(bundledProfiles)
+  yield* fs.remove(staged.job.profile_dir, { recursive: true })
+  yield* catalog.stage(yield* catalog.load("v2/pareto", harness), staged.job.profile_dir)
+  return staged
+})
+
+live("the bundled Pareto profile gives Claude Code its four subagent flags in the environment and the two Bash time limits in the settings, beside the generated values", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const context = yield* preparedHarness(yield* stagedWithPareto("claude-code"), "secret")
+    expect(Object.entries(context.env).filter(([name]) => name.startsWith("CLAUDE_CODE_"))).toEqual([
+      ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1"],
+      ["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"],
+      ["CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH", "1"],
+      ["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS", "20"],
+      ["CLAUDE_CODE_FORK_SUBAGENT", "0"]
+    ])
+    expect(context.env).toMatchObject({ CLAUDE_CONFIG_DIR: context.nativeHome, ANTHROPIC_AUTH_TOKEN: "secret", ANTHROPIC_BASE_URL: "https://openrouter.ai/api" })
+    const settings = { permissions: { defaultMode: "bypassPermissions" }, env: { BASH_DEFAULT_TIMEOUT_MS: "1800000", BASH_MAX_TIMEOUT_MS: "7200000" } }
+    expect(yield* fs.readFileString(context.configPath)).toBe(`${JSON.stringify(settings, null, 2)}\n`)
+    expect(context.configPath).toBe(join(context.nativeHome, "settings.json"))
+  }))
+
+live("the bundled Pareto profile gives Codex 20 agent threads, one level of agents and the multi-agent feature in config.toml, beside every generated key, and no agent role file", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const staged = yield* stagedWithPareto("codex")
+    const context = yield* preparedHarness(staged, "secret")
+    expect({ ...parseToml(yield* fs.readFileString(context.configPath)) }).toEqual({
+      model: "vendor/model",
+      model_provider: "openrouter",
+      approval_policy: "never",
+      sandbox_mode: "danger-full-access",
+      project_doc_max_bytes: 0,
+      check_for_update_on_startup: false,
+      model_providers: { openrouter: { name: "OpenRouter", base_url: "https://openrouter.ai/api/v1", env_key: "OPENROUTER_API_KEY", wire_api: "responses" } },
+      projects: { [resolve(staged.job.workspace)]: { trust_level: "untrusted" } },
+      shell_environment_policy: { exclude: ["OPENROUTER_API_KEY"] },
+      features: { multi_agent: true },
+      agents: { max_threads: 20, max_depth: 1 }
+    })
+    expect((yield* namesBelow(context.nativeHome)).filter((name) => name.startsWith("agents"))).toEqual([])
+    expect(context.env["CODEX_HOME"]).toBe(context.nativeHome)
   }))

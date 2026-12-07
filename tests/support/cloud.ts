@@ -261,6 +261,7 @@ interface WorkspaceOptions {
   readonly tables?: string
   readonly results?: "configured" | "none"
   readonly keyVariable?: string
+  readonly config?: "of-the-test" | "of-init"
 }
 
 export const configOf = (source: string, options: WorkspaceOptions = {}): string =>
@@ -271,6 +272,9 @@ export const configOf = (source: string, options: WorkspaceOptions = {}): string
     `[repositories.example]\nurl=${JSON.stringify(source)}\n`,
     options.results === "none" ? "" : 'results_repository="owner/private-results"\n'
   ].join("")
+
+const templateWith = (template: string, source: string): string =>
+  `${template.replace('model = ""', 'model = "provider/example"')}\n[repositories.example]\nurl = ${JSON.stringify(source)}\n`
 
 export const workspaceWithSource = Effect.fn("workspaceWithSource")(function*(options: WorkspaceOptions = {}) {
   const fs = yield* FileSystem.FileSystem
@@ -284,7 +288,8 @@ export const workspaceWithSource = Effect.fn("workspaceWithSource")(function*(op
   yield* fs.writeFileString(join(source, "contract.sol"), "contract Example {}\n")
   yield* committed(source, "fixture")
   yield* (yield* workspaceAt(home)).init
-  yield* fs.writeFileString(join(home, "ultrafuzz.toml"), configOf(source, options))
+  const file = join(home, "ultrafuzz.toml")
+  yield* fs.writeFileString(file, options.config === "of-init" ? templateWith(yield* fs.readFileString(file), source) : configOf(source, options))
   return { root, home, source }
 })
 
