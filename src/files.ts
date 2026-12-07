@@ -113,6 +113,7 @@ export const regularFileHeldOpen = Effect.fn("Files.regularFileHeldOpen")(functi
 
 const NEW_FILE_ITSELF = constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW
 const PERMISSION_BITS = 0o7777
+const ACCESS_BITS_ONLY = 0o777
 
 interface NewFile {
   readonly content: Uint8Array
@@ -121,8 +122,8 @@ interface NewFile {
 
 const filledThroughItsHandle = async (handle: FileHandle, file: NewFile): Promise<void> => {
   await handle.writeFile(file.content)
-  await handle.chown(file.like.uid, file.like.gid).catch(() => undefined)
-  await handle.chmod(file.like.mode & PERMISSION_BITS)
+  const kept = await handle.chown(file.like.uid, file.like.gid).then(() => PERMISSION_BITS, () => ACCESS_BITS_ONLY)
+  await handle.chmod(file.like.mode & kept)
 }
 
 export const newFileWithOwnerAndMode = Effect.fn("Files.newFileWithOwnerAndMode")((path: string, file: NewFile) =>
