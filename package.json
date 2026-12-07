@@ -15,6 +15,7 @@
     "test": "bun test",
     "test:docker": "ULTRAFUZZ_DOCKER_TEST=1 bun test ./tests/docker.integration.test.ts --timeout 1800000",
     "test:modal": "ULTRAFUZZ_MODAL_TEST=1 bun test ./tests/modal.integration.test.ts --timeout 1800000",
+    "test:on-base": "bun scripts/new-tests-on-base.ts",
     "test:pareto": "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s profiles/v2/pareto/skills/pareto-security-review/tests",
     "lint": "bun scripts/lint.ts",
     "lint:effect": "bun scripts/effect-diagnostics.ts",

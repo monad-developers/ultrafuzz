@@ -17,3 +17,27 @@ jobs:
           printf 'Write it as type(scope)!: subject, with one space after the colon. The scope and the "!" are optional.\n'
           printf 'The types are: %s.\n' "$types" | sed 's/|/, /g'
           exit 1
+  new-tests:
+    name: New tests on the old source
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+      - name: Each new or changed test fails on the source of the base
+        env:
+          PULL_REQUEST_TEXT: ${{ github.event.pull_request.body }}
+        run: |
+          code=0
+          bun scripts/new-tests-on-base.ts HEAD^1 > "$RUNNER_TEMP/new-tests.txt" || code=$?
+          cat "$RUNNER_TEMP/new-tests.txt"
+          { echo '~~~~text'; cat "$RUNNER_TEMP/new-tests.txt"; echo '~~~~'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$code"
