@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { Effect, FileSystem, Layer, type PlatformError, Result } from "effect"
-import { extract, Header, type HeaderData, list } from "tar"
+import { extractSync, Header, type HeaderData, listSync } from "tar"
 import { dockerExecutor } from "../../src/docker"
 import { type DockerAnswer, type DockerArguments, DockerCli, type DockerCliFailure, type DockerCommand } from "../../src/docker-cli"
 import { PackageRoot, storedRunRecord } from "../../src/executor"
@@ -167,8 +167,8 @@ const fakeDocker = Effect.gen(function*() {
     const archive = fileOfStdin(command)
     const local = yield* fs.makeTempDirectory({ directory: unpacked })
     const owners = new Set<string>()
-    list({ file: archive, sync: true, onReadEntry: (entry) => owners.add(`${entry.uid ?? 0}:${entry.gid ?? 0}`) })
-    extract({ file: archive, cwd: local, sync: true })
+    listSync({ file: archive, onEntry: (entry) => owners.add(`${entry.uid ?? 0}:${entry.gid ?? 0}`) })
+    extractSync({ file: archive, cwd: local })
     const job: unknown = JSON.parse((yield* textIfPresent(join(local, "job.json"))) ?? "null")
     uploads.push({
       target: command.args.at(-1) ?? "",

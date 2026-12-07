@@ -28,7 +28,7 @@
     "modal": "0.11.1",
     "proper-lockfile": "4.1.2",
     "smol-toml": "1.9.0",
-    "tar": "7.5.22",
+    "tar": "8.1.4",
     "yaml": "2.8.1"
   },
   "devDependencies": {
