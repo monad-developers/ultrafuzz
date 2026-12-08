@@ -1,6 +1,6 @@
 # Development and tests
 
-This page describes the checks, the layout of the source, the two live tests and the CI workflows.
+This page describes the checks, the layout of the source, the two live tests, the evidence matrix of the real runs and the CI workflows.
 
 ```sh
 bun run check
@@ -280,6 +280,58 @@ PULL_REQUEST_TEXT="$(cat pull-request.md)" bun run test:on-base origin/release/v
 - A run that is interrupted leaves its copy in the temporary directory.
 
 **In CI.** The job `new-tests` of the `Pull request` workflow runs the check for every pull request. GitHub checks out the merge commit of the pull request, so the job names its first parent, `HEAD^1`, as the base, and the checkout fetches two commits. The text of the pull request reaches the check as a value of the environment and is never part of the script text. The job prints the report and puts it into the summary of the job. The job has `continue-on-error: true`: when the check fails, the job fails and the workflow run still passes. The job must not be made a required status check in the branch rules, because a required check blocks the merge whatever the workflow says. The workflow also runs when the title or the text of a pull request is edited, so a new mark is read without a new commit. The job may read the repository and has no other permission. It uses the checkout action and the Bun action, as the `Check` workflow does.
+
+## The evidence matrix
+
+[Status](status.md#evidence-matrix) has one section that a script writes: a table that says which combinations of executor, harness, auth mode and profile have a real run. Each other page that speaks about real runs links to that section. The help text, the configuration template and the descriptions of the profiles name no real run: such a sentence goes stale with the next run, and a new description changes the digest of its profile.
+
+**The data file.** `evidence/real-runs.json` holds one record for each real run. The file is in the repository and not in the npm package. `RealRun` in `scripts/real-runs.ts` is the Schema of a record. A record has these fields and no other:
+
+| Field | Value |
+|---|---|
+| `date` | The day on which the run started, as the record writes it (UTC). |
+| `executor` | `docker` or `modal`. |
+| `harness`, `provider`, `auth` | The model route of the run ([Model routes](config.md#model-routes)). |
+| `profile` | The name of the profile. |
+| `target` | The alias of the audited repository on [Example launches](examples.md). |
+| `status` | `succeeded` for a run that left a report that is not empty, and `failed` for every other run. |
+| `end` | How the harness ended: `completed`, `error`, `timeout`, `cancelled` or `lost`. |
+| `build_commit` | The commit of the build that made the run, or `null`. |
+
+The repository is public. So the file holds no run ID, no label, no model, no effort, no usage, no cost, no input and nothing of a report, and it names no repository but the three examples.
+
+**Add a run.** One command makes the record of a run, appends it to the file and writes the section of the status page again:
+
+```sh
+bun dist/cli.js status RUN_ID --json | bun run evidence:add -
+```
+
+The argument is `-` for the JSON output of `status` on the standard input, or the path of the `run.json` of a workspace: `bun run evidence:add ~/.ultrafuzz/runs/RUN_ID/run.json`. The script reads only the keys of the run record that give the fields above. It appends nothing, and changes no file, in these cases:
+
+- The run has not finished.
+- The repository of the run is not one of the example targets. The script compares the GitHub owner and name of the record with the `url` of each entry of the configuration block on [Example launches](examples.md).
+- No launch of this tree accepts the combination of the run. An example is a run of Codex through OpenRouter, which an earlier commit of this release offered.
+- The record names no auth mode, and its harness has more than one. Such a record is from before the model routes. For OpenCode, which has one route, the script takes that route.
+- The file holds an equal record. The file has no run ID, so the script cannot tell a second run from the same run. Add `--again` when it is a second run.
+
+`build_commit` comes from `ultrafuzz_build` of the record ([Run record](internals/run-record.md#the-build-of-ultrafuzz)). It is the commit when the command line is a bundle from a clean tree, and the worker, when the record names it, is a bundle from a clean tree of the same commit. In every other case it is `null`.
+
+A failed run is added in the same way. The table counts it apart, as a run without a report, and it does not raise the level of a row.
+
+After you add a run, read the list [Not proven](status.md#not-proven) and each sentence that links to the section. A new run can make one of them untrue, and no check reads these sentences:
+
+```sh
+grep -rn "status.md#evidence-matrix" README.md docs
+```
+
+**The section.** `bun run evidence:page` writes the section again from the file, for example after a change of the profiles or of the routes. The section starts below the line `## Evidence matrix` and ends above the next line that starts with `## `. The lint refuses an HTML comment, so these two headings are the markers, and the script replaces every line between them. The first lines of the section say that a script writes it.
+
+- The rows come from the code. A row is one executor of the list of executors, one route that `routeOf` gives for a harness of `HARNESSES` and an auth mode of `AUTH_MODES`, and one profile of `profiles/` that is available and lists that harness.
+- The columns "Real runs with a report", "Targets" and "Last real run" come from the records of the row whose `status` is `succeeded`.
+- The column "Evidence" is one of four fixed levels, which the section explains. The script computes the level from the records alone: a real run of the row, of the same route on the same executor with another profile, of the same route on another executor, or none.
+- The table has no column for what a test covers. The routes that the Docker integration test and the Modal integration test run are written inside those two tests, and no data that a check can read holds them. A cell that a person writes goes stale, so the column is left out. [Status](status.md#what-the-tests-cover) lists what the tests cover.
+
+**The test.** `tests/evidence-matrix.test.ts` is part of `bun run check`. It fails in these cases: the file does not decode, or holds a key that is no field; the text of the file is not the text that the script writes for its records; a record names a combination that no launch accepts, or a target that is no alias of the examples page; and the section of the status page is not the text that the script writes for the file.
 
 ## CI
 

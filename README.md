@@ -8,7 +8,7 @@ Ultrafuzz starts one security audit from one prompt and brings the agent's `repo
 
 > **Experimental release (`0.2.0-experimental`)**
 >
-> This release has no compatibility with v0.1. Real runs have completed only with OpenCode on Modal. No test calls a model. Expect failures, and expect the interface to change. See [Status](docs/status.md).
+> This release has no compatibility with v0.1. The [evidence matrix](docs/status.md#evidence-matrix) lists the real runs for each executor, harness, auth mode and profile. No real run has completed on Docker, which the steps below use. No test calls a model. Expect failures, and expect the interface to change. See [Status](docs/status.md).
 
 > **Security note**
 >

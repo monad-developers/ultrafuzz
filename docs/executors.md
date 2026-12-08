@@ -42,7 +42,7 @@ A custom image must provide `sh`, `mkdir`, `cp`, `touch`, `sync` at `/usr/bin/sy
 
 Select Modal with `executor = "modal"` under `[defaults]`, or with `--executor modal` for one run. The host needs Modal credentials and a `[modal]` table. It needs no Docker.
 
-**What is tested.** The live test with a stub harness (`bun run test:modal`, see [Development and tests](development.md)) passes on a real Modal account. Five real runs with OpenCode have completed on Modal: three of `v2/pareto`, one of `v2/property-specification-collaborative` and one of `v2/stateful-fuzzing`. `ultrafuzz watch` collected each report. Those runs used a worker from an earlier commit of this release.
+**What is tested.** The live test with a stub harness (`bun run test:modal`, see [Development and tests](development.md)) has passed on a real Modal account, but not with the cases that later changes added ([Status](status.md#not-proven)). The [evidence matrix](status.md#evidence-matrix) lists the real runs: each of them was on Modal. `ultrafuzz watch` collected each report. Those runs used a worker from an earlier commit of this release.
 
 **Credentials.** Ultrafuzz uses the Modal client library. The library reads `MODAL_TOKEN_ID` and `MODAL_TOKEN_SECRET` from the environment. Without them it reads the profile file `~/.modal.toml`, which `modal token new` of the Modal command line writes. `MODAL_ENVIRONMENT` selects the Modal environment. `environment` in the `[modal]` table, when set, is used instead of it. A launch checks for credentials before it builds the image and before it clones the source. The credentials stay on the host.
 

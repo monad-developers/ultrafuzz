@@ -255,7 +255,7 @@ live("the version is an experimental semver that matches package.json, and the h
     expect(version).toMatch(/^\d+\.\d+\.\d+-experimental$/)
     const help = (yield* cli("--help")).out
     expect(help).toContain(`ultrafuzz ${version}`)
-    expect(help).toContain("Experimental release")
+    expect(help).not.toMatch(/(live|real) run/i)
   }))
 
 live("docs/cli.md has a table row for every command and, for every flag of the command tree, its own table row or a place in the list of global options", () =>

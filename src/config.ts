@@ -20,7 +20,6 @@ const AUDIT_PROFILE_WHEN_OMITTED = "v2/pareto"
 const RETENTION_DAYS_WHEN_OMITTED = 7
 
 const template = `# Ultrafuzz ${VERSION} — global configuration
-# Experimental release: live runs have completed only with OpenCode on Modal.
 # Credentials remain in environment variables, never in this file.
 
 [defaults]

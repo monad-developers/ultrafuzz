@@ -19,7 +19,7 @@ import { VERSION } from "./types"
 
 const commandTree = Command.make("ultrafuzz").pipe(
   Command.withDescription(
-    `ultrafuzz ${VERSION}: prompt-driven audits on Docker or Modal. Experimental release: live runs have completed only with OpenCode on Modal. The report of a run is collected to this machine: status, wait, watch, collect and list print its path.`
+    `ultrafuzz ${VERSION}: prompt-driven audits on Docker or Modal. The report of a run is collected to this machine: status, wait, watch, collect and list print its path.`
   ),
   Command.withSubcommands([init, launch, list, status, wait, watch, collect, publish, cancel, recover, cleanup, profiles]),
   Command.withGlobalFlags([Version, Help, Home, Json])

@@ -44,9 +44,9 @@ const catalogWith = Effect.fn("catalogWith")(function*(files: Readonly<Record<st
 })
 
 const goldenDigests = [
-  ["v2/pareto", "a3fb1a7aee9e0cf4a024355ac7ac723f85de7cb1af54a607132f5aa209e1459b"],
-  ["v2/property-specification-collaborative", "6c622cdd570447f323930a7d4338fc6d9b7c8853efcab879d468b17d0f3f6773"],
-  ["v2/stateful-fuzzing", "ec46e3bb36f5af729f1db70280c1bd476097bd59166db66d9b3c3452c2fbbff8"]
+  ["v2/pareto", "92cee0ed9e1bc205f4011d023f67baa57b2d4562dc3436b7ec933a9c0959cdb6"],
+  ["v2/property-specification-collaborative", "d40e4669358c769a95944b17e095d8ee0fab3bedde77f20e7aff2a4a69fedef8"],
+  ["v2/stateful-fuzzing", "1a9c3646f5980aca46f6f64e64a8e72ac553c9153bfce8abc532c9788b65bb15"]
 ] as const
 
 const goldenPrompts = [

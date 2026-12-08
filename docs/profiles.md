@@ -8,7 +8,7 @@ This page lists the three bundled profiles and describes their inputs and their 
 | `v2/property-specification-collaborative` | Eight lenses each write a property catalog and share one log file. A fan-in merges the catalogs into `report.md` with stable IDs (`P-001`, ...). Work in progress. | `claude-code`, `opencode`, `codex` | The source. Optional offline copies of the pinned references. |
 | `v2/stateful-fuzzing` | Implements the supplied properties and runs a bounded stateful fuzzing campaign. | `claude-code`, `opencode`, `codex` | The source and a properties report (`--properties`, required). |
 
-Each profile has completed a live run on this runner, on Modal with OpenCode: `v2/pareto` three, and the other two profiles one each. In that test the stateful-fuzzing run used the report of the property-specification run as its input. No profile has completed a live run with Codex or Claude Code. The only deliverable of each profile is `report.md`. A launch with a harness that the profile does not list fails before execution.
+The [evidence matrix](status.md#evidence-matrix) lists the real runs of each profile with each harness. Each real `v2/stateful-fuzzing` run there took its properties from the real `v2/property-specification-collaborative` run with the same harness on the same target. The only deliverable of each profile is `report.md`. A launch with a harness that the profile does not list fails before execution.
 
 **Property specification.** Each lens studies one or two external references, pinned by repository and commit. The profile does not contain their text. A lens downloads them during the run. To supply one offline, pass a snapshot of its repository as an input with the reference ID as its name, for example `--input reference-properties-crytic=./crytic-properties`. The IDs are in `skills/property-specification-collaborative/references.md` in the profile. When the harness can start subagents, the lenses run as subagents in two groups of four. Otherwise they run one after another in the same session. For Claude Code the profile sets `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` to `1` in `config/claude-code.env.json`, so that the lens subagents run in the foreground and the lead session does not end before the lenses finish.
 
@@ -37,7 +37,7 @@ The run records the package version, the profile name and a digest of the instal
 
 ## Pareto v2 (work in progress)
 
-`v2/pareto` is the default profile, and the template that `init` writes names it. It is set up for OpenCode, Codex and Claude Code. **Three live runs of this profile have completed on this runner, all with OpenCode and the model `deepseek/deepseek-v4.1-flash-1017`, on Modal with `cpu = 8`: one on a Foundry project, one on a Hardhat project and one on a Vyper project. No live run of this profile has completed with Codex or Claude Code: for these two harnesses the tests check only that the profile loads and that its configuration is written. Expect failures.**
+`v2/pareto` is the default profile, and the template that `init` writes names it. It is set up for OpenCode, Codex and Claude Code. **The [evidence matrix](status.md#evidence-matrix) lists the real runs of this profile with each harness. The matrix counts the real runs that ended with a report. It does not show how the coordinating session delegated: see [Not proven](status.md#not-proven). The three runs with OpenCode that ended with a report used the model `deepseek/deepseek-v4.1-flash-1017`, on Modal with `cpu = 8`. For Codex and Claude Code the tests check only that the profile loads and that its configuration is written. Expect failures.**
 
 The profile contains the Pareto v2 workflow from [Can open-weight models achieve frontier security performance?](https://www.monad.xyz/blog/can-open-weight-models-achieve-frontier-security-performance):
 
@@ -87,7 +87,7 @@ The workflow asks for maximum reasoning effort. `max` is the value that the Open
 
 A run on Codex with an API key records its tokens and a cost estimate from list prices, whatever the profile, when the price table has its model: see [Result package](results.md#the-cost-of-a-run).
 
-The workflow requests 16 CPUs, 64 GiB of memory and a 24-hour limit. A profile cannot change the resources of a run: they come from the table of the executor in `~/.ultrafuzz/ultrafuzz.toml`. The template that `init` writes has the resources of the three completed runs, 8 CPUs and 65,536 MiB, in both tables. The Docker host must have that many CPUs and that much memory, or the launch fails: lower the two values in the `[docker]` table for a smaller machine. On Modal the longest run is 86,100 seconds, which is five minutes less than 24 hours, and the template sets it. The `[docker]` table of the template keeps a limit of 21,600 seconds (6 hours). Raise it for a full review:
+The workflow requests 16 CPUs, 64 GiB of memory and a 24-hour limit. A profile cannot change the resources of a run: they come from the table of the executor in `~/.ultrafuzz/ultrafuzz.toml`. The template that `init` writes has the resources of the three `v2/pareto` runs with OpenCode that ended with a report, 8 CPUs and 65,536 MiB, in both tables. The Docker host must have that many CPUs and that much memory, or the launch fails: lower the two values in the `[docker]` table for a smaller machine. On Modal the longest run is 86,100 seconds, which is five minutes less than 24 hours, and the template sets it. The `[docker]` table of the template keeps a limit of 21,600 seconds (6 hours). Raise it for a full review:
 
 ```toml
 [docker]
@@ -97,7 +97,7 @@ timeout_seconds = 86400
 
 [modal]
 app = "ultrafuzz"
-cpu = 8 # Modal bills this as physical cores. The completed runs used 8.
+cpu = 8 # Modal bills this as physical cores. The Pareto runs with OpenCode that ended with a report used 8.
 memory_mib = 65536
 timeout_seconds = 86100 # The longest run on Modal. A larger value is lowered to this.
 ```

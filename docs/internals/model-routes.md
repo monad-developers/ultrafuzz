@@ -47,7 +47,7 @@ A model route is a harness with the provider of its models and an auth mode. `sr
 - In Claude Code, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_API_KEY` rank above `CLAUDE_CODE_OAUTH_TOKEN`. The harness gets only the variable of the row, so both are absent on this route ([Worker](worker.md)).
 - The bare mode of Claude Code does not read `CLAUDE_CODE_OAUTH_TOKEN`. The arguments of the adapter do not have `--bare`. Anthropic states that the bare mode becomes the default of `--print` in a later release, so a newer pin of Claude Code can need a change of the arguments.
 - The usage of a run on this row keeps the figure of Claude Code in `cost_usd`, and when Claude Code printed a result line, its provenance starts with the sentence that it is a token-price estimate and no charge. A figure of zero is recorded as `null`. A run without a result line has the cost `null` and the provenance `unavailable` ([Worker](worker.md#sessions-and-usage)).
-- No real run has used this row ([Status](../status.md)).
+- No real run has used this row ([Status](../status.md#evidence-matrix)).
 
 ## The ChatGPT subscription row
 
@@ -58,7 +58,7 @@ A model route is a harness with the provider of its models and an auth mode. `sr
 - The host file is opened for reading only. Nothing writes it, and a copy that a worker changed is never brought back.
 - The worker turns the variable into the file and gives the harness no credential variable ([Worker](worker.md)). The adapter of Codex adds `forced_login_method = "chatgpt"` for the auth mode `subscription`, so a key in the file or the environment cannot change the way Codex signs in.
 - The usage of a run on this row has the cost `null` and a provenance that starts with `ChatGPT subscription; no charge per token;` ([Worker](worker.md#sessions-and-usage)).
-- No real run has used this row, and no test reads a real login ([Status](../status.md)).
+- No real run has used this row, and no test reads a real login ([Status](../status.md#evidence-matrix)).
 
 ## Outside the table
 

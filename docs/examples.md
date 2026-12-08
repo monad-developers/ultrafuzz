@@ -1,6 +1,6 @@
 # Example launches
 
-These are three small public repositories: one Foundry project, one Hardhat project and one Vyper project. The commands below are correct for the code. Three `v2/pareto` runs have completed on these repositories (see [Pareto v2](profiles.md#pareto-v2-work-in-progress)). One `v2/property-specification-collaborative` run and one `v2/stateful-fuzzing` run have completed on the Foundry project. All five runs were on Modal with OpenCode. No property-specification or stateful-fuzzing run has completed on the Hardhat or the Vyper project. No run has completed on Docker, which the commands below use by default, or with Claude Code or Codex.
+These are three small public repositories: one Foundry project, one Hardhat project and one Vyper project. The commands below are correct for the code. The [evidence matrix](status.md#evidence-matrix) lists the real runs on these repositories, with the executor, the harness, the auth mode and the profile of each. The matrix names a repository by its alias below. No real run has completed on Docker, which the commands below use by default.
 
 Each entry pins the commit to audit with `revision`. Without `revision`, the runner clones the default branch. The run record shows the commit in both cases. Add the three repositories to `~/.ultrafuzz/ultrafuzz.toml`:
 
