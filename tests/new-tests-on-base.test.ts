@@ -451,7 +451,8 @@ live("the check changes nothing in the repository, also when it starts in a dire
     expect(fromBelow).toEqual(fromTheRoot)
     expect(yield* git(repository.root, ["status", "--porcelain", "--ignored"])).toBe(before)
     expect(before).toBe("")
-    expect(yield* git(repository.root, ["worktree", "list"])).toBe(`${repository.root}  ${repository.head} [main]`)
+    const worktrees = (yield* git(repository.root, ["worktree", "list", "--porcelain"])).split("\n").filter((line) => line.startsWith("worktree "))
+    expect(worktrees).toEqual([`worktree ${repository.root}`])
     expect(yield* fs.readDirectory(temporary)).toEqual([])
   }), SLOW)
 
