@@ -257,6 +257,37 @@ live("a Codex session file without a token record counts by its last running tot
     ])
   }), 60_000)
 
+live("a Codex session file whose running total does not report the cache writes does not take the cache writes that the responses of another file report out of the estimate", () =>
+  Effect.gen(function*() {
+    const totalWithoutWrites = {
+      timestamp: STAMP,
+      type: "event_msg",
+      payload: { type: "token_count", info: { total_token_usage: { input_tokens: 1_000_000, cached_input_tokens: 600_000, output_tokens: 50_000, reasoning_output_tokens: 5000 } } }
+    }
+    const staged = yield* codexRunWith("api-key", {
+      "rollout-records.jsonl": [sessionMeta("0199c0de-0000-7000-8000-00000000e902"), responseRecord("resp_lead_1", firstAlone)],
+      "rollout-totals.jsonl": [sessionMeta("0199c0de-0000-7000-8000-00000000e903"), totalWithoutWrites]
+    })
+    yield* withModel(staged, "gpt-5.6-luna")
+    const record = yield* workerOn(staged)
+    const byHand = (500_000 * 0.2 + 600_000 * 0.02 + 900_000 * 0.25 + 100_000 * 1.2) / 1_000_000
+    expect(byHand).toBe(0.457)
+    expect([record.usage.cache_write_input_tokens, record.usage.cost_usd]).toEqual([null, 0.457])
+    const usage = {
+      input_tokens: 2_000_000,
+      uncached_input_tokens: 500_000,
+      cached_input_tokens: 600_000,
+      cache_write_input_tokens: null,
+      output_tokens: 100_000,
+      reasoning_output_tokens: 15_000,
+      cost_usd: 0.457,
+      cost_provenance:
+        `${PRICES_READ}; Codex native response tokens at the prices of gpt-5.6-luna, cache writes at the lowest listed cache-write price where a response reports them and at the input price where it does not`
+    }
+    expect(record.usage).toEqual(usage)
+    yield* expectTheSameUsageInEveryFile(staged, usage)
+  }), 20_000)
+
 const CLAUDE_LEAD = "c1a0de00-0000-4000-8000-0000000c0de2"
 const CLAUDE_OTHER = "c1a0de00-0000-4000-8000-0000000c0de3"
 
