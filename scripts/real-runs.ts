@@ -18,8 +18,13 @@ const LENGTH_OF_A_DAY = "2026-01-01".length
 const HEADING_OF_A_SECTION = /^## /
 const TOML_BLOCK = /```toml\n([\s\S]*?)\n```/
 
+const isADayOfTheCalendar = (text: string): boolean => {
+  const time = Date.parse(`${text}T00:00:00Z`)
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(text)
+}
+
 export const RealRun = Schema.Struct({
-  date: Schema.String.check(Schema.isPattern(DAY)),
+  date: Schema.String.check(Schema.isPattern(DAY)).check(Schema.makeFilter(isADayOfTheCalendar)),
   executor: ExecutorName,
   harness: Harness,
   provider: Schema.Literals(PROVIDERS),
