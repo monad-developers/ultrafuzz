@@ -1,0 +1,17 @@
+#!/bin/sh
+if [ "$1" = "--version" ]; then echo "0.0.0-test"; exit 0; fi
+[ "$1" = "--print" ] || exit 2
+cat > /dev/null
+raw="$HOME/../../outputs/raw"
+session="c1a0de00-0000-4000-8000-0000000c0de2"
+echo '{"type":"system","session_id":"'"$session"'"}'
+{
+  echo "# Route report"
+  echo
+  echo "Harness: claude-code"
+  echo "Credential variables: $(env | cut -d= -f1 | grep -E 'API_KEY|TOKEN|SECRET|AUTH' | sort | tr '\n' ' ' | sed 's/ $//')"
+  echo "Length of the key: $(printf '%s' "${ANTHROPIC_API_KEY:-$CLAUDE_CODE_OAUTH_TOKEN}" | wc -c | tr -d ' ')"
+  echo "Base address: ${ANTHROPIC_BASE_URL:-none}"
+  echo "Arguments: $*"
+} > "$raw/report.md"
+echo '{"type":"result","session_id":"'"$session"'","total_cost_usd":0.5,"usage":{"input_tokens":6,"output_tokens":3}}'

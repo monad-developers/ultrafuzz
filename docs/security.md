@@ -1,280 +1,68 @@
-# Ultrafuzz Security Posture
+# Security
 
-## Reporting a Vulnerability
+This page describes which credentials enter the worker and what the runner limits. It also links the security notes of the other pages.
 
-Report suspected vulnerabilities privately to
-[security@monad.foundation](mailto:security@monad.foundation). See the
-[Security Policy](../SECURITY.md) for reporting guidance.
+## Credentials and limits
 
-## Before You Run
+Only the credential of the model route of the run enters the worker, under one variable: `OPENROUTER_API_KEY` for a run with OpenCode, `CODEX_API_KEY` (the OpenAI API key) for a run with Codex, and `ANTHROPIC_API_KEY` for a run with Claude Code. A run with Claude Code on a Claude subscription gets the token as `CLAUDE_CODE_OAUTH_TOKEN` and no API key. A run with Codex on a ChatGPT subscription gets a copy of the login file of the Codex CLI: the worker gets its text as `ULTRAFUZZ_CODEX_AUTH_JSON`, and the harness gets it as the file `auth.json` in its home and gets no credential variable. The keys of the other providers and the credential of the other auth mode stay on the host, also when the configuration names them. The harness gets a new environment with this one credential, and it inherits no other credential from the worker. GitHub and Modal credentials stay on the host. The host clones the source and sends a snapshot to the worker. The snapshot is the tree of the commit without each file and directory that has one of these names, at any depth: `.git`, `.git-credentials`, `.netrc`, `.ssh`, `.aws`, `.env`, `.npmrc`, `.pypirc`, `.cache`, `.npm`, `node_modules`, `__pycache__` and `.pytest_cache`. These are names of credential stores and caches. A path with such a name is left out also when the commit tracks it, so a build that needs it (for example a tracked `.npmrc`) can fail or change in the worker. `launch` writes one line to standard error when it left out a tracked path, and the run record lists the paths in `omitted` with the prefix `source/` (50 at most, then a count). A tracked link to such a name is kept; it has no target until the run makes one. A launch fails, and names the link, when a tracked link is absolute, points out of the tree or points into `.git`. The same names are left out of each `--input`; there a link to such a name is refused. A public target needs no login. A private GitHub target over HTTPS uses the credentials of the GitHub CLI, so run `gh auth login` on the host first.
 
-> **Security note**
->
-> We strongly recommend running Ultrafuzz only on ephemeral, isolated virtual
-> machines that can be safely discarded after use. Agents run in an
-> unrestricted, skip-permissions workflow, which means they may unintentionally
-> install or access dangerous tooling or sensitive credentials. Prompts, model
-> choices, and target behavior can influence the actions agents take on the host
-> and may result in unintended or destructive consequences. Do not run Ultrafuzz
-> on a developer workstation, persistent environment, or any machine containing
-> valuable data or credentials. Ultrafuzz is still under active development and
-> has not necessarily undergone a complete security audit. Its implementation may
-> contain unknown or undiscovered vulnerabilities.
+Ultrafuzz enforces timeouts. It does not enforce a spending limit and does not watch the cost of a run. So use a key that has a spending limit at the provider. This holds for an OpenRouter key, an OpenAI key and an Anthropic key alike. A subscription has no spending limit of this kind: a run uses the allowance of the plan. The cost that a run on a Claude subscription records is an estimate at the token prices of the API and no charge, and a run on a ChatGPT subscription records no cost. The network of the worker is not restricted.
 
-The rest of this page describes what Ultrafuzz does and does not enforce
-once it is running. None of it substitutes for the host being disposable.
+The configuration file holds the name of the variable of each key and never a key, and the path of the login file of a ChatGPT subscription and never its content. `--key-env` names another variable for one run. The key is not in a command argument, in the run record or in `job.json`.
 
-Ultrafuzz uses a trusted local execution model. Agents run as the project
-configures them, and the product boundary is review of the prompts before
-launch, of the project's prompts before each resume, which applies them to the
-run's unfinished tasks, and of any prompt file you edit in a run, plus explicit
-artifact review before materialization.
+## Audited repositories get no write
 
-Agent adapters are intentionally allowed to use their unrestricted execution
-modes, including `--dangerously-skip-permissions` and
-`--dangerously-bypass-approvals-and-sandbox`. Ultrafuzz does not try to turn
-those modes into a sandbox: an agent may execute commands, read files available
-to the operator, and use the network. Findings whose mitigation requires an OS
-sandbox, approval gate, command allowlist, or egress allowlist are accepted
-threat-model risks.
+The only writes of Ultrafuzz to GitHub are the branch and the pull request of a published run in the results repository. A results repository that is an audited repository is refused: when the configuration is loaded, and again at each publication attempt, before the clone. [Optional GitHub publication](publication.md) has the sentences.
 
-The product still enforces deterministic boundaries around files it writes
-itself:
+The comparison has these limits:
 
-- Project paths must be relative, non-traversing, and non-symlink escapes.
-- Run-state diagnostics, events, and attempt-ledger failures redact known and
-  secret-looking values before persistence. This is a best-effort,
-  defense-in-depth control, not a guarantee that every possible secret format
-  will be recognized.
-- Canonical agent outputs and their companion publications are scanned against
-  maintained secret patterns and exact in-memory run credentials before they
-  are published. A match fails artifact verification without rewriting the
-  agent's immutable bytes; the output must be regenerated without the secret.
-  A JSON publication is also scanned as its decoded strings, so a credential
-  holding a quote, a backslash or a control character, which JSON escapes, is
-  still found. A run credential is also found percent-encoded, with Markdown
-  backslash escapes, or broken across lines; a deliberate encoding such as
-  base64 is not. The run credentials are the values of variables named like
-  credentials, the configured `api_key_env` variables, and the
-  `ULTRAFUZZ_AGENT_ENV_ALLOWLIST` variables recognized as sensitive by name or
-  value. Unrecognized credential formats in ordinary variable names are not
-  included automatically in the exact-value scan.
-  A rejected final-report draft stays unavailable even after the credential
-  that matched it is unset or rotated; generate a fresh report with
-  `ultrafuzz resume <run-id> --retry-failed`. With default best-effort completion,
-  a secret-withheld report does not fail an otherwise successful run;
-  `--require-complete` still fails the run when its report is withheld.
-  Exact-value substring matching ignores credentials shorter than eight
-  characters to avoid rejecting unrelated content on collision-prone values.
-- Materialization requires explicit selected copies and confirmation. Patch
-  artifacts are rejected until safe patch application is implemented, and
-  materialized copies are left as ordinary unstaged working-tree changes.
-- Clean removes only generated `.ultrafuzz/**` selections.
+- It compares GitHub identities, which are the owner and the name of an address of `github.com`. A local path, a `file:` address and an address on another host have no identity and are never equal to a results repository. A local clone of the results repository as `url` is not seen.
+- The audited repository is not looked up on GitHub. The results repository is: a results name that GitHub answers under the name of the source of the run is refused. A `url` that is an old name of the results repository is not seen.
+- At a publication the run record is compared with the source of its own run only. The other audited repositories of the configuration are compared when the configuration is loaded, which every command but `init` does first.
 
-Ultrafuzz does not enforce a deterministic repository mutation policy across
-agent behavior. Instructions not to commit, push, open pull requests, submit
-external findings, stage changes, or merge are expressed in agent prompts and
-depend on user acknowledgement plus the trusted local execution model. Review
-prompts before launch and before a resume, and any prompt file you edit in a
-run, review artifacts before materialization, and use normal repository review
-tools such as `git status` before publishing.
+## Automatic cleanup
 
-Ultrafuzz does not maintain an agent command allowlist, network allowlist, or
-sandbox approval flow. Treat agent execution as trusted local execution, not as
-an isolation boundary.
+Automatic cleanup is off until you say yes to the question of the first `launch` or run `cleanup --timer install` ([Automatic cleanup](executors.md#automatic-cleanup)).
 
-Ultrafuzz does not integrity-check a run's prompt files after launch:
+- **What it may remove.** The timer and the pass of `watch` remove what `cleanup` removes, and nothing else: the container and the volume of a Docker run, and the Volume of a Modal run, for runs in the registry of the workspace that ended longer ago than the retention period. On Docker this also removes the container that holds the key of the run in its environment. A store is removed only when it is still the one that the run made. Local files, published results, the worker image, the Modal app and stores without a local record are never removed. A run that was not collected loses its report.
+- **No credential in a unit.** The service unit holds three paths: the `bun` program, the command-line file and the workspace. It has no `Environment=` line and no token, and Ultrafuzz writes no Modal token to any other file. The timer finds Modal credentials only in `~/.modal.toml`, through the Modal client library. Without them it leaves the Modal runs.
+- **Rights.** The timer is a systemd unit of your user. It runs with your rights and needs no root, and Ultrafuzz does not turn lingering on for your user. The two unit files have the mode 0644 and hold no secret. The file `automatic-cleanup.json` has the mode 0600 and holds the answer, its time and the name of the timer unit.
+- **The program that the timer runs.** The unit names the `bun` program and the command-line file by their paths at the install. Whoever can replace one of these two files decides what the timer runs each hour, as for every program that you start from that checkout.
 
-- each attempt's `artifacts/<attempt-id>/prompt.rendered.md`, which the attempt
-  receives as the file is when it starts;
-- the template copies under `dynamic-prompt-templates/`, from which every
-  prompt rendered after launch, such as a generated child's or the final
-  report's, is rendered;
-- the launch copies under `prompt-snapshots/`, which restore a missing static
-  prompt.
+## Claude subscription token
 
-Nothing compares these files with a launch digest or seals a copy, and the
-digests that name some of them are launch provenance only. Unless
-`run.refresh_prompts_on_resume = false`, each `resume` renders the files of the
-unfinished tasks, and the template copies a later render reads, again from the
-project's current `.ultrafuzz/prompts/**` and packaged built-ins, and keeps
-every file it replaces under `prompt-history/`. The vulnerability-database catalog digest is
-checked only when a prompt is rendered. A process running as the operator,
-including an agent in another task, can therefore change the prompt of a task
-that has not run, in the run's files or in the project's prompts. Nothing flags
-such a change; a resume only lists, in `PROMPTS_REFRESHED` and `refresh.json`,
-the prompts it rendered again. This is within the trusted local execution model
-above: such a process can already change the run's workflow source, which
-native resume runs as it is.
+A run with the auth mode `subscription` uses a token that `claude setup-token` made. Ultrafuzz has no login, makes no token and does not renew or refresh one. It reads the token from the variable that `anthropic.token_env` or `--key-env` names, and from no file: `~/.claude/.credentials.json` is never read and never copied.
 
-## Inference provider data handling
+- The token is long-lived. Anthropic documents a life of one year, and the token works for the account until it ends or is revoked. Whoever has it can use the subscription, so keep it like an API key. The agent in the worker runs with the token in its environment, as it does with an API key.
+- The token is handled like a key: it is in no command argument, not in the run record and not in `job.json`. Its value is replaced in the transcript, the logs, the record and every other output of the run, in the worker. It is replaced again at collection when the host still holds it in a variable that `anthropic.token_env` names, or in a variable whose name holds `TOKEN`, `KEY`, `PASSWORD` or `SECRET`. A variable that only `--key-env` named, with a name without one of these words, is not known at collection. The form `sk-ant-...`, which a token from `claude setup-token` has, is replaced also when the value is not known.
+- Ultrafuzz writes no credential file into the home of Claude Code. The result package leaves out every file with the name of a credential store, also where it otherwise must hold every file: `.credentials.json`, `credentials.json`, `credentials`, `auth.json`, `.env` and its variants, `id_rsa` and `id_ed25519`. Such a file is listed in `omitted` with the reason `credential store excluded`, and the package is still built.
+- The bare mode of Claude Code does not read `CLAUDE_CODE_OAUTH_TOKEN`. The worker does not use that mode. A later version of Claude Code can make it the default of `--print`, and the route would then need a change.
 
-Ultrafuzz sends the target's source code, the rendered prompts, and the
-artifacts agents read and write to the inference providers your configured
-agents call, such as OpenAI, Anthropic, OpenRouter, DeepSeek, or Moonshot, and
-through them to any gateway or upstream model they route to. An eval run on
-Modal also places the target and its run in Modal sandboxes and volumes, and
-`ultrafuzz eval score --llm-judge` sends findings and ground truth to
-`ULTRAFUZZ_EVAL_JUDGE_URL`. Ultrafuzz does not record, restrict, or verify
-where agents send this data. How long each provider retains it, whether it
-trains on it, which region processes it, and whether a data processing
-agreement (DPA) covers it are trust assumptions about the providers you choose. Before you run a campaign on code you cannot
-share, review the data-handling terms of every provider you configure.
+## ChatGPT login file
 
-## Production dependency advisories
+A run of Codex with the auth mode `subscription` uses the login that the Codex CLI keeps on the host, the file that `openai.auth_file` names (`~/.codex/auth.json` is the usual place). Ultrafuzz has no login, and it does not renew or refresh one. A launch reads the file and never writes it, and the run gets a copy.
 
-CI and release validation run `pnpm security:dependency-advisories`. The gate
-enumerates the installed production graph with the repository-pinned pnpm,
-requires exact package versions resolved from `registry.npmjs.org`, and posts
-that bounded inventory directly to the fixed npm advisory bulk endpoint. It
-does not honor a configurable package-registry URL for security decisions. The
-raw response is size-bounded and parsed with the repository's strict JSON
-reader before validating every package, advisory ID, GitHub advisory URL,
-severity, range, CWE, and CVSS field. Aliased dependencies are audited under
-their registry package names. The registry returns one entry per vulnerable
-version range, so entries that share a GHSA for one package are audited as one
-advisory at their highest severity; a registry advisory ID that appears twice
-fails closed. Invalid UTF-8 and unknown, missing, duplicate,
-partial, or error-bearing fields fail closed instead of relying on pnpm
-normalization, which can discard malformed registry records.
+**The risk of this route.** The file holds a refresh token that can be used one time. When Codex in a worker refreshes its copy, the service makes the refresh token invalid everywhere: the login of the operator on the host ends, and so does the copy of every other run. The next Codex command on the host then asks for a new login, and another run that has to refresh fails. Ultrafuzz lowers the chance and does not remove it:
 
-The gate blocks every High or Critical production advisory unless
-`.github/dependency-advisory-exceptions.json` contains a current exception for
-that exact GHSA and package. Enumeration, registry, HTTP, response-size, schema,
-and JSON failures are blocking; an unavailable or malformed registry response
-is never treated as a clean audit. CI and release validation also run the policy
-fixture suite that exercises these fail-closed cases.
+- A launch refuses a login whose last refresh is more than 6 days old. The Codex documentation gives about 8 days as the age at which Codex refreshes, and a run lasts 24 hours at most. Codex also refreshes when the service refuses the access token, at any age. That a run of 24 hours on a copy of at most 6 days never refreshes is not shown by a real run.
+- Runs are detached and can run at the same time, each with its own copy. Two runs on one login are the case that the Codex documentation warns of: "Do not share the same file across concurrent jobs or multiple machines." Ultrafuzz does not stop a second launch.
+- A copy that a worker refreshed is not brought back to the host. The worker removes it.
 
-Exceptions are temporary dispositions, not permanent suppressions. Each entry
-must record the severity, status, review date, expiry, accountable GitHub owner,
-tracking issue, reachability analysis, and rationale. An exception may last at
-most 30 days from `reviewed_on` and is valid through its `expires` date in UTC.
-CI rejects future-dated reviews, expired or overlong exceptions, severity
-mismatches, duplicate entries, unknown fields, and entries for advisories that
-no longer appear. Remove a stale entry in the same change that remediates its
-advisory.
+Where the login is, and for how long:
 
-Allowed statuses are `not-reachable`, `remediation-in-progress`, and
-`risk-accepted`. A renewal requires a new review date and updated evidence in
-the tracking issue. Security owners should fix Critical advisories within seven
-days and High advisories within 30 days; use an exception only when the tracking
-issue documents why that target cannot be met and what compensating controls
-apply.
+- On Docker the text of the login is in the configuration of the container, as the value of `ULTRAFUZZ_CODEX_AUTH_JSON`. Anyone who can use Docker on the machine can read it with `docker inspect` until the container is removed. A finished run keeps its container.
+- On Modal the text is a secret of the sandbox.
+- In the worker the file is `auth.json` in the home of Codex, in the run store, with mode 0600 and the harness user as owner. The agent can read it, as it can read an API key in its environment. The harness does not get the variable.
+- When the harness has ended, the worker reads the file again, takes the token values that it then holds as secret values, and removes it, before it exports the sessions and before it synchronizes the run store. The file is in no directory of the outputs and not in the package. A worker that is killed before that step leaves the file in the run store, on the Modal Volume or the Docker volume, until the store is removed. `cleanup` removes a store only after the retention period, and on its own only when automatic cleanup is on ([Cleanup](executors.md#cleanup)), so remove such a store by hand, as the [Docker](executors.md#docker-default) and [Modal](executors.md#modal) sections show. A copy that the agent itself made elsewhere in its home also stays in the run store. When the file is not where the worker wrote it, because the agent moved it or its directory, the worker does not search for it: the run record lists in `omitted` that the login file may remain in the run store, and the store is to be removed by hand in the same way.
+- When the worker reads the file back, it refuses a path that is no regular file, does not follow a link, does not wait on a named pipe and stops at 64 KiB. Such a path is removed without being read and is listed in `omitted` of the run record.
 
-The committed exception file starts empty. Its canonical field contract and a
-complete example are maintained in the checked-in
-[dependency-advisory exceptions schema](../.github/dependency-advisory-exceptions.schema.json).
-Keep the file's `$schema` reference so editors and reviewers use the same
-contract that the CI policy validates.
+The token values of the login are replaced in the transcript, the logs, the record and every other output of the run, in the worker: the values that the launch handed over from the start, and the values that Codex wrote during the run from the end of the harness on. A token value is a string at any depth of the `tokens` object of the file. A value of fewer than 8 characters is not replaced. They are replaced again at collection while the file on the host still holds them. Tokens that Codex wrote during the run are not known on the host, so they are replaced at collection only where the worker replaced them or where they have the form of a JWT. The worker replaces them in the transcript, the error output and its own log as soon as it has read the file back, whatever time is left. When it cannot replace them in one of these three files, the run record and `run.yml` list that file in `omitted` with the reason `Token values that the harness wrote into its login file may remain: <reason>`, also when the file is in the result package. Its pass over the other outputs can be cut short by a stop or by the time limit: the run record then lists in `omitted` that such values are replaced in those three files only, and a value that the agent copied into another output stays there unless it has the form of a JWT. The result package leaves out every file named `auth.json`.
 
-The inventory also opens installed packages that declare bundled dependencies,
-validates their bounded no-symlink package trees, and submits every exact bundled
-version to the same advisory endpoint. This matters for the private workflow
-controller's pinned npm: pnpm otherwise reports npm as one opaque package and
-omits the packages npm ships inside itself. The lockfile-bound npm patch bundles
-`brace-expansion` 5.0.12, `ip-address` 10.5.0, `tar` 7.5.22, and `undici`
-6.29.1. The `ip-address` and `tar` versions mirror the green npm v11 upstream
-fixes in `npm/cli#9842` and `npm/cli#9872`. No npm release yet bundles the
-`brace-expansion` and `undici` fixes for GHSA-6j4f-fj2g-mc7p,
-GHSA-qhr7-859c-m2p7, GHSA-rfgv-xxqx-mfg5, and GHSA-xjj6-f33q-929c, so the patch carries those
-registry releases, limited to the files npm's own bundling keeps.
-The patch can be removed when an upstream npm release carries those versions;
-the operator npm closure digest and advisory inventory both fail if that
-composition drifts. Pnpm's generated `node_modules/.bin` shims are excluded from
-the private snapshot because they embed installation-specific absolute paths and
-the controller invokes npm's pinned CLI directly; the snapshot test also proves
-that no such shim directory is copied. Socket's duplicate obfuscated-code
-warnings refer to npm's official bundled/minified distribution; no warning is
-suppressed, and registry integrity plus the closure digest cover those bytes.
+## Related notes
 
-The controller's generated `.smithers/package.json` is installed separately by
-npm, so it also pins the fixed MCP SDK, body-parser, DOMPurify, and Zod versions.
-Its fixed resolution cutoff follows those releases. Non-force init upgrades the
-exact prior generated manifest to the new pins while preserving project runs.
-
-## Agent process environment
-
-The workflow controller receives only the active agents' configured API-key
-variables, normal process essentials, and a named allowlist of controller
-variables. There is no wildcard `SMITHERS_*` forwarding. Before each model
-process starts, the generated adapter blanks every inactive built-in or
-dynamically configured provider credential and provider home, then restores
-only that invocation's credential and home. Other host variables are not
-inherited automatically.
-
-`HOME` remains a normal process essential and is intentionally forwarded.
-Subscription-backed CLIs may keep credential-rich state beneath it, and a
-same-UID YOLO agent can read files available to the operator regardless of
-environment filtering. Per-child credential scoping reduces accidental and
-cross-provider disclosure; it is not an OS isolation boundary or a promise that
-subscription credentials are inaccessible to an unrestricted local agent.
-
-Schema-backed tasks also receive a host-managed `ultrafuzz` launcher before
-target-controlled `PATH` entries. The CLI and its complete transitive package
-closure are copied into a run-owned content-addressed, read-only generation;
-the launcher verifies that closure before every invocation, removes ambient Node
-loader/search injection, and rejects ESM or CommonJS modules resolved outside
-it. Module confinement does not prevent the validator from reading the artifact
-or schema paths it was asked to check. Before a schema-backed task's model work,
-its pinned CLI is preflighted with a real fixture and must report the run's
-planned schema bundle, which the host artifact gates and the workflow's verifier
-check the run's artifacts against even after an upgrade changed a schema; the
-validator build it reports is provenance. Every registered schema path is
-checked against its pinned digest. This keeps the producer and host on the same
-contract; it does not turn same-UID local agent execution into an OS security
-boundary.
-
-A task's `.ultrafuzz/schemas` copy is not tamper-evident: every preparation
-rewrites a file that differs from the run's planned bundle, without refusing or
-recording the difference. It is only the agent's view of the schemas. The run's
-own validator rejects a schema file whose bytes are not the planned ones, and
-after an upgrade that changed a schema the engine reads the planned bundle from
-the run's execution snapshot, which the run directory's same-UID trust covers
-like the rest of the run.
-
-The workflow engine is installed by the controller rather than from the target
-repository. At launch, Ultrafuzz verifies the complete closure of its exact npm
-dependency, copies that closure into the target-specific private controller
-directory, and makes every copied directory and file read-only. It checks the
-closure before and after the script-disabled, registry-pinned install and again
-before cache reuse. `resume`, `ps`, the `--refresh-controller` ownership
-inspection, and commands on a run without a sealed runner instead run the
-engine from Ultrafuzz's own pnpm install, which pnpm patches at install time
-from the committed `patches/` files. That engine is not sealed. For each
-command Ultrafuzz runs, only its entrypoint and the Bun that runs it are
-digest-anchored. The engine's package closure is not hashed, and it runs
-without the Bun module confinement a sealed runner has. Ultrafuzz refuses it
-when it lacks any compatibility patch or lies inside the target project. It
-starts the engine's command process with
-`--config=/dev/null --no-env-file --no-install --no-addons`, so that process
-does not load the target's `bunfig.toml` or `.env`, and the compatibility
-patches pass the same flags to the detached engine and supervisor that process
-spawns, and to the supervisor's relaunch of a dead engine. Every engine process
-also gets `SMITHERS_BACKEND=sqlite`, which stops Smithers from importing the
-target's `.smithers/smithers.config.ts` to choose a store. The runner toolcache
-npm and `ULTRAFUZZ_TRUSTED_BIN` are not npm authority; the latter remains only
-the run-owned validator launcher directory. The workflow Ultrafuzz renders
-runs no engine CLI, and Ultrafuzz adds none to the task `PATH`; an agent
-running as the same user can still run the engine by its path.
-
-Workflows that intentionally need additional variables can opt in explicitly:
-
-```sh
-ULTRAFUZZ_AGENT_ENV_ALLOWLIST=FOUNDRY_PROFILE ultrafuzz run
-```
-
-The allowlist is operator-owned environment configuration, not project TOML.
-It is global only for ordinary workflow inputs. Credential-like names (for
-example, names containing `API_KEY`, `ACCESS_KEY`, `PRIVATE_KEY`, `PASSWORD`,
-`PASSWD`, `SECRET`, or `TOKEN`) and values matching maintained secret formats,
-including credential-bearing RPC URLs, are blanked from unrelated model
-children and omitted from unrelated Modal task secrets. A recognized
-provider-route prefix such as `AWS_` scopes the value to that route. Arbitrary
-unrecognized credentials are not supported and reach no model task. Stock
-agent API keys use their validated canonical `api_key_env`; the active adapter
-restores only its own key. A subscription `ClaudeAgent` likewise restores only
-`CLAUDE_CODE_OAUTH_TOKEN`, Claude Code's headless login. `ultrafuzz validate`
-warns when an allowlisted credential is owned by no selected agent, since every
-agent would receive it blank. Use only a credential-free RPC endpoint when an RPC
-URL must remain a global input.
-Do not add unrelated credentials merely to make them available to prompts.
+- Model routes: [which harness uses which key or token](config.md#model-routes).
+- Docker: [the key or the login is readable through Docker](executors.md#docker-default).
+- Modal: [the Volume is sensitive](executors.md#modal).
+- Profiles: [a profile is trusted](profiles.md).
+- Worker: [the exports are written with the rights of the harness user](internals/worker.md#writes-below-the-directories-of-the-harness-user).
+- Collected outputs: what [redaction](results.md) replaces.

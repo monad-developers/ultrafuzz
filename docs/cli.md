@@ -1,265 +1,111 @@
-# Ultrafuzz CLI
+# Command line
 
-Public commands accept `--project <path>`. Commands that support automation
-accept `--json` and emit the `ultrafuzz.cli.result.v2` envelope.
+This page lists every command and option of the Ultrafuzz command line. It also describes what the commands do when a launch, a collection or a cancel fails.
 
-| Command                   | Purpose                                                                                                                   |
-| ------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `init`                    | Create project config/topology, pinned references, `.ultrafuzz/**` run surfaces, editable prompts, and workflow plumbing. |
-| `validate`                | Validate config, topology, prompts, safe paths, trust posture, and agent references.                                      |
-| `json validate`           | Validate one JSON document against a strict Draft 2020-12 schema without modifying either file.                           |
-| `artifact validate`       | Validate a declared artifact's registered schema, document-local gates, and an optional generated-test task context.      |
-| `run`                     | Plan, render prompts, launch a fuzzing workflow, and persist product evidence.                                            |
-| `references status`       | Show whether pinned references are present in the local digest-checked cache.                                             |
-| `references sync`         | Explicitly fetch pinned references into the local cache.                                                                  |
-| `references update`       | Rewrite the project reference catalog to current default-branch SHAs with `--latest`.                                     |
-| `ps`                      | List Ultrafuzz runs with linked workflow status.                                                                          |
-| `inspect <run-id>`        | Show product evidence and linked workflow details for a run.                                                              |
-| `status <run-id>`         | Show a concise health verdict, progress, ETA, current-step duration, throughput, and gating nodes.                        |
-| `stats <run-id>`          | Derive per-node timing, token usage, cost, retry, outcome, and completeness statistics.                                   |
-| `pause <run-id>`          | Gracefully pause a running workflow after in-flight tasks finish.                                                         |
-| `why <run-id>`            | Diagnose why a run is blocked, paused, quota-parked, waiting, or unable to progress.                                      |
-| `timeline <run-id>`       | Show checkpoint frames and fork lineage, with the frame numbers `fork --frame` accepts.                                   |
-| `events <run-id>`         | Show linked workflow lifecycle events, optionally streaming with `--watch`.                                               |
-| `node <run-id> <node-id>` | Show one workflow node's status, attempts, retries, timing, and output metadata.                                          |
-| `snapshots <run-id>`      | List durability and workspace checkpoints for recovery and time-travel diagnosis.                                         |
-| `cancel <run-id>`         | Cancel an active run; cancellation is terminal, unlike pause.                                                             |
-| `doctor`                  | Report validation, toolchain, and pinned workflow engine install posture.                                                 |
-| `resume <run-id>`         | Resume a linked run after product checks.                                                                                 |
-| `replay <run-id>`         | Replay a linked run after product checks.                                                                                 |
-| `fork <run-id>`           | Fork a linked run after product checks.                                                                                   |
-| `report <run-id>`         | Show the agent-written final report artifact.                                                                             |
-| `materialize <run-id>`    | Copy selected outputs into the project after confirmation and path checks.                                                |
-| `clean <run-id>`          | Remove selected generated paths after confirmation and path checks.                                                       |
-| `dashboard`               | Serve the local loopback dashboard and API.                                                                               |
-| `eval plan`               | Dry-run an eval suite matrix without launching workflows.                                                                 |
-| `eval run`                | Launch runs for an eval suite matrix and watch local progress.                                                            |
-| `eval status <id>`        | Show disclosure-safe node progress and ETA for every row in an eval matrix.                                               |
-| `eval score <id>`         | Score finished eval run reports against external ground truth, optionally with `--llm-judge`.                             |
-| `eval report <id>`        | Show the scored eval run variant ranking.                                                                                 |
-| `eval compare <id>`       | Compare scored eval variants against a `--baseline` variant.                                                              |
-| `eval analyze <type>`     | Generate private offline benchmark analysis from a finalized handoff ZIP.                                                 |
-| `eval history [id]`       | Validate/render public eval history, or append one complete scored run.                                                   |
+## Commands
 
-The dashboard/API is a local operator surface over product state, not a
-workflow-engine API.
+Run `bun dist/cli.js --help` for the same list. Run `bun dist/cli.js <command> --help` for the arguments and options of one command.
 
-The hidden `command-hook` integration consumes provider hook JSON, not the
-public CLI envelope. Its `--status HANDLE` mode inspects an invocation within a
-guarded node attempt; see the [internal command hook reference](reference/cli.md#internal-command-hook).
+| Command | Purpose |
+| --- | --- |
+| `init` | Create the configuration file and install the bundled profiles. |
+| `launch <repository-alias>` | Start a detached run. `--label` is required. |
+| `list` | List local runs. |
+| `status <id>` | Refresh a run. Collect its report if it ended. |
+| `wait <id>` | Wait until a run ends and its report is collected. A failed status request does not end it: it prints one line, continues, and stops only after 10 minutes of failures. A request that fails because another command works on the run (its lock is busy) is not such a failure: `wait` prints one line each 10 minutes and stops only after 2 hours. |
+| `watch [id...]` | Collect many runs as they end, then print a summary. See [Watch many runs](watch.md). |
+| `collect <id>` | Collect the local report. Retry publication if it is enabled. |
+| `publish <id>` | Publish a run that has ended, also one that was launched without `--publish`. The run is collected first if it has no local package. No audit runs. See [Optional GitHub publication](publication.md). |
+| `cancel <id>` | Request a stop, with time to export artifacts. |
+| `recover [id]` | Rebuild local records from the retained storage of the configured executors. See [Recover](#recover). |
+| `cleanup` | Remove the stores of old runs at the executor. The local report stays. See [Cleanup](executors.md#cleanup). |
+| `profiles` | List profiles and their supported harnesses. |
 
-`init` may create implementation plumbing for the workflow adapter. That
-plumbing is not an end-user API. User-owned configuration, prompts, topology,
-references, run evidence, and materialized outputs remain under root
-`ultrafuzz.toml`, `.ultrafuzz/**`, and reviewed project files.
+`list` prints every run of the workspace whose record it can read, whatever its repository, one line for each run, the newest first. A line holds the run ID, the label, the repository as the run record has it, and the state. Then comes the path of the local report, or the reason why there is none (`collection failed` or `no report`); a run that is not collected yet has nothing there. The pull request comes last, if there is one. With `--json`, the field `runs` holds the run records. The lines of `recover` have the same parts without the repository.
 
-## Run Flags
+## Options
 
-- `--run-id <id>`
-- `--input-json <strict-json>`
-- `--input-file <json-path>`
-- `--prompt <text>`
-- `--agent <agent-ref>`
-- `--model <model>`
-- `--max-concurrency <n>`
-- `--json`
+Global options: `--home <directory>`, `--json`, `--help` (or `-h`), `--version`, `--completions <shell>`. They are accepted before or after the command.
 
-Model-only overrides keep the configured agent and reasoning. When `--agent`
-selects another agent, backend-specific reasoning is cleared, including when
-`--model` also pins a replacement model.
+| Command | Option | Meaning |
+| --- | --- | --- |
+| `launch` | `--repository <alias>` | Alternative to the positional alias. Both can be given when they name the same repository. Two different names are refused with `Specify the repository once.` |
+| `launch` | `--label <name>` | Groups repeated configurations. Letters, digits, dots, underscores and hyphens. |
+| `launch` | `--profile <name>` | Profile name. The default is `audit_profile` in the configuration, or `v2/pareto` without it. |
+| `launch` | `--executor <name>` | `docker` or `modal`. The default is `executor` in the configuration. |
+| `launch` | `--revision <ref>` | Commit, tag or branch to audit. The default is `revision` of the repository in the configuration, or the default branch. |
+| `launch` | `--publish` | Also open a pull request in the results repository. |
+| `launch` | `--harness <name>` | `claude-code`, `opencode` or `codex`. The harness selects the provider: `opencode` runs OpenRouter models, `codex` runs OpenAI models and `claude-code` runs Anthropic models. |
+| `launch` | `--auth <mode>` | `api-key` or `subscription`. The default is `auth` in the configuration, or `api-key` without it. A mode that the harness does not offer is refused. `claude-code` and `codex` offer `subscription`, and `opencode` does not: see [Model routes](config.md#model-routes). |
+| `launch` | `--model <id>` | Model ID in the form of the provider of the harness: `vendor/model` for OpenRouter, and the name that the OpenAI API or the Anthropic API gives the model. An ID of the wrong form is refused. |
+| `launch` | `--effort <value>` | Reasoning effort of the harness. |
+| `launch` | `--properties <file\|run-id>` | A property-specification report, as a file or a collected run. |
+| `launch` | `--key-env <name>` | Environment variable that holds the key for this run. It is the key of the provider of the harness, and it is used instead of `key_env` of the provider table in the configuration. With `--auth subscription` and `claude-code` it is the variable that holds the token, and it is used instead of `token_env`. With `--auth subscription` and `codex` it is refused: the ChatGPT login is read from the file that `auth_file` names. |
+| `launch` | `--timeout <seconds>` | Timeout for this run, 3600 to 86400. A run on Modal gets 86100 at most. |
+| `launch` | `--input <name=path\|JSON>` | A named file, directory or repository input. Repeatable. |
+| `launch` | `--inputs <file.json>` | A JSON array of input records. |
+| `watch` | `--label <name>` | Watch the runs with this label. Not together with run IDs. |
+| `watch` | `--interval <seconds>` | The pause between two cycles, from 5 to 86400. The default is 60. |
+| `watch` | `--once` | Do one cycle, print the summary and exit. |
+| `collect` | `--force` | Download and package again. If this fails for a run that is already collected, the command fails, and the earlier package and the record stay as they are. |
+| `recover` | `--executor <name>` | Read the storage of this executor only. Without it, every configured executor is read, or for one run ID the executor of the configuration. |
+| `cleanup` | `--dry-run` | Show what would be removed. Nothing is removed, and no record is written. |
+| `cleanup` | `--executor <name>` | Work only on the runs of this executor, `docker` or `modal`. Without it, `cleanup` works on every run of the workspace, each on the executor in its record. |
+| `cleanup` | `--timer <install\|remove>` | Turn automatic cleanup on or off, and remember it in the workspace. `install` adds a systemd timer of this user that runs `cleanup` every hour. `remove` takes it away. No cleanup pass runs. Not together with `--dry-run` or `--executor`. |
 
-`--input-json` and `--input-file` are mutually exclusive. Inline input is
-always parsed as strict RFC 8259 JSON and is never reinterpreted as a path.
-Relative file input is resolved from the project root, then read once from a
-bounded, non-symlink regular-file snapshot.
-Duplicate keys, invalid UTF-8, malformed JSON, symlinks, nonregular files, and
-files that change during the read are rejected. Ultrafuzz does not infer or
-normalize the application-defined operator payload.
+A switch (`--json`, `--publish`, `--force`, `--once`, `--dry-run`) takes no value. The form `--once=false` is accepted and switches it off. An option that is given again takes its last value; only `--input` collects every value. `--timeout` and `--interval` take decimal digits only: `0x50`, `1e4` and `+5` are refused.
 
-## JSON Schema Validation
+`--harness`, `--auth`, `--model` and `--key-env` select the model route of a run. A launch whose route cannot work is refused before a run is recorded: [Model routes](config.md#model-routes) lists the routes and the sentences.
 
-```bash
-ultrafuzz json validate \
-  --schema /absolute/path/to/schema.json \
-  --file /absolute/path/to/artifact.json \
-  [--ref /absolute/path/to/local-ref.json] \
-  [--max-errors 50] \
-  [--json]
-```
+`--completions <shell>` prints a completion script for `bash`, `zsh`, `fish`, `powershell`, `sh` or `pwsh`. The first lines of the script say how to install it. The script completes the command name `ultrafuzz` only, and its install line starts with that name. It does nothing for `bun dist/cli.js`. To get the name, run `bun link` in the checkout after the build: it links `dist/cli.js` as `ultrafuzz` into the `bin` directory of Bun (`~/.bun/bin`), which must be on `PATH`. The script is printed as it is, also with `--json`.
 
-The command accepts Draft 2020-12 JSON Schema and RFC 8259 JSON only. It rejects
-invalid UTF-8, duplicate object keys, remote references, schema traversal, and
-symlinked schema or artifact files. `--ref` is repeatable for explicit local
-schema dependencies; bundled schema references resolve from Ultrafuzz's pinned
-offline registry.
+## Argument errors
 
-Exit `0` means the document conforms to the schema. Exit `1` means the artifact
-is missing, malformed, or violates the schema and should be corrected by its
-author. Exit `2` means invocation, schema, reference, resource, or validator
-setup failed. Validation never repairs, normalizes, coerces, or rewrites the
-document. `--json` uses the usual `ultrafuzz.cli.result.v2` envelope.
+The command line refuses these before a command starts: an unknown command, an unknown option, an option of another command, an option without its value, a missing run ID and an extra positional argument. It prints one line, `Error: <text>`, on standard error, and the exit code is 1. The text names the argument, for example `Unrecognized flag: --force in command ultrafuzz watch`, `Missing required argument: id` or `Unknown subcommand "frobnicate" for "ultrafuzz"`. For an option that is close to a known one, the text continues with a suggestion on the next lines. No help text is printed with the error. With `--json` anywhere in the arguments, the error is one line with the schema `ultrafuzz.error.v2` on standard output, and standard error stays empty. This also holds for a `--json` after `--`. The command name comes before `--`: each argument after `--` is a positional argument of the command, so `ultrafuzz --home <dir> -- list` is refused with `Unexpected positional argument: "list"`, and `ultrafuzz --home <dir> status -- <id>` works. An empty argument (`''`) is an argument: `list ''` is refused as an extra positional argument.
 
-For a named output contract, run
-`ultrafuzz artifact validate <contract-id> <artifact-path>` after the structural
-schema check. It adds document-local semantic gates. Generated-test producers
-also receive an exact task-context command with `--run-id`,
-`--logical-node-id`, and `--artifact-root`; that command checks companion files
-and the sealed run/logical-producer values while the producer can still correct
-the draft. Other host context remains runtime-owned and is checked at
-publication. Use the commands in the rendered Output Contract and run
-`ultrafuzz artifact validate --help` for the current arguments.
+`--help` and `--version` are answered first: a command line that has one of them prints the help or the version and exits with code 0, also when another argument is wrong.
 
-## Run Lifecycle
+## Output and exit codes
 
-- `status <run-id> [--window <minutes>] [--watch] [--interval <seconds>]`
-  shows whether a run is healthy, blocked, stalled, quota-parked, paused, or
-  finished, plus node progress, an ETA, and how long the current step has been
-  running. Progress counts every settled node, so failed and skipped nodes
-  advance the percentage instead of pinning it below 100%. Progress counts
-  linked workflow tasks while the current step counts durable Ultrafuzz nodes,
-  so the two can legitimately disagree. `--watch` refreshes
-  every `--interval` seconds (default 30) until the run is terminal; with
-  `--json` each poll is one newline-delimited `ultrafuzz.cli.result.v2`
-  envelope.
-- `pause <run-id>` stops new task scheduling and lets in-flight work settle
-  before the run becomes `paused`.
-- `resume <run-id>` delegates same-ID native continuation to Smithers and automatically accepts changed workflow source; `--refresh-controller` renders the current controller first.
-- `cancel <run-id>` halts a run for good. A submitted request reports
-  `cancel-requested`; a confirmed cancellation records the canonical terminal
-  `canceled` state.
-- `why <run-id>` explains what is blocking a run, with typed blockers and the
-  action that unblocks each one.
-- `timeline <run-id> [--tree]` lists checkpoint frames to pass to
-  `fork --frame <n>`, plus fork lineage.
-- `snapshots <run-id>` lists durability and workspace checkpoints.
-- `events <run-id> [--watch] [--interval <seconds>]` shows the **linked
-  workflow** lifecycle log, which is separate from Ultrafuzz's product
-  `events.jsonl`.
-- `node <run-id> <node-id> [--attempts] [--tools] [--watch]` shows one
-  workflow node's status, retries, timing, and output metadata. Tool payloads
-  require explicit `--tools`.
-- `stats <run-id> [--json]` derives node timing and usage directly from the
-  run ledgers. `stats --bundle <report-bundle.zip>` performs the same query
-  offline from a current `ultrafuzz.report-bundle-manifest.v3` ZIP. Neither
-  mode creates a `stats.json` artifact. A genuinely absent optional ledger is
-  reported as unavailable rather than zero; absent usage also makes cumulative
-  accounting unavailable. Malformed present evidence fails the command.
-- `doctor` reports validation, toolchain, and pinned workflow engine install
-  posture without changing project or run state or installing dependencies. It
-  is the operational superset of `validate`.
+With `--json`, each command prints one JSON object with a `schema` field. `watch` prints one such line for each change and one at the end. `wait`, `collect`, `publish` and `watch` exit with code 1 when collection failed, or when a requested publication failed. A failed audit is not a failed command. `watch` has more exit codes: see [Watch many runs](watch.md). Each command ends its process when it has printed its result, also when a request to the executor got no answer and is still open. A command whose result could not be written to standard output, for example because the disk is full, exits with code 1. `SIGINT` or `SIGTERM` interrupts a command other than `watch`: the exit code is 130 or 143. A collection that is in work is completed first. If its download or its publication then fails, that failure is not written to the record: the run stays as it was before the command, and the next `status`, `wait`, `collect` or `watch` tries again. `publish` writes that publication is on before it collects or publishes: it writes `pending` over `disabled`, and it leaves a publication that is `pending`, `failed` or `published` as it is. So a run that an interrupted `publish` leaves has its publication `pending`, or still `failed` or `published` when it was that before the command. In a terminal, Ctrl-C also reaches the `docker`, `git` or `gh` client that the command started, so the step in work ends at once and the record keeps its state. A launch that has asked the executor to create the container or the sandbox is completed first too, so its record has the ID of what runs; the command then prints no result line.
 
-## Reference Commands
+`cleanup` prints one line for each run that ended longer ago than the retention period, and then one line with the counts. The line of a run has its ID, its label and one of five outcomes: `would delete` (in a dry run), `deleted`, `absent` (the executor has no store of the run), `kept` with the reason, or `failed` with the error. The line of a run that was not collected ends with a mark when its store is removed or would be removed, because its report is lost with the store: `NOT COLLECTED: the report will be lost` after `would delete`, and `NOT COLLECTED: the report is lost` after `deleted`. An `absent`, `kept` or `failed` line has no mark. With `--json` the command prints one line with the schema `ultrafuzz.cleanup.v2`. Its fields are `dry_run`, `executor` (the name that `--executor` gave, or `null`), `retention_days`, `cutoff` (a run that ended at or before this time is old enough; it is never earlier than the start of 1970), the list `selected` and the count `not_old_enough` of ended runs that are younger. Each item of `selected` has `id`, `label`, `executor`, `finished_at`, `age_days`, `collection`, `publication`, `report_lost` (true for a run that was not collected, whatever the outcome), `store` (the kind, the name and the identity of the store that the executor has, or `null` when the executor was not asked or has none), `outcome` (`would-delete`, `deleted`, `absent`, `kept` or `failed`) and `resources`. A kept run also has `reason`, and a failed one has `error`. `cleanup` exits with code 1 when the outcome of at least one run is `failed`, also in a dry run, where it means that the executor could not be asked. `absent` and `kept` do not change the exit code. No line of another command gets a new field: the outcome of a cleanup is the block `cleanup` in the run record, which `status`, `wait`, `collect`, `publish` and `cancel` print inside `run`. `watch` has two more kinds of line, for a store that its cleanup pass removed and for a removal that failed ([Cleanup pass](watch.md#cleanup-pass)).
 
-`init` writes `.ultrafuzz/references.yml`, a pinned catalog of property-writing
-references. Normal runs do not fetch from the network; reference nodes read only
-from the local cache and fail before launch if required cached files or digests
-are missing.
+`cleanup --timer install` and `cleanup --timer remove` ask nothing, so they also work without a terminal. Each prints one line that says whether automatic cleanup is on or off. With `--json` the line has the schema `ultrafuzz.cleanup.v2` and one field, `automatic`, with `decision` (`accepted` or `declined`), `decided_at`, `timer` (the kind `systemd-user`, the name of the timer unit and `installed_at`, or `null` when no timer is installed) and, after a failure, `error`. The decision is written to `automatic-cleanup.json` in the workspace. `install` on a host where the timer cannot be installed, for example a host without a systemd user session, still writes `accepted`, with `timer` as `null` and the error, and exits with code 1: only `watch` then runs the cleanup pass. `remove` that cannot remove the timer still writes `declined`, with the error, and exits with code 1. Its line then names the timer unit and the command that disables it, `systemctl --user disable --now` with that name.
 
-- `references status`
-- `references sync`
-- `references update --latest`
+The first `launch` at a terminal asks one time whether automatic cleanup is wanted, after the launch was checked and before the run is recorded. An answer other than `y` or `yes` is a no. A no also removes a timer that an earlier `cleanup --timer install` left for the workspace. The answer is written to the same file, and no later launch asks. A launch without a terminal on stdin and on stderr, with `--json`, or with the variable `CI` set asks nothing and writes nothing. While the workspace has no `accepted` decision, each launch that passed its checks prints one line on stderr, also when the launch then fails at the executor: `Automatic cleanup is off: the stores of runs stay at the executor until ultrafuzz cleanup is run. Turn it on with ultrafuzz cleanup --timer install.` The result of `launch` on stdout is the same in every case.
 
-Use `references sync` as the explicit network step after init or after an
-intentional catalog update. The cache stores files under
-`${XDG_CACHE_HOME:-$HOME/.cache}/ultrafuzz/references` with a digest manifest;
-run artifacts receive normalized Markdown handoffs plus
-`references/manifest.json`.
+The text of `status` has one line that the other commands do not print: `Model route: <provider>, <auth mode>`, for example `Model route: openai, api-key`. It is the second line, after the summary line. A run whose record does not hold both values, such as a run of an earlier commit of this release, has no such line. A run on a subscription that has a cost estimate has one more line after it: `Cost: ≈ $1.23 (subscription estimate)`, or `Cost: < $0.01 (subscription estimate)` for a smaller amount. The amount is `usage.cost_usd` of the record. It is an estimate at the token prices of the API and no charge, and no other run has a cost line. A run of Codex on a ChatGPT subscription records no cost, so its text has the line `Model route: openai, subscription` and no cost line. With `--json` the two values are `harness.provider` and `harness.auth` of the `run` object of every command that prints a run.
 
-## Materialize Flags
+`status`, `wait` and `watch` collect a run that has ended. A failed collection or publication is tried again on the next `status`, `wait`, `collect` or `publish`, and in a later cycle of `watch`. Plain `collect` does nothing when the run is already collected and, if publication is on, published. `publish` turns publication on for the run and runs the publication also when the run is already published.
 
-- `--copy <source:destination>`
-- `--yes` or `--confirm`
-- `--dry-run`
-- `--force`
+`list` leaves out a run whose record cannot be read, for example a `run.json` that is not JSON. It writes one line for that run to standard error, `Run <id>: the record cannot be read (<cause>). The list does not show this run.`, lists the other runs, and exits with code 0. With `--json` the line is on standard error too, and the JSON object lists the other runs.
 
-Patch artifacts are not materialized until Ultrafuzz can apply them safely. Use
-explicit `--copy` selections for files you have reviewed.
+## Failed launches and lost runs
 
-## Eval Commands
+A launch can fail before the run reaches the executor, for example when Docker is not installed or the clone fails. A launch can also fail at the executor, for example when Docker cannot start the container or Modal refuses the sandbox. The executor then removes what it created. In both cases the run is recorded as failed at once. It has nothing to collect, and `status` prints the cause. If the executor cannot confirm that nothing is left, the run stays in the state `launching`: the error text says `Use status to reconcile a possibly accepted launch`, and `status` records such a run as lost after 30 minutes. If a launch is killed while it prepares the run, the record stays in the state `prepared` at first. Two hours after the run was created, the next `status`, `wait` or `watch` records it as failed, with the error `The launch command ended before the run reached the executor.` and with nothing to collect, so `wait` and `watch` end. `wait` exits with code 0 then, because no collection and no publication failed. To end such a run earlier, use `cancel` and then `status`. A launch that still prepares a run after two hours, for example during a very long image build, loses the run in the same way when another command checks it: the launch then starts nothing on the executor and prints the run as failed.
 
-`eval plan | run | status | score | report | compare | bundle | analyze | history` drive eval suites that
-benchmark the pipeline against targets with known ground-truth bugs. The suite
-YAML (default from `[eval].eval_config`, overridable with `--suite`) defines
-the experiment; the `ultrafuzz.toml` `[eval]` section provides the suite and
-ground-truth paths. Only local reporting (`provider = "none"`) is supported.
-Common flags:
+A run can end without the completion record of its worker, for example when the executor stopped the worker or did not know the run for 30 minutes. `status` on such a run asks the executor again. If the record is there then, the run is collected again. If the executor has the run alive, the run is active again. If the run was recorded as lost and the executor now gives the exit code of its worker, the run is recorded as ended with an error and with that code, and its outputs are collected. `watch` does this only while the run is not settled.
 
-- `--suite <suite-yaml-path>` (plan, run)
-- `--provider none` (plan, run)
-- `--target-root <path>` (plan, run)
-- `--ground-truth-root <external-path>` (plan, run)
-- `--row <row-id>` (run, repeatable)
-- `--watch-timeout-seconds <seconds>` (run)
-- `--no-watch` (run)
-- `--watch` and `--interval <seconds>` (status)
-- `--llm-judge` (score)
-- `--baseline <variant-id>` (compare variants within one run)
-- `--against <eval-run-id>` (compare releases with compatible lineage)
-- `--allow-incompatible` (explicitly waive release provenance mismatches)
-- `--output <directory>` (bundle, required)
-- `--input <external-handoff.zip>` and `--output <external-directory>`
-  (`analyze`, both required and refused inside the project repository)
-- `--history <path>` and `--charts <directory>` (history)
-- `--publication-url <url>` (history source bundle location, required when appending)
-- `--check` (history validation without writes)
+A run can be recorded as lost although the executor has no store for it. The collection of such a run fails each time with the text `was not found`, and each `watch` without IDs tries it again and exits with code 1. There are two causes. The first is a launch that was killed after the record got the state `launching` and before the executor created the store: `status` records such a run as lost after 30 minutes. The second is a failed launch from an earlier commit of this release, after which the executor removed the store. No command repairs such a record. Make sure that the credentials and the environment of the command are those of the launch. Then delete the directory `~/.ultrafuzz/runs/<run-id>/`.
 
-Artifacts land under `.ultrafuzz/evals/runs/<eval-run-id>/`. See
-[Eval Suites](reference/evals.md) and the
-[CLI reference](reference/cli.md#eval) for full details.
+A run whose store `cleanup` removed cannot be collected again. If it was collected before, nothing changes: the package and the report stay on this machine, and an open publication is still made from the package. `collect --force` on such a run fails with the text `the store was removed by cleanup at <time>`, and the package and the record stay. If it was not collected, the first `status`, `wait`, `collect` or `publish` records one failed collection with the text `The store of this run was removed by cleanup at <time>. Nothing can be collected.` and asks the executor for nothing. A `watch` whose own cleanup pass removed the store of a run that it watches records it too, in the same cycle, and counts the run as a watch failure ([Cleanup pass](watch.md#cleanup-pass)). `status` exits with code 0, and `wait`, `collect` and `publish` exit with code 1, as for every failed collection. `publish` comes that far only for a run with a results repository: without one it is refused first. The state, the status and the end of the run stay as they were. Such a run is settled: a `watch` without IDs does not take it, and nothing tries it again. `watch <id>` and `watch --label` show it as its record has it and make no status call for it: once the failed collection is recorded, the run is a watch failure there, and the exit code is 1. `recover <id>` finds nothing for it. The detail lines of the run end with `Store removed by cleanup: <time>`, or with `Cleanup failed: <error>` after a removal that failed.
 
-`eval status <eval-run-id>` is observational: it reads the entire matrix and
-linked durable state without synchronizing or changing any run. It uses
-deterministic opaque row labels in table and JSON output, counts every terminal
-node disposition as completed, names active and waiting nodes, and reports ETA
-as unavailable when completion or fresh timing evidence is insufficient. The
-table limits node details to three entries with a `+N` remainder; JSON retains
-the complete node lists, typed wait reason and next action, and reconciled
-linked-workflow status.
+A command with a run ID that the workspace does not have fails with the text `Run <id> was not found`. It creates nothing.
 
-`eval bundle` exports only fixed-schema aggregate evidence for offline
-analysis. The self-contained directory is checksum-verified and excludes raw
-reports and execution-local data.
+## Recover
 
-`eval analyze all` reads an already-finalized private benchmark handoff and
-generates CSV, JSON, Markdown, PNG, and editable SVG reports. Score summaries
-include the mean, median, and sample standard deviation across declared rows.
-The handoff, finding manifest, instance clusters, ground-truth credits, and
-nested run metadata must use their exact current versioned schemas. Row archive
-and nested `run.json` members are read only at their declared paths, and cost
-comes only from validated run-metadata v2 `accounting.cumulative` evidence.
-Historical field names, unversioned array/map shapes, severity aliases, title
-parsing, path rewriting, missing-field defaults, malformed-row filtering, and
-current-accounting fallback are not supported. Regenerate older handoffs; the
-command does not convert or repair them. Generated provenance and source/output
-manifests are schema- and semantics-validated before writing.
-Individual report commands are `upset`, `scores`, `provenance`, `table`, and
-`cost`, plus `pairwise` for matched Ultrafuzz/no-fuzz row comparisons;
-`upsert` and `precision-recall-f1` are compatibility aliases. Because the
-source and output may contain private target and ground-truth details, both
-paths must remain outside the repository and generated analysis must not be
-committed.
+`recover` reads the run records that the executors keep in their stores and writes a local record for each run that has none. It starts nothing, and it never changes a local record that exists.
 
-## JSON Envelope
+- Without `--executor` and without a run ID, it reads every executor that has a table in `ultrafuzz.toml`, first `docker` and then `modal`. With `--executor`, it reads only that executor. With a run ID and without `--executor`, it reads the executor that `executor` under `[defaults]` names.
+- A recovery failure is one store, or one whole executor, that gave no run. The kinds are: a record that cannot be used, a store without `run.json` and `complete.json`, a record that names another run, executor or volume than its store, a store that could not be read, a local record that cannot be read, and, when two executors are read, an executor that could not be asked at all. Each failure is one line on standard error, and the other stores and the other executor are still read. The line of an executor is `The <name> executor could not be read: <reason>`. A local record that cannot be read is left as it is.
+- A conflict is a local record that differs from the record in the store in a field that only the launch writes: `executor.name`, `executor.volume_name`, `label`, `source.repository`, `source.commit`, `profile.sha256` or `created_at`. The local record stays as it is, the run is listed with its local record, and one line on standard error names the run and the fields.
+- Failures and conflicts do not change the exit code: it is 0, as long as one executor could be asked. Standard output has one line for each run, or the line `No recoverable runs found.` A line has the parts of a line of `list` without the repository: the run ID, the label, the state, the path of the local report or the reason why there is none, and the pull request. The runs are in the order in which each executor lists its stores, the runs of `docker` before those of `modal`, and not the newest first as in `list`.
+- With `--json`, the line has `runs`, then `failures`, then `conflicts`. The two lists are always there and are empty when there is nothing to report. A failure is `{"executor": "docker", "store": "ultrafuzz-<run-id>", "reason": "..."}`. `store` is the name of the Docker volume or of the Modal Volume, the run ID for a local record that cannot be read, and `null` when the whole executor failed. Each `reason`, and each reason in a line on standard error, is redacted before it is written, also when it is the text of Docker or of Modal: a value of 8 or more characters of a variable of the environment whose name holds `TOKEN`, `KEY`, `PASSWORD` or `SECRET`, and the form of a provider key, are replaced by `[REDACTED]`. A shorter value stays. The other credential patterns of [Result package](results.md) are replaced too, each by its own mark. A conflict is `{"id": "<run-id>", "fields": ["source.commit"]}`.
+- The command fails, with exit code 1, when no executor could be asked. It prints the reason as `Error: <reason>`, or as the `ultrafuzz.error.v2` line with `--json`, and writes no record. This reason is redacted in the same way as the reason of a recovery failure, also when it is the text of Docker or of Modal. This is the case when only one executor is read and it cannot be asked: `--executor` or a run ID is given, or `ultrafuzz.toml` has a table for one executor only. It is also the case when two executors are read and neither can be asked: each has its line on standard error, and the reason of the command is that of `docker`. With a run ID it also fails when the record in the store of that run cannot be used, when that store could not be read, or when the local record of that run cannot be read.
 
-```json
-{
-  "schema_version": "ultrafuzz.cli.result.v2",
-  "command": "init",
-  "ok": true,
-  "diagnostics": [],
-  "data": {
-    "project_root": "/project",
-    "created": [],
-    "preserved": [],
-    "overwritten": []
-  }
-}
-```
+## Cancel
 
-Machine consumers should read `ok`, `diagnostics`, and `data`; human text is
-not the stable automation contract. Version 2 is intentionally breaking: each
-known command has a closed, command-specific `data` schema, diagnostics expose
-only their public fields, and unknown invocation failures can emit only
-`ok: false` with `data: null`. The only deliberately opaque JSON values are
-explicit operator workflow input and redacted third-party tool input/output.
-There is no version-1 compatibility reader or automatic conversion.
+After `cancel`, the lines of `cancel`, `status`, `list` and the summary of `watch` show `running (stop requested)` for the run, or `prepared (stop requested)`, until the run has ended. With `--json` the request is the value `cancelled` in `end`.
+
+`cancel` fails when the executor does not know a run that is recorded as running, and it changes nothing then: nothing was stopped. This happens with other credentials, another Modal environment or another Docker host. It also happens when the container of a running run was removed by hand. Such a run ends as lost after 30 minutes.
