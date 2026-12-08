@@ -2,7 +2,7 @@ import { dirname, resolve } from "node:path"
 import * as ts from "typescript"
 import type { Span } from "./lint-comments"
 
-export type ExportRule = "no-unused-export" | "no-test-only-export" | "no-stale-exception"
+type ExportRule = "no-unused-export" | "no-test-only-export" | "no-stale-exception"
 
 export interface ExportFinding {
   readonly rule: ExportRule
@@ -19,7 +19,7 @@ interface ReadFile {
 
 const SOURCE_ROOT = "src/"
 
-const exportsThatOnlyTestsImport: Readonly<Record<string, ReadonlyArray<string>>> = {
+export const exportsThatOnlyTestsImport: Readonly<Record<string, ReadonlyArray<string>>> = {
   "src/artifacts.ts": ["PackagerMemory"],
   "src/config.ts": ["BundledProfiles"],
   "src/docker-cli.ts": ["DockerCliFailure"],
