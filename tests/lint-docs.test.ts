@@ -77,6 +77,36 @@ live("a path in backquotes passes as a file, as a directory and as a pattern tha
     expect(violations).toEqual([])
   }))
 
+live("a fenced block whose first line holds more words behind its first word is a fenced block too: a path in it is not read, the text behind its last line is read, its first word alone makes it a shell block, a fence of tildes takes a backquote in these words, and such a line in a block does not end the block", () =>
+  Effect.gen(function*() {
+    const violations = yield* foundInWorkTree({
+      ...TREE,
+      [PAGE]: [
+        `${FENCE}ts example`,
+        "`src/gone.ts`",
+        FENCE,
+        "",
+        "The file `src/gone/behind.ts`.",
+        "",
+        `${FENCE}sh title of the example`,
+        "ultrafuzz frobnicate",
+        FENCE,
+        "",
+        "~~~text with a ` backquote",
+        "`src/gone.ts`",
+        "~~~",
+        "",
+        `${FENCE}text`,
+        `${FENCE}sh example`,
+        "`src/gone.ts`",
+        FENCE,
+        "",
+        "The file `src/gone/last.ts`."
+      ]
+    })
+    expect(violations).toEqual([missingPath(5, "src/gone/behind.ts"), unknownCommand(8, "frobnicate"), missingPath(20, "src/gone/last.ts")])
+  }), READS_THE_COMMAND_TREE)
+
 live("a link is reported when its file is not in the repository or when no heading of the page gives its anchor, also for a heading in a fenced block, in a Markdown link, in an image and in the src and href of an HTML tag, in the README and under docs", () =>
   Effect.gen(function*() {
     const violations = yield* foundInWorkTree({
@@ -142,6 +172,32 @@ live("a link passes to a file, to a directory and to the anchor of a heading, al
       ]
     })
     expect(violations).toEqual([])
+  }))
+
+live("a link passes to the anchor of a heading whose own anchor an earlier heading already has: the number behind the anchor goes up until no earlier heading has the result, no later heading gets that result again, and a link to a number that no heading gets is reported", () =>
+  Effect.gen(function*() {
+    const violations = yield* foundInWorkTree({
+      ...TREE,
+      [OTHER_PAGE]: ["# Other", "", "## Part", "", "## Part", "", "## Part-1"],
+      [PAGE]: [
+        "# Page",
+        "",
+        "## Part",
+        "",
+        "## Part",
+        "",
+        "## Part 1",
+        "",
+        "## Part-1",
+        "",
+        "## Part",
+        "",
+        "[first](#part), [second](#part-1), [third](#part-1-1), [fourth](#part-1-2) and [fifth](#part-2).",
+        "[first](internals/other.md#part), [second](internals/other.md#part-1) and [third](internals/other.md#part-1-1).",
+        "[none](#part-3) and [none](internals/other.md#part-2)."
+      ]
+    })
+    expect(violations).toEqual([deadLink(15, "#part-3"), deadLink(15, "internals/other.md#part-2")])
   }))
 
 live("a name in backquotes in camel case, in Pascal case or in upper case with an underscore is reported when no file of the tree other than Markdown holds it, also as one part of a dotted name", () =>

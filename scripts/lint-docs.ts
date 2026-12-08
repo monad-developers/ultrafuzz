@@ -38,7 +38,7 @@ const endsOfACommandLine: ReadonlyArray<string> = ["--", "|", "||", "&&", ";"]
 
 const START_OF_A_SHELL_COMMENT = "#"
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})\s*([^`\s]*)\s*$/
+const FENCE = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})\s*(\S*)/
 
 const CODE_SPAN = /(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g
 
@@ -158,10 +158,15 @@ const anchorsOf = (lines: ReadonlyArray<Line>): ReadonlySet<string> => {
   return new Set(lines.flatMap((line) => {
     const heading = line.block === "prose" ? HEADING.exec(line.text)?.[1] : undefined
     if (heading === undefined) return []
-    const anchor = heading.replace(LINK_IN_A_HEADING, "$1").toLowerCase().replace(NOT_PART_OF_AN_ANCHOR, "").replaceAll(" ", "-")
-    const earlier = seen.get(anchor) ?? 0
-    seen.set(anchor, earlier + 1)
-    return [earlier === 0 ? anchor : `${anchor}-${earlier}`]
+    const ofTheText = heading.replace(LINK_IN_A_HEADING, "$1").toLowerCase().replace(NOT_PART_OF_AN_ANCHOR, "").replaceAll(" ", "-")
+    let anchor = ofTheText
+    while (seen.has(anchor)) {
+      const number = (seen.get(ofTheText) ?? 0) + 1
+      seen.set(ofTheText, number)
+      anchor = `${ofTheText}-${number}`
+    }
+    seen.set(anchor, 0)
+    return [anchor]
   }))
 }
 
