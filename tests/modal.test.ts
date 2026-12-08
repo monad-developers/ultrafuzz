@@ -15,6 +15,7 @@ import { chatGptLogin, LOGIN_TOKENS } from "./support/codex-login"
 import * as it from "./support/effect"
 import { engineWith } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
+import { memberAt, workerJobIn } from "./support/json"
 import {
   contents,
   type FakeModal,
@@ -100,7 +101,7 @@ const noticesOf = Effect.fn("noticesOf")(function*<A, E, R>(work: Effect.Effect<
 
 const firstCause = (failure: unknown): unknown => Predicate.hasProperty(failure, "cause") ? firstCause(failure.cause) : failure
 
-const jobIn = (store: string): WorkerJob => JSON.parse(readFileSync(join(store, "job.json"), "utf8"))
+const jobIn = (store: string): WorkerJob => workerJobIn(readFileSync(join(store, "job.json"), "utf8"))
 
 const expectReader = (box: FakeSandbox, volume = ID): void => {
   expect(box.mounts).toEqual({ "/run-data": `${volume}:ro` })
@@ -205,7 +206,7 @@ test("the job and the record in the store of a launch have the SHA-256 of the wo
     const uploaded = createHash("sha256").update(readFileSync(join(store, "runtime/worker.js"))).digest("hex")
     const stored = jobIn(store).record
     expect(stored.ultrafuzz_build).toEqual({ command_line: { kind: "source" }, worker_sha256: uploaded })
-    expect(JSON.parse(readFileSync(join(store, "run.json"), "utf8")).ultrafuzz_build).toEqual(stored.ultrafuzz_build)
+    expect(memberAt(JSON.parse(readFileSync(join(store, "run.json"), "utf8")), "ultrafuzz_build")).toEqual(stored.ultrafuzz_build)
     yield* executor.launch(submission(record({ run: OTHER_ID })))
     expect(Object.keys(jobIn(modal.directoryOf(OTHER_ID)).record)).not.toContain("ultrafuzz_build")
   }))
@@ -244,7 +245,7 @@ test("a launch answers with the ID of its worker sandbox and the ID of its Volum
     const stored = jobIn(store).record.executor
     expect(stored).toEqual(withVolumeId(record()).executor)
     expect(Object.keys(stored).slice(-2)).toEqual(["runtime_id", "volume_id"])
-    expect(JSON.parse(readFileSync(join(store, "run.json"), "utf8")).executor).toEqual(stored)
+    expect(memberAt(JSON.parse(readFileSync(join(store, "run.json"), "utf8")), "executor")).toEqual(stored)
   }))
 
 for (const harness of HARNESSES) {
@@ -2167,7 +2168,7 @@ live("the engine writes the Volume ID of a launch on Modal as the last handle of
       const run = yield* (yield* Engine).launch({ repository: "example", label: "identity" })
       const local: unknown = JSON.parse(readFileSync(join(home, "runs", run.id, "run.json"), "utf8"))
       expect(run.executor).toMatchObject({ name: "modal", volume_name: run.id, volume_id: `vo-${run.id}` })
-      expect(at(local, "executor")).toEqual(run.executor)
+      expect(memberAt(local, "executor")).toEqual(run.executor)
       expect(Object.keys(run.executor).slice(-3)).toEqual(["volume_name", "runtime_id", "volume_id"])
       expect(jobIn(modal.directoryOf(run.id)).record.executor).toMatchObject({ volume_name: run.id, volume_id: `vo-${run.id}` })
     }))
@@ -2224,16 +2225,13 @@ live("a run on Modal whose launch answer was lost has the Volume ID as the last 
       const done = yield* engine.status(id)
       expect(done).toMatchObject({ state: "finished", status: "succeeded", collection: { state: "collected" }, executor: { ...handles, runtime_id: `sb-worker-${id}` } })
       expect(Object.keys(done.executor).slice(-3)).toEqual(Object.keys(handles))
-      expect(at(JSON.parse(readFileSync(join(home, "runs", id, "run.json"), "utf8")), "executor")).toEqual(done.executor)
+      expect(memberAt(JSON.parse(readFileSync(join(home, "runs", id, "run.json"), "utf8")), "executor")).toEqual(done.executor)
 
       const expected = Option.getOrThrow(yield* executor.inspectStore(done))
       expect(yield* executor.removeStore({ record: done, expected })).toEqual([{ kind: "modal-volume", name: id, id: `vo-${id}`, outcome: "deleted" }])
       expect(modal.deletesById).toEqual([{ volumeId: `vo-${id}` }])
     }))
   }), 30_000)
-
-const at = (value: unknown, ...path: ReadonlyArray<string>): unknown =>
-  path.reduce<unknown>((inner, key) => Predicate.hasProperty(inner, key) ? inner[key] : undefined, value)
 
 const BASICS = {
   appGetOrCreate: () => ({ appId: "ap-test" }),
@@ -2299,8 +2297,8 @@ test("the real SDK accepts the worker options of a launch of 24 hours, and the k
     const worker = yield* replay(modal.workerAt(0), { mount: volume, secrets: modal.secretEntries })
     expect(worker.sandboxId).toBe("sb-test")
     expect(worker.call?.method).toBe("sandboxCreateV2")
-    expect(at(worker.call?.request, "appId")).toBe("ap-test")
-    expect(at(worker.call?.request, "definition")).toMatchObject({
+    expect(memberAt(worker.call?.request, "appId")).toBe("ap-test")
+    expect(memberAt(worker.call?.request, "definition")).toMatchObject({
       name: ID,
       runtime: "vm",
       entrypointArgs: WORKER_COMMAND,
@@ -2310,9 +2308,9 @@ test("the real SDK accepts the worker options of a launch of 24 hours, and the k
       resources: { milliCpu: 4000, memoryMb: 8192 },
       volumeMounts: [{ volumeId: "vo-test", mountPath: "/run-data", allowBackgroundCommits: true, readOnly: false }]
     })
-    expect(at(worker.call?.request, "definition", "idleTimeoutSecs")).toBeUndefined()
-    expect(at(worker.call?.request, "secretSources")).toEqual([{ env: { contents: { OPENROUTER_API_KEY: KEY } } }])
-    expect(JSON.stringify(at(worker.call?.request, "definition"))).not.toContain(KEY)
+    expect(memberAt(worker.call?.request, "definition", "idleTimeoutSecs")).toBeUndefined()
+    expect(memberAt(worker.call?.request, "secretSources")).toEqual([{ env: { contents: { OPENROUTER_API_KEY: KEY } } }])
+    expect(JSON.stringify(memberAt(worker.call?.request, "definition"))).not.toContain(KEY)
     expect(worker.methods).not.toContain("secretGetOrCreate")
   }))
 
@@ -2321,17 +2319,17 @@ test("the real SDK accepts the helper options of a launch, without a name and wi
     const { modal, replay, volume } = yield* launchForTheRealSdk
     const helper = yield* replay(modal.helperAt(0), { mount: volume, secrets: [] })
     expect(helper.sandboxId).toBe("sb-test")
-    expect(at(helper.call?.request, "definition")).toMatchObject({
+    expect(memberAt(helper.call?.request, "definition")).toMatchObject({
       entrypointArgs: ["sleep", "1800"],
       timeoutSecs: 1800,
       resources: { milliCpu: 250, memoryMb: 256 },
       volumeMounts: [{ mountPath: "/run-data", readOnly: false }]
     })
-    expect(at(helper.call?.request, "definition", "name")).toBeUndefined()
-    expect(at(helper.call?.request, "secretSources")).toEqual([])
+    expect(memberAt(helper.call?.request, "definition", "name")).toBeUndefined()
+    expect(memberAt(helper.call?.request, "secretSources")).toEqual([])
     const reader = yield* replay(modal.helperAt(0), { mount: volume.withMountOptions({ readOnly: true }), secrets: [] })
     expect(reader.sandboxId).toBe("sb-test")
-    expect(at(reader.call?.request, "definition", "volumeMounts")).toMatchObject([{ volumeId: "vo-test", mountPath: "/run-data", readOnly: true }])
+    expect(memberAt(reader.call?.request, "definition", "volumeMounts")).toMatchObject([{ volumeId: "vo-test", mountPath: "/run-data", readOnly: true }])
   }))
 
 const RUN_WITH_SANDBOX = record({ state: "running", modal: { runtime_id: "sb-0123456789" } })

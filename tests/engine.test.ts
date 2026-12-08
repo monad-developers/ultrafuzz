@@ -36,6 +36,7 @@ import {
 import * as it from "./support/effect"
 import { engineWith, gitOfThisMachine, withWaitLimits } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
+import { objectAt, objectIn } from "./support/json"
 import { TestTime } from "./support/time"
 
 const timed = it.layer(BunFileSystem.layer)
@@ -83,9 +84,9 @@ timed("a launch records every key of the usage as unknown, in the order of a fin
     const fs = yield* FileSystem.FileSystem
     const { home, launch } = yield* local
     const run = yield* launch({ repository: "example", label: "not-counted-yet" })
-    const stored = JSON.parse(yield* fs.readFileString(join(home, "runs", run.id, "run.json")))
-    const staged = JSON.parse(yield* fs.readFileString(join(home, "runs", run.id, "staging/job.json")))
-    for (const usage of [run.usage, stored.usage, staged.record.usage]) {
+    const stored = objectIn(yield* fs.readFileString(join(home, "runs", run.id, "run.json")))
+    const staged = objectIn(yield* fs.readFileString(join(home, "runs", run.id, "staging/job.json")))
+    for (const usage of [run.usage, objectAt(stored, "usage"), objectAt(staged, "record", "usage")]) {
       expect(Object.entries(usage)).toEqual([
         ["input_tokens", null],
         ["uncached_input_tokens", null],

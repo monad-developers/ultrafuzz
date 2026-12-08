@@ -34,6 +34,7 @@ import {
 import * as it from "./support/effect"
 import { withWaitLimits } from "./support/engine"
 import { withEnvironment } from "./support/host-tools"
+import { memberAt } from "./support/json"
 import { mergedResultsDiffer } from "./support/publication"
 import { TestTime } from "./support/time"
 
@@ -810,7 +811,7 @@ timed("publish refuses a run that never reached the executor, and its record sta
     const refused = yield* Effect.flip(engine.publish(id))
     expect(refused.message).toBe(`Run ${id} did not start, so there is nothing to publish.`)
     expect(yield* recordFileOf(home, id)).toBe(stored)
-    expect(JSON.parse(stored).publication.state).toBe("disabled")
+    expect(memberAt(JSON.parse(stored), "publication", "state")).toBe("disabled")
     expect([cloud.observations, cloud.downloads, publications.attempts]).toEqual([0, 0, 0])
   }))
 
@@ -1005,7 +1006,7 @@ timed("publish writes the pending publication and the configured repository to t
     yield* fs.remove(join(home, "runs", done.id, "artifacts"), { recursive: true })
     yield* configuredAs(home, configOf(source))
     record.keep = Effect.orDie(Effect.map(fs.readFileString(join(home, "runs", done.id, "run.json")), (text) => {
-      stored.push(JSON.parse(text).publication)
+      stored.push(memberAt(JSON.parse(text), "publication"))
     }))
     cloud.onDownload = () => record.keep
     const published = yield* (yield* fixture.secondEngine).publish(done.id)

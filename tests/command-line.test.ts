@@ -1,6 +1,6 @@
 import { expect } from "bun:test"
 import { join, resolve } from "node:path"
-import { Effect, FileSystem } from "effect"
+import { Effect, FileSystem, Schema } from "effect"
 import {
   commandLineRun,
   commandsOfTheTree,
@@ -245,11 +245,13 @@ live("every flag in the help of launch is accepted by launch", () =>
 
 const ROOT = resolve(import.meta.dir, "..")
 
+const Manifest = Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
+
 live("the version is an experimental semver that matches package.json, and the help names it", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const version = (yield* cli("--version")).out.trim()
-    expect(version).toBe(JSON.parse(yield* fs.readFileString(join(ROOT, "package.json"))).version)
+    expect(version).toBe(Schema.decodeUnknownSync(Manifest)(yield* fs.readFileString(join(ROOT, "package.json"))).version)
     expect(version).toMatch(/^\d+\.\d+\.\d+-experimental$/)
     const help = (yield* cli("--help")).out
     expect(help).toContain(`ultrafuzz ${version}`)

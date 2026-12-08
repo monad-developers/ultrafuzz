@@ -10,6 +10,7 @@ import { type Harness, HARNESSES } from "../src/types"
 import { chatGptLogin, LOGIN_TOKENS } from "./support/codex-login"
 import * as it from "./support/effect"
 import { withEnvironment } from "./support/host-tools"
+import { objectIn } from "./support/json"
 import { preparedHarness, routeFor, stagedJob } from "./support/worker"
 import { bundledProfiles, catalogAt } from "./support/workspace"
 
@@ -26,7 +27,7 @@ live("the task guard is registered once, outside the plugins directory that Open
     const staged = yield* stagedJob("opencode")
     const context = yield* preparedHarness(staged, "secret")
     const registered = join(context.nativeHome, "ultrafuzz-task-guard.js")
-    const config = JSON.parse(yield* fs.readFileString(context.configPath))
+    const config = objectIn(yield* fs.readFileString(context.configPath))
     expect(config.plugin).toEqual([pathToFileURL(registered).href])
     expect(yield* fs.readFileString(registered)).toBe(yield* fs.readFileString(resolve(import.meta.dir, "../plugins/ultrafuzz-task-guard.js")))
     expect((yield* fs.stat(registered)).mode & 0o777).toBe(0o600)
@@ -44,7 +45,7 @@ live("a profile adds its plugins before the task guard, and its lists replace th
       '{"plugin":["file:///profile/plugin.js"],"provider":{"openrouter":{"options":{"headers":["a","b"]}}},"instructions":["one"]}'
     )
     const context = yield* preparedHarness(staged, "secret")
-    const config = JSON.parse(yield* fs.readFileString(context.configPath))
+    const config = objectIn(yield* fs.readFileString(context.configPath))
     expect(config.plugin).toEqual(["file:///profile/plugin.js", pathToFileURL(join(context.nativeHome, "ultrafuzz-task-guard.js")).href])
     expect(config.provider).toEqual({ openrouter: { options: { apiKey: "{env:OPENROUTER_API_KEY}", headers: ["a", "b"] } } })
     expect(Object.keys(config)).toEqual(["model", "permission", "provider", "plugin", "instructions"])
