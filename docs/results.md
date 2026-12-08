@@ -108,6 +108,7 @@ More sentences, each for one case:
 - `OpenCode completed lead step_finish.cost; estimate, subagents may be absent`: an OpenCode run without a session database. The cost is the sum of the steps that the lead session printed.
 - `Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. Claude Code reported a cost of zero, which is recorded as unknown`: Claude Code on a subscription reported a cost of zero. `cost_usd` is `null`, because zero would read as a charge of nothing.
 - `Estimate from list prices of <date> (<address>), not the charge; Codex native response tokens at the prices of <model>, cache writes at the input price`: the estimate of a Codex run whose model has no price for a cache write in the table, or whose session files do not report the cache writes.
+- `Estimate from list prices of <date> (<address>), not the charge; Codex native response tokens at the prices of <model>, cache writes at the lowest listed cache-write price where a response reports them and at the input price where it does not`: the estimate of a Codex run in which some responses report their cache writes and others do not, for a model that has a price for a cache write.
 - `Estimate from list prices of <date> (<address>), not the charge; Codex completed lead turns at the prices of <model>, cache writes at <price>; subagents may be absent`: the estimate of a Codex run without a token count in its session files. It covers the lead session alone.
 - `Codex native response tokens; no cost estimate: the price table has no price for the model ID <model>`: the model of the run is not in the price table. The token counts are recorded, and `cost_usd` is `null`.
 - `Codex native response tokens; no cost estimate: a token count is missing`: the model has a price, and Codex did not report the cached tokens or the output tokens, so a part of the tokens has no known price.
@@ -131,6 +132,8 @@ output_tokens            × output price
 ```
 
 The prices are US dollars for one million tokens, from the price table. For example, a run on `gpt-5.6-luna` with 400,000 input tokens that were not cached, 4,000,000 cached input tokens, 1,600,000 cache-write tokens and 300,000 output tokens has the estimate 0.4 × 0.20 + 4 × 0.02 + 1.6 × 0.25 + 0.3 × 1.20 = 0.92 dollars.
+
+When some responses of a run report their cache writes and others do not, `cache_write_input_tokens` is `null`, and the estimate does not lose the writes that were reported. It has them at the cache-write price. The cache writes of the other responses are inside `uncached_input_tokens`, at the input price. For example, a run on `gpt-5.6-luna` with two responses of 1,000,000 input tokens and 50,000 output tokens each, one with 900,000 cache-write tokens and no cached tokens, and one with 600,000 cached tokens and no count of its cache writes, has the estimate 0.5 × 0.20 + 0.6 × 0.02 + 0.9 × 0.25 + 0.1 × 1.20 = 0.457 dollars.
 
 The estimate is not the charge, for these reasons:
 
