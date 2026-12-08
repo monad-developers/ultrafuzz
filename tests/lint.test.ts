@@ -706,6 +706,72 @@ live("a layer that a helper gives to Layer.fresh is not reported, with every lay
     expect(violations).toEqual([])
   }))
 
+const START_OF_A_FILE_WITH_CHOSEN_LAYERS = [
+  "import { Effect, Layer } from \"effect\"",
+  "declare const a: Layer.Layer<never>",
+  "declare const b: Layer.Layer<never>",
+  "declare const at: (home: string) => Layer.Layer<never>",
+  "declare const stored: (home: string) => Layer.Layer<never> | undefined",
+  "declare const work: Effect.Effect<string>"
+]
+
+const LAYERS_BEHIND_A_CHOICE = [
+  ...START_OF_A_FILE_WITH_CHOSEN_LAYERS,
+  "export const chosenInTheBody = Effect.map(work, (home) => home ? Layer.merge(a, at(home)) : b)",
+  "export const chosenInAReturn = Effect.map(work, (home) => {",
+  "  return home === \"\" ? b : Layer.provide(a, at(home))",
+  "})",
+  "export const chosenTwice = Effect.map(work, (home) => home === \"\" ? b : home === \"a\" ? a : Layer.mergeAll(a, b, at(home)))",
+  "export const chosenInParentheses = Effect.map(work, (home) => (home ? (Layer.provideMerge(a, at(home))) : b))",
+  "export const onBothSides = Effect.map(work, (home) => home ? Layer.merge(a, at(home)) : Layer.provide(b, at(home)))",
+  "export const besideANewSide = Effect.map(work, (home) => home ? Layer.fresh(Layer.merge(a, at(home))) : Layer.provide(b, at(home)))",
+  "export const withAType = Effect.map(work, (home) => (home ? Layer.merge(a, at(home)) : b) as Layer.Layer<never>)",
+  "export const checked = Effect.map(work, (home) => (home ? Layer.merge(a, at(home)) : b) satisfies Layer.Layer<never>)",
+  "export const present = Effect.map(work, (home) => (home ? Layer.merge(a, at(home)) : undefined)!)",
+  "export const afterOr = Effect.map(work, (home) => stored(home) || Layer.merge(a, at(home)))",
+  "export const beforeOr = Effect.map(work, (home) => Layer.merge(a, at(home)) || b)",
+  "export const afterNoValue = Effect.map(work, (home) => stored(home) ?? Layer.merge(a, at(home)))",
+  "export const beforeNoValue = Effect.map(work, (home) => Layer.merge(a, at(home)) ?? b)",
+  "export const afterAnd = Effect.map(work, (home) => home && Layer.merge(a, at(home)))"
+]
+
+live("a layer that a function with a parameter gives as its result behind a choice is reported on each side of the choice, also behind a second choice, in parentheses, behind a type and on a side of ||, ?? and &&, and a side that is given to Layer.fresh, the condition of a choice and the left side of && are not reported", () =>
+  Effect.gen(function*() {
+    const file = "tests/support/chosen.ts"
+    const allowed = [
+      ...START_OF_A_FILE_WITH_CHOSEN_LAYERS,
+      "export const newOnBothSides = Effect.map(work, (home) => home ? Layer.fresh(Layer.merge(a, at(home))) : Layer.fresh(Layer.provide(b, at(home))))",
+      "export const newInAReturn = Effect.map(work, (home) => {",
+      "  return home === \"\" ? b : Layer.fresh(Layer.provide(a, at(home)))",
+      "})",
+      "export const newTwice = Effect.map(work, (home) => home === \"\" ? b : home === \"a\" ? a : Layer.fresh(Layer.mergeAll(a, b, at(home))))",
+      "export const newAroundTheChoice = Effect.map(work, (home) => Layer.fresh(home ? Layer.merge(a, at(home)) : b))",
+      "export const newAfterOr = Effect.map(work, (home) => stored(home) ?? Layer.fresh(Layer.merge(a, at(home))))",
+      "export const asTheCondition = Effect.map(work, (home) => Layer.merge(a, at(home)) ? home : \"\")",
+      "export const beforeAnd = Effect.map(work, (home) => Layer.merge(a, at(home)) && home)"
+    ]
+    const violations = yield* found({ [file]: LAYERS_BEHIND_A_CHOICE, "tests/support/chosen-new.ts": allowed }, ["."])
+    expect(violations).toEqual([
+      at({ rule: "fresh-layer-in-helper", file, line: 7, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 9, text: "Layer.provide(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 11, text: "Layer.mergeAll(a, b, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 12, text: "Layer.provideMerge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 13, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 13, text: "Layer.provide(b, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 14, text: "Layer.provide(b, at(home))" }),
+      at({ rule: "no-type-assertion", file, line: 15, text: "(home ? Layer.merge(a, at(home)) : b) as Layer.Layer<never>" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 15, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 16, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "no-non-null", file, line: 17, text: "(home ? Layer.merge(a, at(home)) : undefined)!" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 17, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 18, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 19, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 20, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 21, text: "Layer.merge(a, at(home))" }),
+      at({ rule: "fresh-layer-in-helper", file, line: 22, text: "Layer.merge(a, at(home))" })
+    ])
+  }))
+
 const RAW_GIT_CALLS = [
   "import { execFileSync, spawn as started } from \"node:child_process\"",
   "import * as child from \"node:child_process\"",

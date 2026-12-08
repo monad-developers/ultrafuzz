@@ -345,9 +345,22 @@ const functionWithAParameterAround = (node: ts.Node): ts.Node | undefined =>
 const isBuiltNewIn = (node: ts.Node, helper: ts.Node): boolean =>
   ts.findAncestor(node.parent, (above) => above === helper ? "quit" : isALayerCallOf(above, [CALL_THAT_BUILDS_LAYERS_NEW])) !== undefined
 
+const operatorsThatGiveEitherSide: ReadonlyArray<ts.SyntaxKind> = [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken]
+
+const givesThatSide = (holder: ts.BinaryExpression, value: ts.Node): boolean => {
+  const operator = holder.operatorToken.kind
+  return operatorsThatGiveEitherSide.includes(operator) || (operator === ts.SyntaxKind.AmpersandAmpersandToken && holder.right === value)
+}
+
+const givesTheValueOf = (holder: ts.Node, value: ts.Node): boolean => {
+  if (isTheSameValue(holder) || ts.isAsExpression(holder) || ts.isNonNullExpression(holder)) return true
+  if (ts.isConditionalExpression(holder)) return holder.condition !== value
+  return ts.isBinaryExpression(holder) && givesThatSide(holder, value)
+}
+
 const functionThatGives = (value: ts.Node): ts.Node | undefined => {
   const holder = value.parent
-  if (isTheSameValue(holder)) return functionThatGives(holder)
+  if (givesTheValueOf(holder, value)) return functionThatGives(holder)
   if (ts.isArrowFunction(holder)) return holder.body === value ? holder : undefined
   return ts.isReturnStatement(holder) ? functionAround(holder) : undefined
 }
