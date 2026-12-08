@@ -1,7 +1,8 @@
 import type { WatchEvent, WatchRow } from "../engine"
 import { settled } from "../reconciler"
 import type { CleanedRun, CleanupResult } from "../retention"
-import type { RunRecord } from "../types"
+import type { ProgramBuild } from "../build"
+import { isRunBuild, type RunRecord } from "../types"
 
 const COLUMN_GAP = "  "
 
@@ -44,6 +45,25 @@ const cleanupLine = (cleanup: RunRecord["cleanup"]): ReadonlyArray<string> => {
 const routeLine = (harness: Partial<RunRecord["harness"]> | undefined): ReadonlyArray<string> =>
   harness?.provider === undefined || harness.auth === undefined ? [] : [`Model route: ${harness.provider}, ${harness.auth}`]
 
+const SHORT_DIGEST_CHARACTERS = 12
+
+const buildText = (build: ProgramBuild): string => {
+  if (build.kind === "source") return "from source"
+  if (build.commit === null) return "of an unknown commit"
+  const commit = `of commit ${build.commit.slice(0, SHORT_DIGEST_CHARACTERS)}`
+  return build.tree === "clean" ? commit : `${commit} with uncommitted changes`
+}
+
+const buildLine = (build: unknown): ReadonlyArray<string> => {
+  if (!isRunBuild(build)) return []
+  const parts = [
+    `command line ${buildText(build.command_line)}`,
+    ...(build.worker === undefined ? [] : [`worker ${buildText(build.worker)}`]),
+    ...(build.worker_sha256 === "" ? [] : [`worker bundle ${build.worker_sha256.slice(0, SHORT_DIGEST_CHARACTERS)}`])
+  ]
+  return [`Build: ${parts.join(", ")}`]
+}
+
 const SMALLEST_AMOUNT_SHOWN = 0.01
 
 const estimateOf = (cost: number): string => cost < SMALLEST_AMOUNT_SHOWN / 2 ? `< $${SMALLEST_AMOUNT_SHOWN}` : `≈ $${cost.toFixed(2)}`
@@ -69,7 +89,7 @@ const detailLines = (run: RunRecord, afterSummary: ReadonlyArray<string>): strin
 
 export const runDetailLines = (run: RunRecord): string => detailLines(run, [])
 
-export const statusLines = (run: RunRecord): string => detailLines(run, [...routeLine(run.harness), ...costLine(run)])
+export const statusLines = (run: RunRecord): string => detailLines(run, [...routeLine(run.harness), ...costLine(run), ...buildLine(run.ultrafuzz_build)])
 
 export const outcomeFields = (run: RunRecord) => ({
   id: run.id,

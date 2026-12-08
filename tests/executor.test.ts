@@ -1,5 +1,6 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect, test } from "bun:test"
+import { createHash } from "node:crypto"
 import { join } from "node:path"
 import { Clock, Effect, FileSystem, Option, Result } from "effect"
 import { listSync } from "tar"
@@ -10,9 +11,10 @@ import {
   type Executor,
   executorRecord,
   ExecutorRegistry,
-  jobWithDeadlineFromNow,
+  jobAtHandOver,
   MODAL_MAX_RUN_SECONDS,
   RUN_STORE_MOUNT,
+  sha256OfStagedWorker,
   stageRuntime,
   storedRunRecord,
   tarOfDirectory,
@@ -187,7 +189,7 @@ timed("the starting job is the staged job as a launching record that starts now,
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const stagingDirectory = yield* temporaryDirectory
-    const starting = jobWithDeadlineFromNow({ stagingDirectory, timeoutSeconds: 3600 })
+    const starting = jobAtHandOver({ stagingDirectory, timeoutSeconds: 3600 })
     expect(yield* Effect.flip(starting)).toMatchObject({ _tag: "FileSystemFailure", code: "ENOENT" })
     yield* fs.writeFileString(join(stagingDirectory, "job.json"), '{"deadline_at":')
     const cut = yield* Effect.flip(starting)
@@ -199,6 +201,46 @@ timed("the starting job is the staged job as a launching record that starts now,
     const job = yield* starting
     expect(job.record).toMatchObject({ id: ID, state: "launching" })
     expect([Date.parse(job.record.started_at ?? ""), Date.parse(job.deadline_at)]).toEqual([now, now + 3_600_000])
+  }))
+
+const stagedJobWith = Effect.fn("stagedJobWith")(function*(record: object) {
+  const fs = yield* FileSystem.FileSystem
+  const stagingDirectory = yield* temporaryDirectory
+  const staged = { deadline_at: "2000-01-01T00:00:00.000Z", record: { id: ID, state: "prepared", started_at: null, ...record } }
+  yield* fs.writeFileString(join(stagingDirectory, "job.json"), JSON.stringify(staged))
+  return stagingDirectory
+})
+
+const stagedWorker = Effect.fn("stagedWorker")(function*(stagingDirectory: string, bundle: string) {
+  const fs = yield* FileSystem.FileSystem
+  yield* fs.makeDirectory(join(stagingDirectory, "runtime"), { recursive: true })
+  yield* fs.writeFileString(join(stagingDirectory, "runtime/worker.js"), bundle)
+  return createHash("sha256").update(bundle).digest("hex")
+})
+
+const FROM_SOURCE = { command_line: { kind: "source" }, worker_sha256: "" } as const
+
+timed("the starting job has the SHA-256 of the staged worker bundle in the build that the launch wrote, and the digest stays empty when no bundle is staged", () =>
+  Effect.gen(function*() {
+    const stagingDirectory = yield* stagedJobWith({ ultrafuzz_build: FROM_SOURCE })
+    expect(yield* sha256OfStagedWorker(stagingDirectory)).toEqual(Option.none())
+    expect((yield* jobAtHandOver({ stagingDirectory, timeoutSeconds: 3600 })).record.ultrafuzz_build).toEqual(FROM_SOURCE)
+    const sha256 = yield* stagedWorker(stagingDirectory, "the bundle that is uploaded\n")
+    expect(sha256).toMatch(/^[0-9a-f]{64}$/)
+    expect(yield* sha256OfStagedWorker(stagingDirectory)).toEqual(Option.some(sha256))
+    const job = yield* jobAtHandOver({ stagingDirectory, timeoutSeconds: 3600 })
+    expect(job.record.ultrafuzz_build).toEqual({ command_line: { kind: "source" }, worker_sha256: sha256 })
+    expect(Object.keys(job.record.ultrafuzz_build ?? {})).toEqual(["command_line", "worker_sha256"])
+  }))
+
+timed("the starting job of a record without a build of ultrafuzz gets none, and a staged job whose build is no build is refused", () =>
+  Effect.gen(function*() {
+    const withoutBuild = yield* stagedJobWith({})
+    yield* stagedWorker(withoutBuild, "a bundle\n")
+    expect("ultrafuzz_build" in (yield* jobAtHandOver({ stagingDirectory: withoutBuild, timeoutSeconds: 3600 })).record).toBe(false)
+    const noBuild = yield* stagedJobWith({ ultrafuzz_build: { command_line: "source" } })
+    yield* stagedWorker(noBuild, "a bundle\n")
+    expect((yield* Effect.flip(jobAtHandOver({ stagingDirectory: noBuild, timeoutSeconds: 3600 }))).message).toBe("The staged job.json is not a worker job.")
   }))
 
 interface PlatformWithStore {

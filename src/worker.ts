@@ -23,6 +23,7 @@ import {
   Stream
 } from "effect"
 import { stringify as yaml } from "yaml"
+import { BuildOfThisProgram } from "./build"
 import { secretValuesOf, TOKENS_MAY_REMAIN, valuesReplacedLive } from "./codex-login"
 import {
   digest,
@@ -72,7 +73,7 @@ import { FAILURE_EXIT_CODE, ProcessExit, runMain, Stop } from "./runtime"
 import { extractSourceArchive } from "./source-archive"
 import { exitCode, type Handle, type PipeError, Subprocess } from "./subprocess"
 import { defectAsFailure, parsedJson, sentenceOf } from "./thrown"
-import { checked, type Continuation, Harness, type HarnessEnd, type RunRecord, type WorkerJob } from "./types"
+import { checked, type Continuation, Harness, type HarnessEnd, isRunBuild, type RunRecord, type WorkerJob } from "./types"
 
 const MINUTE_MS = 60_000
 
@@ -410,6 +411,8 @@ export const runWorker = Effect.fn("Worker.run")(function*(root: string) {
   yield* failInSystemWords(fs.writeFileString(join(root, "worker.pid"), String(process.pid), { mode: 0o644 }))
   const job = yield* stagedJob(root)
   const record = job.record
+  const buildOfTheLaunch = record.ultrafuzz_build
+  if (isRunBuild(buildOfTheLaunch)) buildOfTheLaunch.worker = yield* BuildOfThisProgram
   const route = routeOf({ harness: record.harness.name, auth: record.harness.auth })
   const key = Result.isSuccess(route) ? environment[route.success.variable] ?? "" : ""
   const secrets = Result.isSuccess(route) ? secretValuesOf(route.success, key) : [key]

@@ -12,7 +12,7 @@ import {
   type Executor,
   ExecutorFailure,
   type ExecutorRefused,
-  jobWithDeadlineFromNow,
+  jobAtHandOver,
   type Launched,
   LaunchNotStarted,
   LaunchUnconfirmed,
@@ -735,7 +735,7 @@ export const makeModalExecutor = Effect.gen(function*() {
       made.storeId = store.volumeId
       const helper = yield* helperSandbox({ client, app, store, mount: "read-write", lifetime: HELPER_SANDBOX_LIFETIME })
       yield* uploadAsOneArchive(helper, staging)
-      const job = yield* withFiles(jobWithDeadlineFromNow({ stagingDirectory: staging, timeoutSeconds: runSeconds }))
+      const job = yield* withFiles(jobAtHandOver({ stagingDirectory: staging, timeoutSeconds: runSeconds }))
       if (job.record.executor.name === "modal") job.record.executor.volume_id = store.volumeId
       yield* asked(() => helper.filesystem.writeText(JSON.stringify(job), `${RUN_STORE_MOUNT}/job.json`))
       yield* asked(() => helper.filesystem.writeText(JSON.stringify(job.record), `${RUN_STORE_MOUNT}/run.json`))

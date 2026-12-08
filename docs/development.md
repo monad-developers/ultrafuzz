@@ -15,7 +15,7 @@ bun run check
 | Effect diagnostics | `bun run lint:effect` | The diagnostics of the Effect language service over the whole project. Errors and warnings fail the step. The step also fails when the language service did not check every file. |
 | Unit tests | `CI=true bun test` | The tests in `tests/`. Some start real child processes: `sh`, `ps`, `id` and other standard tools, and Bun itself. `CI=true` gives the rules of the CI runner on your machine too: Bun then refuses `test.only`. |
 | Pareto tests | `bun run test:pareto` | The Python tests of the Pareto tools. |
-| Build | `bun run build` | The bundles in `dist/`: `cli.js` with the files that it loads when a command needs them, and `worker.js`, which is one file. |
+| Build | `bun run build` | The bundles in `dist/`: `cli.js` with the files that it loads when a command needs them, and `worker.js`, which is one file. Each bundle holds the Git commit of the tree that it was built from ([Run record](internals/run-record.md#the-build-of-ultrafuzz)). |
 
 You can run each step alone. `bun scripts/lint.ts <path>...` checks the files and directories that you name, and in a directory it checks every file.
 
@@ -141,7 +141,7 @@ All of `src/` is Effect code (effect 4.1.7). An expected failure is a tagged err
 | Run lifecycle | `engine.ts`, `reconciler.ts`, `executor.ts` | [Run lifecycle](internals/run-lifecycle.md) |
 | Retention | `retention.ts` | [Retention](internals/retention.md) |
 | Automatic cleanup | `automatic-cleanup.ts`, `host-timer.ts`, `operator.ts` | [Automatic cleanup](internals/automatic-cleanup.md), [Platform modules](internals/platform-modules.md) |
-| Run record and registry | `types.ts`, `store.ts`, `lock.ts` | [Run record](internals/run-record.md), [Run registry](internals/run-registry.md) |
+| Run record and registry | `types.ts`, `build.ts`, `store.ts`, `lock.ts` | [Run record](internals/run-record.md), [Run registry](internals/run-registry.md) |
 | Model routes | `routes.ts`, `codex-login.ts` | [Model routes](internals/model-routes.md) |
 | Workspace and profiles | `home.ts`, `config.ts`, `profiles.ts` | [Workspace and configuration](internals/configuration.md), [Profile catalog](internals/profiles.md) |
 | Docker executor | `docker.ts`, `docker-cli.ts`, `docker-archive.ts` | [Docker executor](internals/docker-executor.md) |

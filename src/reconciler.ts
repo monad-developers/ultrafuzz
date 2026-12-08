@@ -12,7 +12,7 @@ import { environmentSecrets, redactedSentence } from "./redaction"
 import { CREDENTIAL_SOURCES } from "./routes"
 import { type RunBusy, type RunNotFound, RunRegistry, type RunRegistryFailure } from "./store"
 import { defectAsFailure, type Thrown } from "./thrown"
-import type { Collection, RunRecord } from "./types"
+import { type Collection, isRunBuild, type RunRecord } from "./types"
 
 const LOST_AFTER_UNKNOWN_MS = 30 * 60_000
 
@@ -82,6 +82,14 @@ const transcriptWasOmitted = (omitted: ReadonlyArray<OmittedOutput>): boolean =>
 
 const withoutWorkerPromptCount = ({ prompt_redactions: _ofTheWorker, ...record }: RunRecord): RunRecord => record
 
+type BuildInRecord = RunRecord["ultrafuzz_build"]
+
+const buildWithWorkerOf = (host: BuildInRecord, reported: BuildInRecord): BuildInRecord => {
+  if (!isRunBuild(host)) return host
+  const { worker: _reportedBefore, ...launch } = host
+  return isRunBuild(reported) && reported.worker !== undefined ? { ...launch, worker: reported.worker } : launch
+}
+
 const mergeCompletionRecord = (merge: { readonly host: RunRecord; readonly worker: RunRecord; readonly runtimeId: string | undefined }): RunRecord => {
   const { host, worker } = merge
   const { unrecorded: _unrecorded, unknown_since: _unknown, cleanup: _cleanup, ...complete } = worker
@@ -94,6 +102,7 @@ const mergeCompletionRecord = (merge: { readonly host: RunRecord; readonly worke
     executor: { ...host.executor, runtime_id: merge.runtimeId ?? host.executor.runtime_id },
     publication: host.publication,
     state: "finished",
+    ...(host.ultrafuzz_build === undefined ? {} : { ultrafuzz_build: buildWithWorkerOf(host.ultrafuzz_build, worker.ultrafuzz_build) }),
     ...(host.cleanup === undefined ? {} : { cleanup: host.cleanup })
   }
 }

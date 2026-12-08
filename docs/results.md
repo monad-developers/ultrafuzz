@@ -20,6 +20,28 @@ raw/workspace/    when the run wrote them
 
 `run.yml` records the source and the cloned commit, the profile digest, the harness, its version, the model and the effort, the times, the continuation, the outcome and the omissions. It also holds the prompt of the run in the key `prompt`: the text of `prompt.txt` after redaction, character for character, with its line ends, its blank lines and its last newlines. When redaction changed the prompt, `prompt_redactions` counts the replacements, and the text is then not the text that the harness got. The count holds the replacements that the worker made in `prompt.txt` before the collection and those that the collection made on this machine. A package without `prompt.txt` has neither key. The continuation message is not part of `prompt`; it is the file `raw/continuation.txt`. The harness block of `run.yml` also has `provider` (`openrouter`, `openai` or `anthropic`) and `auth` (`api-key` or `subscription`), the model route of the run. A run of an earlier commit of this release has neither key: it ran through OpenRouter with an API key. `status` prints the two values in its text as the line `Model route: <provider>, <auth mode>`. For a run on a subscription that has a cost estimate, `status` prints one more line: `Cost: ≈ $1.23 (subscription estimate)`. A run of Codex on a ChatGPT subscription has no estimate and so no such line: its line is `Model route: openai, subscription`.
 
+`run.yml` also says which build of ultrafuzz made the run, in the key `ultrafuzz_build` after `executor`:
+
+```yaml
+ultrafuzz_build:
+  command_line:
+    kind: bundle
+    commit: COMMIT_OF_THE_COMMAND_LINE
+    tree: clean
+  worker_sha256: SHA256_OF_THE_UPLOADED_WORKER_BUNDLE
+  worker:
+    kind: bundle
+    commit: COMMIT_OF_THE_WORKER
+    tree: clean
+```
+
+- `command_line` is the build of the command line that launched the run, and `worker` is the build of the worker that ran in the sandbox, as the worker itself reported it. Each is one of three cases. `kind: bundle` with a `commit` is a bundle of `bun run build` from the Git tree at that commit; `tree` is `clean`, or `modified` when the tree had uncommitted changes. `kind: bundle` with `commit: null` is a bundle whose build found no Git commit. `kind: source` is a program that ran from the source files, without a build.
+- `worker_sha256` is the SHA-256 of the worker bundle that the launch uploaded. `sha256sum dist/worker.js` gives the same value for the build that was in `dist/` at the launch.
+- `command_line` and `worker` are the same when one build made both. They differ, for example, when the command line ran from the source files and `dist/worker.js` is of an earlier build.
+- A package of a run that was launched before this key existed does not have it. A run whose worker did not report its build has no `worker`.
+
+The same object is in `runs/<run-id>/run.json` and in the `run` object of the JSON output, and `status` prints it as one line ([Command line](cli.md)).
+
 `usage.yml` records the token counts and the cost estimate that were available, with the source of the estimate in `cost_provenance`. The source depends on the harness:
 
 - OpenCode: the costs of the finished steps that OpenCode itself recorded, summed over all sessions. This is an estimate.

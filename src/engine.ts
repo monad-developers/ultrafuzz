@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto"
 import { join, resolve } from "node:path"
 import { Clock, Console, Context, DateTime, Deferred, Effect, Fiber, FileSystem, Layer, Option, Predicate, Result, Schema } from "effect"
 import { remembered } from "./automatic-cleanup"
+import { BuildOfThisProgram } from "./build"
 import { redactedSentence, redactText } from "./redaction"
 import { freshLoginText, secretValuesOf } from "./codex-login"
 import { gitHubIdentity, variableNamedBy, Workspace } from "./config"
@@ -17,6 +18,7 @@ import {
   type RecoveredRecords,
   RUN_ID_REFUSED,
   RUN_STORE_MOUNT,
+  sha256OfStagedWorker,
   withHandlesOf,
   withStoreId
 } from "./executor"
@@ -206,6 +208,9 @@ const runIdAt = (now: DateTime.Utc, random: Uint8Array): string => {
   const stamp = DateTime.formatIso(now).replace(/[-:]/g, "")
   return `${stamp.slice(0, 8)}-${stamp.slice(9, 15)}-${Buffer.from(random).toString("hex")}`
 }
+
+const withUploadedWorker = (record: RunRecord, sha256: Option.Option<string>): RunRecord =>
+  record.ultrafuzz_build === undefined || Option.isNone(sha256) ? record : { ...record, ultrafuzz_build: { ...record.ultrafuzz_build, worker_sha256: sha256.value } }
 
 const excludedSourcePathEntries = (excluded: ReadonlyArray<string>): RunRecord["omitted"] => {
   const reason = "tracked path left out of the source snapshot: it has the name of a credential store or a cache"
@@ -448,6 +453,7 @@ export class Engine extends Context.Service<Engine, {
         if (!model.trim()) return yield* failed("A model is required")
         const wrongProvider = modelRefusal(route, model)
         if (wrongProvider !== undefined) return yield* failed(wrongProvider)
+        const buildOfThisCommandLine = yield* BuildOfThisProgram
         yield* beforeTheRunIsRecorded
 
         const createdAt = yield* DateTime.now
@@ -481,7 +487,8 @@ export class Engine extends Context.Service<Engine, {
             branch: `ultrafuzz/${id}`,
             path: `attempts/${options.label}/runs/${id}`,
             pr_url: null
-          }
+          },
+          ultrafuzz_build: { command_line: buildOfThisCommandLine, worker_sha256: "" }
         }
         yield* registry.write(draft)
         const grantedTimeoutSeconds = draft.executor.timeout_seconds
@@ -538,17 +545,19 @@ export class Engine extends Context.Service<Engine, {
         const submit = Effect.fn("Engine.submit")(function*(staged: Effect.Success<typeof stage>) {
           const launched = yield* staged.platform.launch({ record: staged.launching, stagingDirectory, credential })
           const acceptedAt = yield* nowIso
-          const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) => ({
-            ...current,
-            state: "running",
-            status: "pending",
-            end: current.end === "cancelled" ? "cancelled" : null,
-            exit_code: null,
-            started_at: acceptedAt,
-            finished_at: null,
-            collection: { ...NOTHING_COLLECTED },
-            executor: withHandlesOf(current.executor, launched)
-          }))
+          const uploaded = yield* files(sha256OfStagedWorker(stagingDirectory))
+          const running = yield* registry.update(id, ({ error: _lost, unrecorded: _unrecorded, unknown_since: _unknown, ...current }) =>
+            withUploadedWorker({
+              ...current,
+              state: "running",
+              status: "pending",
+              end: current.end === "cancelled" ? "cancelled" : null,
+              exit_code: null,
+              started_at: acceptedAt,
+              finished_at: null,
+              collection: { ...NOTHING_COLLECTED },
+              executor: withHandlesOf(current.executor, launched)
+            }, uploaded))
           if (running.end === "cancelled") yield* staged.platform.cancel(running)
           return running
         })
@@ -558,10 +567,13 @@ export class Engine extends Context.Service<Engine, {
           const platformMayHaveAcceptedRun = handOver.reachedExecutor && !(failure instanceof LaunchNotStarted)
           const at = yield* nowIso
           const storeLeft = failure instanceof LaunchUnconfirmed ? failure.storeId : undefined
+          const uploaded = platformMayHaveAcceptedRun ? yield* files(sha256OfStagedWorker(stagingDirectory)) : Option.none()
           yield* registry.update(id, (current) => {
             if (!handOver.reachedExecutor && current.state === "finished" && current.end !== "cancelled") return current
             return {
-              ...(platformMayHaveAcceptedRun ? { ...current, executor: withStoreId(current.executor, storeLeft) } : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
+              ...(platformMayHaveAcceptedRun
+                ? withUploadedWorker({ ...current, executor: withStoreId(current.executor, storeLeft) }, uploaded)
+                : endedWithNothingOnExecutor(current, { end: current.end === "cancelled" ? "cancelled" : "error", at })),
               error: detail
             }
           })

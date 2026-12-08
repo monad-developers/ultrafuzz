@@ -1,5 +1,6 @@
 import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
+import { createHash } from "node:crypto"
 import { tmpdir } from "node:os"
 import { basename, dirname, join } from "node:path"
 import { Clock, Context, DateTime, Deferred, Effect, Exit, Fiber, FileSystem, Layer, Option, PlatformError } from "effect"
@@ -178,6 +179,24 @@ live("a launch uploads the staged inputs and then the job with a new deadline, a
     expect(start?.job?.record.state).toBe("launching")
     expect(start?.run).toEqual(start?.job?.record)
     expect((yield* statOf(join(stagingDirectory, "profile/skills/SKILL.md"))).mode).toBe(0o644)
+  }))
+
+live("the job and the record that a launch puts into the store have the SHA-256 of the worker bundle that it uploaded, in the build that the launch wrote, and a record without that build gets none", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const { docker, executor } = yield* dockerHost()
+    const run = dockerRun({ ultrafuzz_build: { command_line: { kind: "source" }, worker_sha256: "" } })
+    const stagingDirectory = yield* stagedRun(run)
+    yield* executor.launch({ record: run, stagingDirectory, credential: CREDENTIAL })
+    const uploaded = createHash("sha256").update(yield* fs.readFile(join(stagingDirectory, "runtime/worker.js"))).digest("hex")
+    expect(uploaded).toBe(createHash("sha256").update("worker bundle\n").digest("hex"))
+    const start = docker.uploads.at(-1)
+    expect(start?.run?.ultrafuzz_build).toEqual({ command_line: { kind: "source" }, worker_sha256: uploaded })
+    expect(start?.job?.record.ultrafuzz_build).toEqual(start?.run?.ultrafuzz_build)
+    expect(Object.keys(start?.run ?? {}).at(-1)).toBe("ultrafuzz_build")
+    const other = yield* dockerHost()
+    yield* launchOf(other.executor, dockerRun())
+    expect(Object.keys(other.docker.uploads.at(-1)?.run ?? {})).not.toContain("ultrafuzz_build")
   }))
 
 live("a launch gives the container no privilege, no Docker socket and no host directory", () =>
