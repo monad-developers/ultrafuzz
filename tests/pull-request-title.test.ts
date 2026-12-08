@@ -20,10 +20,19 @@ const Workflow = Schema.Struct({
   })
 })
 
-const workflow = Effect.gen(function*() {
+const Keys = Schema.Record(Schema.String, Schema.Unknown)
+
+const KeysOfTheTitleJob = Schema.Struct({ jobs: Schema.Struct({ title: Keys }) })
+
+const KeysOfItsStep = Schema.Struct({ steps: Schema.Tuple([Keys]) })
+
+const parsedWorkflow = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
-  return yield* Schema.decodeUnknownEffect(Workflow)(parse(yield* fs.readFileString(WORKFLOW)))
+  const parsed: unknown = parse(yield* fs.readFileString(WORKFLOW))
+  return parsed
 })
+
+const workflow = Effect.flatMap(parsedWorkflow, Schema.decodeUnknownEffect(Workflow))
 
 const checked = Effect.fn("checked")(function*(title: string) {
   const [step] = (yield* workflow).jobs.title.steps
@@ -94,9 +103,10 @@ live("the title reaches the script as a value of the environment, so its text is
 
 live("the title check runs when a pull request is opened and when its title is edited, with no permission and no action of another party", () =>
   Effect.gen(function*() {
-    const fs = yield* FileSystem.FileSystem
     const parsed = yield* workflow
     expect(parsed.on.pull_request.types).toEqual(["opened", "edited", "reopened", "synchronize"])
     expect(parsed.permissions).toEqual({})
-    expect(yield* fs.readFileString(WORKFLOW)).not.toContain("uses:")
+    const job = (yield* Schema.decodeUnknownEffect(KeysOfTheTitleJob)(yield* parsedWorkflow)).jobs.title
+    const { steps: [step] } = yield* Schema.decodeUnknownEffect(KeysOfItsStep)(job)
+    expect([Object.keys(job), Object.keys(step)]).toEqual([["runs-on", "steps"], ["name", "env", "run"]])
   }))
