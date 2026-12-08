@@ -212,9 +212,9 @@ bun run test:on-base <base commit>
 The check works in these steps:
 
 1. The base is the merge base of the commit that you name and `HEAD`. The check reads these two commits. It does not read changes that are in no commit, and the report says so when the work tree has such changes under `src/` or `tests/`.
-2. When the change touches no file under `src/`, the check passes and runs nothing.
+2. When the change touches no file under `src/`, the check passes and runs nothing. It does not read the marks in the text of the pull request then: the old source and the new source are the same, so a mark says nothing that the check can refuse.
 3. It reads the test files under `tests/` that the change adds or changes. A test file has a name that `bun test` runs, such as `name.test.ts`. A test is a call statement whose first argument is the title and whose second argument is a function. The check reads such a call at the top level of the file, in a loop, in a branch of an `if`, and in the function of a `describe` call.
-4. A test is new when no test file that the change changes or removes had a test with its title at the base. A test is changed when such a file had the title with another text. So a test that moves to another file with the same text is not read as new. When no test is new or changed, the check passes and runs nothing.
+4. The check compares each test with the tests at the base: those of its own file, and those that are gone from another test file. A test is gone when the change removed its file, or changed the file so that it no longer holds a test with that text. A test is new when none of these tests had its title. A test is changed when one had the title and none had its text. So a test that moves to another file with the same text is not read as new. A test with the text of a test that stays in another file is new: it is a second test, and it can call other code. When no test is new or changed, the check runs nothing. It passes then, unless the text of the pull request has a mark: such a mark names no test, and the check fails.
 5. It makes a copy of the tree in the temporary directory: every file of `HEAD`, with `src/` of the base in the place of `src/` of `HEAD`. `node_modules` of the work tree is there as a link. The copy is no Git work tree and has no `dist/`. The repository itself is not changed.
 6. It runs the test files that hold a new or changed test in the copy, once, with `bun test` and `CI=true`. The output of that run goes to the error output. Then it removes the copy.
 
@@ -238,7 +238,7 @@ The exit code is 0 when the check passes, 1 when it fails, and 2 when it could n
 Passes on the old source: tests/store.test.ts: a record from before the key existed is read
 ```
 
-The line may be a list item. The check reads the text of the pull request from the environment variable `PULL_REQUEST_TEXT`. The repository has no list of such tests: a list in a file stays after the pull request and nobody reads it again. The mark is in the place that the reviewer reads, next to the sentence of the author that says why. The check does not read that sentence, so the reviewer decides whether the reason holds. A mark that names no such test makes the check fail, so a mark cannot stay after its test changed.
+The line may be a list item. The check reads the text of the pull request from the environment variable `PULL_REQUEST_TEXT`. The repository has no list of such tests: a list in a file stays after the pull request and nobody reads it again. The mark is in the place that the reviewer reads, next to the sentence of the author that says why. The check does not read that sentence, so the reviewer decides whether the reason holds. A mark that names no such test makes the check fail, so a mark cannot stay after its test changed. This holds for every pull request that changes `src/`, also for one that adds or changes no test.
 
 ```sh
 PULL_REQUEST_TEXT="$(cat pull-request.md)" bun run test:on-base origin/release/v0.2.0

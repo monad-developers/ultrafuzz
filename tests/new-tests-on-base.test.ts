@@ -163,6 +163,36 @@ live("a test whose text changed is judged like a new test, and a test that moved
     })
   }), SLOW)
 
+live("a test with the text of a test that stays in another changed file is judged as a new test, and a test that left a changed file with the same text is not judged", () =>
+  Effect.gen(function*() {
+    const copied = yield* changed(BASE, {
+      files: {
+        "src/total.ts": SUM,
+        "tests/sum.test.ts": [...IMPORTS, ADDS, MULTIPLIES],
+        "tests/total.test.ts": ["import { expect, test } from \"bun:test\"", "import * as Source from \"../src/total\"", ADDS]
+      }
+    })
+    expect(yield* check(copied.root)).toEqual({
+      ending: PASSED,
+      out: said([
+        heading(copied),
+        "",
+        THESE_FAIL,
+        "  added tests/sum.test.ts: multiplies two numbers",
+        "",
+        THESE_DID_NOT_LOAD,
+        "  added tests/total.test.ts: adds two numbers"
+      ])
+    })
+    const moved = yield* changed({ ...BASE, "tests/sum.test.ts": [...IMPORTS, ADDS, ADDS_ZERO] }, {
+      files: { "src/sum.ts": SUM_AND_PRODUCT, "tests/sum.test.ts": [...IMPORTS, ADDS], "tests/zero.test.ts": [...IMPORTS, ADDS_ZERO] }
+    })
+    expect(yield* check(moved.root)).toEqual({
+      ending: PASSED,
+      out: said([`${heading(moved)}: the change adds or changes no test under tests/, so there is nothing to run.`])
+    })
+  }), SLOW)
+
 live("a line of the pull request text marks a test that passes on the old source by intent, as a list item and with the line ends of a web form too", () =>
   Effect.gen(function*() {
     const repository = yield* changed(BASE, withProductAnd([
@@ -254,6 +284,26 @@ live("a change of src/ that adds or changes no test passes, also when it changes
     expect(yield* check(repository.root)).toEqual({
       ending: PASSED,
       out: said([`${heading(repository)}: the change adds or changes no test under tests/, so there is nothing to run.`])
+    })
+  }), SLOW)
+
+live("a mark is refused when the change of src/ adds or changes no test, and a mark is not read when the change touches no file under src/", () =>
+  Effect.gen(function*() {
+    const pullRequestText = "Passes on the old source: tests/sum.test.ts: adds two numbers"
+    const withoutTest = yield* changed(BASE, { files: { "src/sum.ts": SUM_AND_PRODUCT } })
+    expect(yield* check(withoutTest.root, { pullRequestText })).toEqual({
+      ending: FOUND,
+      out: said([
+        `${heading(withoutTest)}: the change adds or changes no test under tests/, so there is nothing to run.`,
+        "",
+        MARKS_OF_NO_TEST,
+        "  Passes on the old source: tests/sum.test.ts: adds two numbers"
+      ])
+    })
+    const outside = yield* changed(BASE, { files: { "tests/sum.test.ts": [...IMPORTS, ADDS, ADDS_ZERO] } })
+    expect(yield* check(outside.root, { pullRequestText })).toEqual({
+      ending: PASSED,
+      out: said([`${heading(outside)}: the change touches no file under src/, so there is nothing to check.`])
     })
   }), SLOW)
 
