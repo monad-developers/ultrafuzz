@@ -372,8 +372,8 @@ live("the configuration template is its frozen text", () =>
     const workspace = yield* workspaceAt(home)
     yield* workspace.init
     const template = yield* fs.readFile(join(home, "ultrafuzz.toml"))
-    expect(template.length).toBe(3047)
-    expect(createHash("sha256").update(template).digest("hex")).toBe("b226194ec4ad67de1c740703fdbe0b482923b2cc7014970426a20b5a83d6a16f")
+    expect(template.length).toBe(3034)
+    expect(createHash("sha256").update(template).digest("hex")).toBe("218b8302e7be594e666a02c4e736c2ed30a7a880c1191bd315748c05e8bc4392")
   }))
 
 live("init installs each bundled profile file and directory with the name, the type and the mode that it has in the package", () =>
@@ -404,7 +404,7 @@ live("two inits of one workspace at the same time both succeed", () =>
     const workspace = yield* workspaceAt(home)
     yield* Effect.all([workspace.init, workspace.init, workspace.init], { concurrency: 3 })
     expect(yield* tree(join(home, "prompts"))).toEqual(yield* tree(bundledProfiles))
-    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(3047)
+    expect((yield* fs.readFile(join(home, "ultrafuzz.toml"))).length).toBe(3034)
   }))
 
 const initFrom = Effect.fn("initFrom")(function*(bundle: string, home: string) {

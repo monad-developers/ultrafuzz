@@ -2,6 +2,7 @@ import * as BunFileSystem from "@effect/platform-bun/BunFileSystem"
 import { expect } from "bun:test"
 import { join, resolve } from "node:path"
 import { Effect, FileSystem, Schema } from "effect"
+import { parse } from "yaml"
 import { exportsThatOnlyTestsImport } from "../scripts/lint-exports"
 import { rulesOfTheLint } from "../scripts/lint-rules"
 import * as it from "./support/effect"
@@ -97,4 +98,25 @@ live("the two tables of excepted exports hold the names of the list of the lint,
     expect(numbersOf(text, /The list has (\d+) names for (\d+) exports/)).toEqual([onTheList.length, ofKinds.length + ofOthers.length])
     expect(numbersOf(text, /(\d+) of the (\d+) are of three kinds/)).toEqual([ofKinds.length, ofKinds.length + ofOthers.length])
     expect(numbersOf(text, /The (\d+) other exports are of none of these kinds/)).toEqual([ofOthers.length])
+  }))
+
+const WORKFLOWS = ".github/workflows"
+
+const Triggers = Schema.Struct({ on: Schema.Record(Schema.String, Schema.Unknown) })
+
+const triggersOf = Effect.fn("triggersOf")(function*(file: string) {
+  const workflow = yield* Schema.decodeUnknownEffect(Triggers)(parse(yield* textOf(join(WORKFLOWS, file))))
+  return [file, Object.keys(workflow.on).sort()] as const
+})
+
+live("no workflow runs on a push, as the page says: Check and Pull request run for a pull request only, and Worker image for a pull request and on request", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const files = (yield* fs.readDirectory(join(ROOT, WORKFLOWS))).sort()
+    expect(Object.fromEntries(yield* Effect.forEach(files, triggersOf))).toEqual({
+      "check.yml": ["pull_request"],
+      "image.yml": ["pull_request", "workflow_dispatch"],
+      "pull-request.yml": ["pull_request"]
+    })
+    expect(yield* page).toContain("No workflow runs on a push to a branch. `Pull request` and `Check` run for every pull request, and `Check` has no other trigger.")
   }))

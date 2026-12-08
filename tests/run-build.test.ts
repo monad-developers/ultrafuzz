@@ -121,7 +121,7 @@ live("a launch from the source files records that its command line ran from sour
       const stored = yield* storedAsJson(join(home, "runs", run.id, "run.json"))
       expect(stored).toEqual(run)
       expect(keysOf(stored)).toEqual(KEYS_OF_A_LAUNCHED_RECORD)
-      expect(run.ultrafuzz_version).toBe("0.2.0-experimental")
+      expect(run.ultrafuzz_version).toBe("0.2.0")
     }).pipe(onExecutor({ home, executor }))
   }))
 

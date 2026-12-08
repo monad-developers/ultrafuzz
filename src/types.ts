@@ -2,7 +2,7 @@ import { Schema, type Types } from "effect"
 import { ProgramBuild } from "./build"
 import { AUTH_MODES, type AuthMode, PROVIDERS } from "./routes"
 
-export const VERSION = "0.2.0-experimental"
+export const VERSION = "0.2.0"
 
 export const HARNESSES = ["claude-code", "opencode", "codex"] as const
 export const Harness = Schema.Literals(HARNESSES)

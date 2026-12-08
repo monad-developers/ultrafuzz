@@ -2,7 +2,7 @@
 
 This page lists the real runs of this release, what the tests cover, what is not proven, and what the [specification](https://github.com/monad-developers/ultrafuzz/issues/1342) describes but this release does not have.
 
-> **Experimental release (`0.2.0-experimental`).** The [evidence matrix](#evidence-matrix) lists the real runs, and [Not proven](#not-proven) lists what no real run and no test has shown. No test calls a model. The offline tests use fakes, and the two live tests (one on a real Docker Engine, one on a real Modal account) use a stub harness. Expect failures, and expect the interface to change.
+> **Version `0.2.0`.** The [evidence matrix](#evidence-matrix) lists the real runs, and [Not proven](#not-proven) lists what no real run and no test has shown. No test calls a model. The offline tests use fakes, and the two live tests (one on a real Docker Engine, one on a real Modal account) use a stub harness. The interface can still change before version 1.0.
 
 ## Evidence matrix
 
@@ -73,9 +73,9 @@ These parts are in the code, with tests that call no model:
 
 This list holds each thing that no real run and no test has shown. The [evidence matrix](#evidence-matrix) counts the real runs.
 
-- No real run has completed on the Docker executor. Treat the Docker executor as untested on a commit until the `docker` job of the Check workflow passes for that commit.
+- No real run has completed on the Docker executor. The `docker` job of the Check workflow runs the Docker integration test, with a fake harness, for each pull request and for no push. Treat the Docker executor as untested for a change until that job passes for the pull request of the change.
 - No real run has used the build of this commit. Each real run of the matrix used a build of an earlier commit of this release. The record of each of them is from before the run record named its build ([Run record](internals/run-record.md#the-build-of-ultrafuzz)), so no real run is tied to a commit.
-- A real run that the matrix counts as a run with a report shows that the harness ended and left a report that is not empty. The matrix says nothing about the content of the report or about how the session worked. For `v2/pareto` it does not show: that Codex offers its agent tools in `codex exec` and accepts the agent settings of the profile, that a Claude Code lead session waits for 20 foreground subagents, and that a coordinating session follows the delegation reference of the skill. See [Pareto v2](profiles.md#pareto-v2-work-in-progress).
+- A real run that the matrix counts as a run with a report shows that the harness ended and left a report that is not empty. The matrix says nothing about the content of the report or about how the session worked. For `v2/pareto` it does not show: that Codex offers its agent tools in `codex exec` and accepts the agent settings of the profile, that a Claude Code lead session waits for 20 foreground subagents, and that a coordinating session follows the delegation reference of the skill. See [Pareto v2](profiles.md#pareto-v2).
 - No real run has used the Claude subscription route: no run has used a token of `claude setup-token`, and no test calls Anthropic. Not shown by a run: that the pinned Claude Code signs in with `CLAUDE_CODE_OAUTH_TOKEN` in the new home that the worker makes, that the continuation works with the same token, whether Claude Code reports a cost for such a session, and what it prints for a token that has ended.
 - No real run has used the ChatGPT subscription route: no run has used a real login of the Codex CLI, and no test reads one or calls OpenAI. Not shown by a run: that the pinned Codex accepts a copy of `auth.json` in the new home that the worker makes, under `forced_login_method = "chatgpt"`; that a run of up to 24 hours on a login of at most 6 days does not refresh the tokens; that the login on the host still works after the run; that the continuation (`codex exec resume`) works with the same file; what Codex prints for a login that has ended; and that a Modal secret takes a login file of the real size. The risk of the route is in [Security](security.md#chatgpt-login-file).
 - The real runs of Codex on the OpenAI API and of Claude Code on the Anthropic API show that Codex signs in with the key in `CODEX_API_KEY` and Claude Code with the key in `ANTHROPIC_API_KEY`, under the configuration that the worker of those runs wrote. No test calls either API. Not shown by a run: that the continuation (`codex exec resume`, `claude --resume`) works with the same key, and what each harness prints for a wrong key.
@@ -97,7 +97,7 @@ Each provider has one harness: OpenCode runs OpenRouter models, Codex runs OpenA
 
 A file without an `[openrouter]` table loads. A launch needs only the table of the provider of its harness. A Codex run with an API key records its tokens and a cost estimate from list prices, for a model that the price table holds: see [Result package](results.md#the-cost-of-a-run). [Model routes](config.md#model-routes) has the details.
 
-## Not included in the experimental release
+## Not included in this release
 
 The specification describes these items. This release does not have them:
 

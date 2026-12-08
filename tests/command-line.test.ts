@@ -87,7 +87,7 @@ live("help is answered for the command line and for each command, and with --jso
 live("the version wins over help, and each of them wins over a wrong argument", () =>
   Effect.gen(function*() {
     const version = yield* cli("--version")
-    expect(version).toEqual({ code: 0, out: expect.stringMatching(/^\d+\.\d+\.\d+-experimental\n$/), err: "" })
+    expect(version).toEqual({ code: 0, out: expect.stringMatching(/^\d+\.\d+\.\d+\n$/), err: "" })
     expect(yield* cli("--version", "--help")).toEqual(version)
     expect(yield* cli("--help", "--version")).toEqual(version)
     expect(yield* cli("list", "--bogus", "--version")).toEqual(version)
@@ -247,12 +247,12 @@ const ROOT = resolve(import.meta.dir, "..")
 
 const Manifest = Schema.fromJsonString(Schema.Struct({ version: Schema.String }))
 
-live("the version is an experimental semver that matches package.json, and the help names it", () =>
+live("the version is three numbers with no suffix and matches package.json, and the help names it", () =>
   Effect.gen(function*() {
     const fs = yield* FileSystem.FileSystem
     const version = (yield* cli("--version")).out.trim()
     expect(version).toBe(Schema.decodeUnknownSync(Manifest)(yield* fs.readFileString(join(ROOT, "package.json"))).version)
-    expect(version).toMatch(/^\d+\.\d+\.\d+-experimental$/)
+    expect(version).toMatch(/^\d+\.\d+\.\d+$/)
     const help = (yield* cli("--help")).out
     expect(help).toContain(`ultrafuzz ${version}`)
     expect(help).not.toMatch(/(live|real) run/i)
