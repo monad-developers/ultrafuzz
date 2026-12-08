@@ -1,6 +1,6 @@
 {
   "name": "v2/pareto",
-  "description": "Pareto v2: independent hunters, loss-preserving merges, verification and appeals. Made for Solidity/Foundry projects. Set up for OpenCode, Codex and Claude Code. Work in progress: three live runs have completed on this runner, all on Modal with OpenCode (a Foundry, a Hardhat and a Vyper project). No live run has completed with Codex or Claude Code.",
+  "description": "Pareto v2: independent hunters, loss-preserving merges, verification and appeals. Made for Solidity/Foundry projects. Set up for OpenCode, Codex and Claude Code.",
   "harnesses": ["opencode", "codex", "claude-code"],
   "available": true,
   "requires_properties": false

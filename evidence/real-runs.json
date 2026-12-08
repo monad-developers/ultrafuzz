@@ -1,0 +1,29 @@
+{
+  "schema": "ultrafuzz.real-runs.v1",
+  "runs": [
+    {"date":"2026-11-26","executor":"modal","harness":"opencode","provider":"openrouter","auth":"api-key","profile":"v2/pareto","target":"very-liquid-vaults","status":"failed","end":"error","build_commit":null},
+    {"date":"2026-11-26","executor":"modal","harness":"opencode","provider":"openrouter","auth":"api-key","profile":"v2/pareto","target":"very-liquid-vaults","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-11-26","executor":"modal","harness":"opencode","provider":"openrouter","auth":"api-key","profile":"v2/pareto","target":"stableswap-ng","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-11-26","executor":"modal","harness":"opencode","provider":"openrouter","auth":"api-key","profile":"v2/pareto","target":"venus","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-11-27","executor":"modal","harness":"opencode","provider":"openrouter","auth":"api-key","profile":"v2/property-specification-collaborative","target":"very-liquid-vaults","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-11-27","executor":"modal","harness":"opencode","provider":"openrouter","auth":"api-key","profile":"v2/stateful-fuzzing","target":"very-liquid-vaults","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"codex","provider":"openai","auth":"api-key","profile":"v2/property-specification-collaborative","target":"very-liquid-vaults","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"claude-code","provider":"anthropic","auth":"api-key","profile":"v2/property-specification-collaborative","target":"very-liquid-vaults","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"codex","provider":"openai","auth":"api-key","profile":"v2/property-specification-collaborative","target":"venus","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"claude-code","provider":"anthropic","auth":"api-key","profile":"v2/property-specification-collaborative","target":"venus","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"codex","provider":"openai","auth":"api-key","profile":"v2/property-specification-collaborative","target":"stableswap-ng","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"claude-code","provider":"anthropic","auth":"api-key","profile":"v2/property-specification-collaborative","target":"stableswap-ng","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"codex","provider":"openai","auth":"api-key","profile":"v2/pareto","target":"very-liquid-vaults","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"claude-code","provider":"anthropic","auth":"api-key","profile":"v2/pareto","target":"very-liquid-vaults","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"codex","provider":"openai","auth":"api-key","profile":"v2/pareto","target":"venus","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"claude-code","provider":"anthropic","auth":"api-key","profile":"v2/pareto","target":"venus","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"codex","provider":"openai","auth":"api-key","profile":"v2/pareto","target":"stableswap-ng","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"claude-code","provider":"anthropic","auth":"api-key","profile":"v2/pareto","target":"stableswap-ng","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"claude-code","provider":"anthropic","auth":"api-key","profile":"v2/stateful-fuzzing","target":"stableswap-ng","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"codex","provider":"openai","auth":"api-key","profile":"v2/stateful-fuzzing","target":"stableswap-ng","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"codex","provider":"openai","auth":"api-key","profile":"v2/stateful-fuzzing","target":"venus","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"claude-code","provider":"anthropic","auth":"api-key","profile":"v2/stateful-fuzzing","target":"very-liquid-vaults","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"codex","provider":"openai","auth":"api-key","profile":"v2/stateful-fuzzing","target":"very-liquid-vaults","status":"succeeded","end":"completed","build_commit":null},
+    {"date":"2026-12-07","executor":"modal","harness":"claude-code","provider":"anthropic","auth":"api-key","profile":"v2/stateful-fuzzing","target":"venus","status":"succeeded","end":"completed","build_commit":null}
+  ]
+}

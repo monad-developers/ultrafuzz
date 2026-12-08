@@ -19,6 +19,8 @@
     "test:pareto": "PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s profiles/v2/pareto/skills/pareto-security-review/tests",
     "lint": "bun scripts/lint.ts",
     "lint:effect": "bun scripts/effect-diagnostics.ts",
+    "evidence:add": "bun scripts/evidence.ts add",
+    "evidence:page": "bun scripts/evidence.ts page",
     "check": "bun run typecheck && bun run lint && bun run lint:effect && CI=true bun test && bun run test:pareto && bun run build"
   },
   "effectDiagnosticsBaseline": [],
