@@ -274,6 +274,37 @@ it.live("a Codex turn that does not report its cache writes has them in the part
     expect([(0.2 + 0.02 + 1.2) / 1_000_000, small.cost_usd]).toEqual([0.00000142, 0.000001])
   }))
 
+it.live("a Codex run in which one turn reports its cache writes and another does not keeps the reported writes in its estimate at the cache-write price, and the count of its cache writes stays unknown", () =>
+  Effect.sync(() => {
+    const turns = [
+      turnOf({ input_tokens: 1_000_000, cached_input_tokens: 0, cache_write_input_tokens: 900_000, output_tokens: 50_000 }),
+      turnOf({ input_tokens: 1_000_000, cached_input_tokens: 600_000, output_tokens: 50_000 })
+    ]
+    const usage = usageFromEvents({ name: "codex", model: "gpt-5.6-luna", auth: "api-key" }, turns)
+    const byHand = (500_000 * 0.2 + 600_000 * 0.02 + 900_000 * 0.25 + 100_000 * 1.2) / 1_000_000
+    expect(byHand).toBe(0.457)
+    expect([usage.cache_write_input_tokens, usage.cost_usd]).toEqual([null, 0.457])
+    expect(usage).toEqual({
+      input_tokens: 2_000_000,
+      uncached_input_tokens: 500_000,
+      cached_input_tokens: 600_000,
+      cache_write_input_tokens: null,
+      output_tokens: 100_000,
+      reasoning_output_tokens: null,
+      cost_usd: 0.457,
+      cost_provenance:
+        `${PRICES_READ}; Codex completed lead turns at the prices of gpt-5.6-luna, cache writes at the lowest listed cache-write price where a response reports them and at the input price where it does not; subagents may be absent`
+    })
+    expect(usageFromEvents({ name: "codex", model: "gpt-5.6-luna" }, [...turns].reverse()).cost_usd).toBe(0.457)
+    const withoutAWritePrice = usageFromEvents({ name: "codex", model: "gpt-6-luna" }, turns)
+    expect((500_000 * 0.1 + 600_000 * 0.01 + 900_000 * 0.1 + 100_000 * 0.5) / 1_000_000).toBe(0.196)
+    expect([withoutAWritePrice.cache_write_input_tokens, withoutAWritePrice.cost_usd, withoutAWritePrice.cost_provenance]).toEqual([
+      null,
+      0.196,
+      `${PRICES_READ}; Codex completed lead turns at the prices of gpt-6-luna, cache writes at the input price; subagents may be absent`
+    ])
+  }))
+
 it.live("a model ID that the price table does not hold has no estimate, and the source names the model ID: only the exact ID has a price", () =>
   Effect.sync(() => {
     const turn = turnOf({ input_tokens: 1000, cached_input_tokens: 600, cache_write_input_tokens: 100, output_tokens: 50 })
