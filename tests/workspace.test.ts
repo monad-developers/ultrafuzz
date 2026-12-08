@@ -409,7 +409,7 @@ live("two inits of one workspace at the same time both succeed", () =>
 
 const initFrom = Effect.fn("initFrom")(function*(bundle: string, home: string) {
   const fs = yield* FileSystem.FileSystem
-  const layer = Layer.provide(Workspace.layer, Layer.mergeAll(Layer.succeed(FileSystem.FileSystem, fs), WorkspaceHome.at(home), Layer.succeed(BundledProfiles, bundle)))
+  const layer = Layer.fresh(Layer.provide(Workspace.layer, Layer.mergeAll(Layer.succeed(FileSystem.FileSystem, fs), WorkspaceHome.at(home), Layer.succeed(BundledProfiles, bundle))))
   yield* Effect.provide(Workspace.use((workspace) => workspace.init), layer)
 })
 

@@ -4,8 +4,9 @@ import { realpathSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { Effect, FileSystem, Layer } from "effect"
-import { type Command, environmentOfThisProcessWith, Subprocess } from "../src/subprocess"
+import { environmentOfThisProcessWith, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
+import { fixtureGit } from "./support/git"
 
 const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
 
@@ -27,16 +28,7 @@ interface Checked {
 
 const GIT_OF_THE_TEST_ONLY = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_CEILING_DIRECTORIES: realpathSync(tmpdir()) }
 
-const answerOf = Effect.fn("answerOf")(function*(command: Command, cwd: string) {
-  const result = yield* (yield* Subprocess).run(command, { cwd, env: environmentOfThisProcessWith(GIT_OF_THE_TEST_ONLY) })
-  if (result.ending._tag !== "Exited" || result.ending.code !== 0) {
-    return yield* Effect.die(new Error(`${command.join(" ")} failed (${JSON.stringify(result.ending)}): ${result.stderr.slice(-2000)}`))
-  }
-  return result.stdout.trim()
-})
-
-const git = (cwd: string, args: ReadonlyArray<string>) =>
-  answerOf(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], cwd)
+const git = (cwd: string, args: ReadonlyArray<string>) => Effect.map(fixtureGit(args, cwd), (printed) => printed.trim())
 
 const committed = Effect.fn("committed")(function*(root: string, change: Change) {
   const fs = yield* FileSystem.FileSystem

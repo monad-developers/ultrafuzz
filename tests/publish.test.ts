@@ -10,6 +10,7 @@ import { Publisher } from "../src/publish"
 import { Subprocess } from "../src/subprocess"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
+import { fixtureGit, REAL_GIT_AS_A_SHELL_WORD } from "./support/git"
 import { fakeTool, withEnvironment } from "./support/host-tools"
 import { listedLastNameFirst } from "./support/listing"
 import { isTrustedAsRecordToPublish } from "./support/publication"
@@ -17,8 +18,6 @@ import { isTrustedAsRecordToPublish } from "./support/publication"
 const ID = "20261103-120000-aabbccdd"
 const BRANCH = `ultrafuzz/${ID}`
 const RUN_DIRECTORY = `attempts/baseline/runs/${ID}`
-
-const REAL_GIT = Bun.which("git") ?? "git"
 
 const live = it.liveLayer(Layer.mergeAll(Layer.provide(Git.layer, Subprocess.layer), Subprocess.layer, BunFileSystem.layer, TestConsole.layer))
 
@@ -40,13 +39,6 @@ const recordOfRun = (script: Script): RunRecord => {
   if (!isTrustedAsRecordToPublish(record)) throw new TypeError("The record of the test lacks what the publisher reads.")
   return record
 }
-
-const fixtureGit = Effect.fn("fixtureGit")(function*(args: ReadonlyArray<string>, cwd: string) {
-  const subprocess = yield* Subprocess
-  const result = yield* subprocess.run([REAL_GIT, "-c", "user.name=Fixture", "-c", "user.email=fixture@localhost", ...args], { cwd })
-  if (result.ending._tag !== "Exited" || result.ending.code !== 0) return yield* Effect.die(new Error(result.stderr))
-  return result.stdout
-})
 
 const pull = (number: number, status: PullRequest["status"] = "open", baseBranch = "main"): PullRequest => ({
   number,
@@ -86,7 +78,6 @@ const keepingItsTemporaryDirectories = (fs: FileSystem.FileSystem): FileSystem.F
 
 const resultsRepository = Effect.gen(function*() {
   const fs = yield* FileSystem.FileSystem
-  const subprocess = yield* Subprocess
   const root = yield* fs.makeTempDirectoryScoped({ prefix: "ultrafuzz-publisher-test-" })
   const remote = join(root, "remote.git")
   const seed = join(root, "seed")
@@ -120,7 +111,7 @@ const resultsRepository = Effect.gen(function*() {
         cloneWithoutCheckout: ({ destination }) =>
           called("clone").pipe(
             Effect.andThen(script.clone ?? Effect.void),
-            Effect.andThen(Effect.orDie(subprocess.run([REAL_GIT, "clone", "--no-checkout", remote, destination]))),
+            Effect.andThen(fixtureGit(["clone", "--no-checkout", remote, destination], root)),
             Effect.asVoid
           ),
         pullRequestsNewestFirst: () =>
@@ -138,10 +129,10 @@ const resultsRepository = Effect.gen(function*() {
     )
     const record = recordOfRun(script)
     return Effect.flatMap(Publisher, (publisher) => publisher.publish({ record, packageDirectory })).pipe(
-      Effect.provide(Layer.provide(
+      Effect.provide(Layer.fresh(Layer.provide(
         Publisher.layer,
         Layer.mergeAll(gh, Layer.succeed(FileSystem.FileSystem, script.removalOfTheTemporaryDirectory === "refused" ? keepingItsTemporaryDirectories(fs) : script.files ?? fs))
-      )),
+      ))),
       Effect.match({
         onSuccess: (pullRequest) => ({ answer: pullRequest.pr_url, calls, failure: undefined }),
         onFailure: (failure) => ({ answer: `${failure._tag}: ${failure.message}`, calls, failure })
@@ -323,7 +314,7 @@ live("a commit that fails in a publication is reported as a failed git commit, n
     const results = yield* resultsRepository
     const git = yield* fakeTool({ name: "git" })
     yield* git.behaves(
-      `for argument in "$@"; do if [ "$argument" = commit ]; then echo 'fatal: unable to write new index file' >&2; exit 128; fi; done; exec '${REAL_GIT}' "$@"`
+      `for argument in "$@"; do if [ "$argument" = commit ]; then echo 'fatal: unable to write new index file' >&2; exit 128; fi; done; exec ${REAL_GIT_AS_A_SHELL_WORD} "$@"`
     )
     const failed = yield* results.publishWith()
     expect(failed.answer).toBe("PublicationFailed: git commit failed (128): fatal: unable to write new index file\n")
@@ -496,7 +487,7 @@ const gitOnPathThat = Effect.fn("gitOnPathThat")(function*(behaviour: string) {
   return fake
 })
 
-const RUNS_THE_REAL_GIT = `exec '${REAL_GIT}' "$@" < "$call/input"`
+const RUNS_THE_REAL_GIT = `exec ${REAL_GIT_AS_A_SHELL_WORD} "$@" < "$call/input"`
 
 live("a commit that another party pushed to the branch between the fetch and the push is fetched and kept by the next try", () =>
   Effect.gen(function*() {
@@ -509,7 +500,7 @@ live("a commit that another party pushed to the branch between the fetch and the
     yield* fs.writeFileString(join(competitor, RUN_DIRECTORY, "external.json"), "external result\n")
     yield* fixtureGit(["add", "."], competitor)
     yield* fixtureGit(["commit", "-m", "Concurrent result"], competitor)
-    const pushOfTheCompetitor = `'${REAL_GIT}' -C '${competitor}' push -q origin '${BRANCH}'`
+    const pushOfTheCompetitor = `${REAL_GIT_AS_A_SHELL_WORD} -C '${competitor}' push -q origin '${BRANCH}'`
     yield* gitOnPathThat(
       `for argument in "$@"; do if [ "$argument" = push ] && [ ! -e "$home/raced" ]; then : > "$home/raced"; ${pushOfTheCompetitor} || exit 97; fi; done; ${RUNS_THE_REAL_GIT}`
     )
@@ -587,7 +578,7 @@ live("only the directory of the run is checked out, whatever the results reposit
     }
     yield* results.pushFromSeed("main")
     const git = yield* gitOnPathThat(
-      `'${REAL_GIT}' "$@" < "$call/input"; code=$?; case " $* " in *" sparse-checkout "*) ;; *" checkout "*) find . -path ./.git -prune -o -type f -print > "$call/files" ;; esac; exit $code`
+      `${REAL_GIT_AS_A_SHELL_WORD} "$@" < "$call/input"; code=$?; case " $* " in *" sparse-checkout "*) ;; *" checkout "*) find . -path ./.git -prune -o -type f -print > "$call/files" ;; esac; exit $code`
     )
     expect((yield* results.publishWith()).answer).toBe(pull(1).url)
     const checkouts = (yield* git.calls).flatMap((call, index) => call.args.includes("checkout") && !call.args.includes("sparse-checkout") ? [index] : [])
@@ -624,7 +615,7 @@ live("a git without the sparse-checkout command still publishes", () =>
 live("a sparse-checkout that fails after it set another directory is undone: the publication works and prints nothing", () =>
   Effect.gen(function*() {
     const results = yield* resultsRepository
-    const setsAnotherDirectoryAndFails = `'${REAL_GIT}' sparse-checkout set --cone not-the-run >/dev/null 2>&1; echo "error: the cone could not be set" >&2; exit 129`
+    const setsAnotherDirectoryAndFails = `${REAL_GIT_AS_A_SHELL_WORD} sparse-checkout set --cone not-the-run >/dev/null 2>&1; echo "error: the cone could not be set" >&2; exit 129`
     yield* gitOnPathThat(
       `previous=; for argument in "$@"; do if [ "$previous" = sparse-checkout ] && [ "$argument" = set ]; then ${setsAnotherDirectoryAndFails}; fi; previous=$argument; done; ${RUNS_THE_REAL_GIT}`
     )

@@ -354,7 +354,7 @@ export const stagedRun = Effect.fn("stagedRun")(function*(record: RunRecord) {
 })
 
 export const executorOver = Effect.fn("executorOver")(function*(cli: Layer.Layer<DockerCli>, root: string) {
-  return yield* Effect.provide(dockerExecutor, Layer.mergeAll(cli, Layer.succeed(PackageRoot, root)))
+  return yield* Effect.provide(dockerExecutor, Layer.fresh(Layer.mergeAll(cli, Layer.succeed(PackageRoot, root))))
 })
 
 export const dockerHost = Effect.fn("dockerHost")(function*(dockerfile?: string) {

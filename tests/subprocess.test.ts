@@ -636,6 +636,6 @@ it.effect("a test replaces the service with a layer of fakes", () =>
       spawn: () => Effect.die("not used"),
       detached: () => Effect.die("not used")
     }))
-    const result = yield* Subprocess.use((subprocess) => subprocess.run(["git", "status"])).pipe(Effect.provide(fake))
-    expect(result.stdout).toBe("fake git status\n")
+    const result = yield* Subprocess.use((subprocess) => subprocess.run(["tool", "status"])).pipe(Effect.provide(fake))
+    expect(result.stdout).toBe("fake tool status\n")
   }))

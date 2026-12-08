@@ -13,6 +13,7 @@ import { sentenceOf } from "../src/thrown"
 import type { RunRecord } from "../src/types"
 import * as it from "./support/effect"
 import { engineWith, retentionAt } from "./support/engine"
+import { fixtureGit } from "./support/git"
 import { registryAt, workspaceAt } from "./support/workspace"
 
 const sdk = await import("modal")
@@ -39,7 +40,6 @@ const KEYS = [KEY, OPENAI_KEY, ANTHROPIC_KEY, CLAUDE_TOKEN, ...Object.values(CHA
 const TESTS_OF_THIS_FILE = 9
 const MINUTE = 60_000
 const RUN_ID = /^\d{8}-\d{6}-[a-f0-9]{8}$/
-const GIT_ENVIRONMENT = { ...process.env, GIT_TERMINAL_PROMPT: "0" }
 const CLAUDE_TOKEN_VARIABLE = "ULTRAFUZZ_MODAL_TEST_CLAUDE_TOKEN"
 const HOST_ENVIRONMENT = {
   ...process.env,
@@ -63,12 +63,7 @@ const client = (): ModalClient => connection.client ??= new sdk.ModalClient()
 
 const asked = <A>(request: () => Promise<A>): Effect.Effect<A, string> => Effect.tryPromise({ try: request, catch: String })
 
-const git = Effect.fn("git")(function*(cwd: string, args: ReadonlyArray<string>) {
-  const child = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe", env: GIT_ENVIRONMENT })
-  const [code, stdout, stderr] = yield* Effect.promise(() => Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]))
-  if (code !== 0) return yield* Effect.die(new Error(`git ${args.join(" ")} failed (exit ${code}): ${stderr.slice(-2000)}`))
-  return stdout.trim()
-})
+const git = (cwd: string, args: ReadonlyArray<string>) => Effect.map(fixtureGit(args, cwd), (stdout) => stdout.trim())
 
 const files = (directory: string): Array<string> =>
   readdirSync(directory, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? files(join(directory, entry.name)) : [join(directory, entry.name)])

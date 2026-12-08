@@ -6,6 +6,7 @@ import { dirname, join, resolve } from "node:path"
 import { Effect, FileSystem, Layer } from "effect"
 import { type Command, environmentOfThisProcessWith, Subprocess } from "../src/subprocess"
 import * as it from "./support/effect"
+import { fixtureGit } from "./support/git"
 
 const live = it.liveLayer(Layer.mergeAll(Subprocess.layer, BunFileSystem.layer))
 
@@ -35,8 +36,7 @@ const answerOf = Effect.fn("answerOf")(function*(command: Command, cwd: string) 
   return result.stdout.trim()
 })
 
-const git = (cwd: string, args: ReadonlyArray<string>) =>
-  answerOf(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", ...args], cwd)
+const git = (cwd: string, args: ReadonlyArray<string>) => Effect.map(fixtureGit(args, cwd), (printed) => printed.trim())
 
 const packageIn = Effect.fn("packageIn")(function*(directory: string) {
   const fs = yield* FileSystem.FileSystem

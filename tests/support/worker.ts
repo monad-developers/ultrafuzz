@@ -142,7 +142,7 @@ interface Spawn {
 type Spawned = (spawn: Spawn) => void
 
 const subprocessOf = (bin: string, setting: Pick<WorkerSetting, "sync" | "spawned" | "startedAs">): Layer.Layer<Subprocess> =>
-  Layer.provide(
+  Layer.fresh(Layer.provide(
     Layer.effect(
       Subprocess,
       Effect.map(Subprocess, (real) =>
@@ -156,7 +156,7 @@ const subprocessOf = (bin: string, setting: Pick<WorkerSetting, "sync" | "spawne
         }))
     ),
     Subprocess.layer
-  )
+  ))
 
 interface WorkerSetting {
   readonly credentials?: Readonly<Record<string, string>>
@@ -173,7 +173,7 @@ type RunToWorkOn = Pick<StagedRun, "root" | "bin"> & Partial<Pick<StagedRun, "cr
 export const workerOn = Effect.fn("workerOn")((staged: RunToWorkOn, setting: WorkerSetting = {}) =>
   Effect.provide(
     Worker.runWorker(staged.root),
-    Layer.mergeAll(
+    Layer.fresh(Layer.mergeAll(
       limitsOf(setting.limits ?? {}),
       Layer.succeed(WorkerEnvironment, {
         PATH: `${staged.bin}:/usr/bin:/bin`,
@@ -182,7 +182,7 @@ export const workerOn = Effect.fn("workerOn")((staged: RunToWorkOn, setting: Wor
       setting.files ?? BunFileSystem.layer,
       subprocessOf(staged.bin, setting),
       setting.stop ?? neverStopped
-    )
+    ))
   )
 )
 

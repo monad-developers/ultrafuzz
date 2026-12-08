@@ -21,7 +21,7 @@ const files = BunFileSystem.layer
 const servicesOfWorkspace = (home: string) =>
   Layer.fresh(Layer.provide(Layer.mergeAll(RunRegistry.layer, Workspace.layer, ProfileCatalog.layer), Layer.mergeAll(files, WorkspaceHome.at(home))))
 
-const servicesOfCatalog = (root: string) => Layer.provide(ProfileCatalog.at(root), files)
+const servicesOfCatalog = (root: string) => Layer.fresh(Layer.provide(ProfileCatalog.at(root), files))
 
 export const registryAt = Effect.fn("registryAt")((home: string) =>
   Effect.provide(Effect.map(RunRegistry, (registry) => registry), servicesOfWorkspace(home))

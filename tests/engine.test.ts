@@ -695,7 +695,7 @@ const publisherOverGhThatRecords = (asked: Array<string>): Layer.Layer<Publisher
       createPullRequest: refusing("create")
     })
   )
-  return Layer.provide(Publisher.layer, Layer.mergeAll(gh, gitOfThisMachine, BunFileSystem.layer))
+  return Layer.fresh(Layer.provide(Publisher.layer, Layer.mergeAll(gh, gitOfThisMachine, BunFileSystem.layer)))
 }
 
 timed("a recovered run whose stored record names one repository as its source and as its results repository, in two spellings, is collected and not published, and GitHub is asked nothing", () =>

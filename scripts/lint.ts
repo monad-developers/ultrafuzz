@@ -59,6 +59,24 @@ const FILE_CALL_THAT_CAN_REMOVE_A_TREE = "remove"
 
 const optionsThatCanRemoveATree: ReadonlyArray<string> = ["recursive", "__proto__"]
 
+const MODULE_OF_THE_LAYERS = "Layer"
+
+const callsThatComposeLayers: ReadonlyArray<string> = ["provide", "provideMerge", "merge", "mergeAll"]
+
+const CALL_THAT_BUILDS_LAYERS_NEW = "fresh"
+
+const PROGRAM_OF_THE_FIXTURE_HELPER = "git"
+
+const MODULE_OF_THE_FIXTURE_HELPER = "tests/support/git.ts"
+
+const FUNCTION_THAT_FINDS_A_PROGRAM = "which"
+
+const functionsThatStartACommand: ReadonlyArray<string> = ["run", "spawn", "spawnSync", "detached"]
+
+const OPTION_THAT_HOLDS_A_COMMAND = "cmd"
+
+const modulesThatStartAProgram: ReadonlyArray<string> = ["node:child_process", "child_process"]
+
 const IDENTIFIER = /^[A-Za-z_$][\w$]*$/
 
 const testFunctionsOfBun: ReadonlyArray<string> = ["test", "it", "describe"]
@@ -80,7 +98,17 @@ const syntaxOfName: ReadonlyMap<string, TextSyntax> = new Map([
 
 const SHELL_SHEBANG = /^#!\s*(?:\/usr\/bin\/env\s+)?(?:\/bin\/|\/usr\/bin\/)?(?:sh|bash|dash)\b/
 
-const filesWithoutACommentRule: ReadonlyArray<RegExp> = [/^profiles\//, /\.md$/, /^bun\.lock$/]
+const filesThatNoRuleChecks: ReadonlyArray<RegExp> = [/^profiles\//]
+
+const filesWithoutACommentRule: ReadonlyArray<RegExp> = [/\.md$/, /^bun\.lock$/]
+
+const invisibleCharacters: ReadonlyArray<readonly [first: number, last: number]> = [
+  [0x00a0, 0x00a0],
+  [0x200b, 0x200f],
+  [0x202a, 0x202e],
+  [0x2060, 0x2069],
+  [0xfeff, 0xfeff]
+]
 
 const anyFile = new Bun.Glob("**/*")
 
@@ -105,7 +133,7 @@ const namedFiles = named
 
 const readFiles = [...namedFiles, ...(tracked ?? []).map((file) => resolve(root, file))]
   .filter(isFile)
-  .filter((file) => !filesWithoutACommentRule.some((pattern) => pattern.test(relative(root, file))))
+  .filter((file) => !filesThatNoRuleChecks.some((pattern) => pattern.test(relative(root, file))))
   .sort()
 
 const isConstAssertion = (type: ts.TypeNode): boolean =>
@@ -270,9 +298,12 @@ const isAnOpenRecord = (node: ts.Node): boolean => {
     node.typeArguments?.[1]?.kind === ts.SyntaxKind.UnknownKeyword
 }
 
-const importedNamesOf = (source: ts.SourceFile): ReadonlySet<string> =>
+const isAnImportFrom = (statement: ts.Statement, modules: ReadonlyArray<string> | undefined): statement is ts.ImportDeclaration =>
+  ts.isImportDeclaration(statement) && (modules === undefined || (ts.isStringLiteralLike(statement.moduleSpecifier) && modules.includes(statement.moduleSpecifier.text)))
+
+const importedNamesOf = (source: ts.SourceFile, modules?: ReadonlyArray<string>): ReadonlySet<string> =>
   new Set(source.statements.flatMap((statement) => {
-    const clause = ts.isImportDeclaration(statement) ? statement.importClause : undefined
+    const clause = isAnImportFrom(statement, modules) ? statement.importClause : undefined
     if (clause === undefined) return []
     const bindings = clause.namedBindings
     const named = bindings === undefined ? [] : ts.isNamespaceImport(bindings) ? [bindings.name.text] : bindings.elements.map((element) => element.name.text)
@@ -293,6 +324,93 @@ const callThatCanRemoveATree = (member: ts.Node): ts.CallExpression | undefined 
   const call = callee.parent
   if (!ts.isCallExpression(call) || call.expression !== callee) return undefined
   return call.arguments.some(ts.isSpreadElement) || !call.arguments.slice(1).every(isWrittenWithoutRecursion) ? call : undefined
+}
+
+const layerCallOf = (node: ts.Node): string | undefined => {
+  const member = ts.isCallExpression(node) ? namedMemberOf(node.expression) : undefined
+  return member !== undefined && ts.isIdentifier(member.object) && member.object.text === MODULE_OF_THE_LAYERS ? member.name : undefined
+}
+
+const isALayerCallOf = (node: ts.Node, names: ReadonlyArray<string>): boolean => names.includes(layerCallOf(node) ?? "")
+
+const isAPartOfALargerLayer = (node: ts.Node): boolean => {
+  const value = withItsParentheses(node)
+  const holder = value.parent
+  return ts.isCallExpression(holder) && holder.arguments.some((argument) => argument === value) && isALayerCallOf(holder, callsThatComposeLayers)
+}
+
+const functionWithAParameterAround = (node: ts.Node): ts.Node | undefined =>
+  ts.findAncestor(node.parent, (above) => ts.isFunctionLike(above) && positionalParameters(above).length > 0)
+
+const isBuiltNewIn = (node: ts.Node, helper: ts.Node): boolean =>
+  ts.findAncestor(node.parent, (above) => above === helper ? "quit" : isALayerCallOf(above, [CALL_THAT_BUILDS_LAYERS_NEW])) !== undefined
+
+const operatorsThatGiveEitherSide: ReadonlyArray<ts.SyntaxKind> = [ts.SyntaxKind.BarBarToken, ts.SyntaxKind.QuestionQuestionToken]
+
+const givesThatSide = (holder: ts.BinaryExpression, value: ts.Node): boolean => {
+  const operator = holder.operatorToken.kind
+  return operatorsThatGiveEitherSide.includes(operator) || (operator === ts.SyntaxKind.AmpersandAmpersandToken && holder.right === value)
+}
+
+const givesTheValueOf = (holder: ts.Node, value: ts.Node): boolean => {
+  if (isTheSameValue(holder) || ts.isAsExpression(holder) || ts.isNonNullExpression(holder)) return true
+  if (ts.isConditionalExpression(holder)) return holder.condition !== value
+  return ts.isBinaryExpression(holder) && givesThatSide(holder, value)
+}
+
+const functionThatGives = (value: ts.Node): ts.Node | undefined => {
+  const holder = value.parent
+  if (givesTheValueOf(holder, value)) return functionThatGives(holder)
+  if (ts.isArrowFunction(holder)) return holder.body === value ? holder : undefined
+  return ts.isReturnStatement(holder) ? functionAround(holder) : undefined
+}
+
+const isALayerThatAHelperDoesNotBuildNew = (node: ts.Node): boolean => {
+  if (!isALayerCallOf(node, callsThatComposeLayers) || isAPartOfALargerLayer(node)) return false
+  const helper = functionWithAParameterAround(node)
+  if (helper === undefined || isBuiltNewIn(node, helper)) return false
+  return isNamedFunction(helper) || functionThatGives(node) === helper
+}
+
+const valueInside = (written: ts.Expression): ts.Expression =>
+  ts.isParenthesizedExpression(written) || ts.isAsExpression(written) || ts.isSatisfiesExpression(written) ? valueInside(written.expression) : written
+
+const isTheProgramOfTheFixtureHelper = (written: ts.Expression | undefined): boolean => {
+  const word = written === undefined ? undefined : valueInside(written)
+  return word !== undefined && ts.isStringLiteralLike(word) && word.text === PROGRAM_OF_THE_FIXTURE_HELPER
+}
+
+const firstWordOf = (text: string): string | undefined => text.trimStart().split(/\s/)[0]
+
+const startsWithTheProgramOfTheFixtureHelper = (written: ts.Expression | undefined): boolean => {
+  const line = written === undefined ? undefined : valueInside(written)
+  if (line === undefined) return false
+  if (ts.isStringLiteralLike(line)) return firstWordOf(line.text) === PROGRAM_OF_THE_FIXTURE_HELPER
+  return ts.isTemplateExpression(line) && /\S\s/.test(line.head.text) && firstWordOf(line.head.text) === PROGRAM_OF_THE_FIXTURE_HELPER
+}
+
+const commandIn = (written: ts.Expression | undefined): ts.Expression | undefined => {
+  const started = written === undefined ? undefined : valueInside(written)
+  if (started === undefined || !ts.isObjectLiteralExpression(started)) return started
+  return started.properties.flatMap((option) =>
+    ts.isPropertyAssignment(option) && (ts.isIdentifier(option.name) || ts.isStringLiteralLike(option.name)) && option.name.text === OPTION_THAT_HOLDS_A_COMMAND ? [valueInside(option.initializer)] : []
+  )[0]
+}
+
+const programOf = (command: ts.Expression | undefined): ts.Expression | undefined => {
+  const program = command !== undefined && ts.isArrayLiteralExpression(command) ? command.elements[0] : command
+  return isTheProgramOfTheFixtureHelper(program) ? program : undefined
+}
+
+const programStartedWithoutTheFixtureHelper = (node: ts.Node, startersOfPrograms: ReadonlySet<string>): ts.Expression | undefined => {
+  if (!ts.isCallExpression(node)) return undefined
+  const first = node.arguments[0]
+  const member = namedMemberOf(node.expression)
+  const name = ts.isIdentifier(node.expression) ? node.expression.text : member?.name
+  if (name === FUNCTION_THAT_FINDS_A_PROGRAM && isTheProgramOfTheFixtureHelper(first)) return first
+  const holder = member?.object ?? node.expression
+  if (ts.isIdentifier(holder) && startersOfPrograms.has(holder.text) && startsWithTheProgramOfTheFixtureHelper(first)) return first
+  return name !== undefined && functionsThatStartACommand.includes(name) ? programOf(commandIn(first)) : undefined
 }
 
 const isTakenApartByAnAssignment = (node: ts.Node): boolean => {
@@ -332,6 +450,8 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
   const openRecordsAreRefused = rootsWithoutAnOpenRecord.some(inRoot) && !filesAtABoundaryOfFreeJson.includes(name)
   const rawFileCallsAreRefused = rootsWithNamedFileCalls.some(inRoot) && name !== MODULE_OF_THE_RAW_FILE_CALLS
   const imported = rawFileCallsAreRefused ? importedNamesOf(source) : new Set<string>()
+  const fixturesGoThroughTheHelper = holdsTests && name !== MODULE_OF_THE_FIXTURE_HELPER
+  const startersOfPrograms = fixturesGoThroughTheHelper ? importedNamesOf(source, modulesThatStartAProgram) : new Set<string>()
   const isImported = (value: ts.Expression | undefined): boolean => value !== undefined && ts.isIdentifier(value) && imported.has(value.text)
   const mayHoldHtmlComments = javaScriptExtensions.includes(extname(file))
   const found: Array<Violation> = []
@@ -397,6 +517,9 @@ const checkTypeScript = (file: string, text: string): ReadonlyArray<Violation> =
     }
     const fileMemberTaken = rawFileCallsAreRefused ? takenOutOfAnObject(node) ?? takenOutByAnAssignment(node) : undefined
     if (fileMemberTaken !== undefined && fileCallsKeptInOneModule.includes(fileMemberTaken) && !isImported(objectTakenApartAt(node))) report("no-raw-file-call", span(node))
+    if (holdsTests && isALayerThatAHelperDoesNotBuildNew(node)) report("fresh-layer-in-helper", span(node))
+    const startedProgram = fixturesGoThroughTheHelper ? programStartedWithoutTheFixtureHelper(node, startersOfPrograms) : undefined
+    if (startedProgram !== undefined) report("no-raw-git-call", span(startedProgram))
     if (parametersAreChecked && isNamedFunction(node)) {
       const parameters = positionalParameters(node)
       const mirrorsBun = mayReturnAFunctionOfThree && (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) && isReturnedByANamedFunction(node)
@@ -418,11 +541,34 @@ const textSyntaxOf = (file: string, text: string): TextSyntax | undefined =>
 
 const isTypeScript = (file: string): boolean => [...typeScriptExtensions, ...javaScriptExtensions].includes(extname(file))
 
-const check = ({ file, text }: { readonly file: string; readonly text: string }): ReadonlyArray<Violation> => {
+interface TextFile {
+  readonly file: string
+  readonly text: string
+}
+
+const isInvisible = (code: number): boolean => invisibleCharacters.some(([first, last]) => code >= first && code <= last)
+
+const codePointName = (code: number): string => `U+${code.toString(16).toUpperCase().padStart(4, "0")}`
+
+const invisibleCharactersIn = ({ file, text }: TextFile): ReadonlyArray<Violation> => {
+  const found: Array<Violation> = []
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index)
+    if (isInvisible(code)) found.push({ ...violationAt({ rule: "no-invisible-character", file, text, span: { start: index, end: index } }), text: codePointName(code) })
+  }
+  return found
+}
+
+const commentsAndCodeOf = ({ file, text }: TextFile): ReadonlyArray<Violation> | undefined => {
+  if (filesWithoutACommentRule.some((pattern) => pattern.test(relative(root, file)))) return []
   if (isTypeScript(file)) return checkTypeScript(file, text)
   const syntax = textSyntaxOf(file, text)
-  if (syntax === undefined) return [unknownFileType(file)]
-  return commentsIn(syntax, text).map((span) => violationAt({ rule: "no-comment", file, text, span }))
+  return syntax === undefined ? undefined : commentsIn(syntax, text).map((span) => violationAt({ rule: "no-comment", file, text, span }))
+}
+
+const check = (one: TextFile): ReadonlyArray<Violation> => {
+  const found = commentsAndCodeOf(one)
+  return found === undefined ? [unknownFileType(one.file)] : [...found, ...invisibleCharactersIn(one)]
 }
 
 const read = readFiles.map((file) => ({ file, name: relative(root, file), text: ts.sys.readFile(file) ?? "" }))

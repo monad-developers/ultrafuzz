@@ -2,6 +2,7 @@ import { expect } from "bun:test"
 import { dirname, join, resolve } from "node:path"
 import { Effect, FileSystem } from "effect"
 import { Subprocess } from "../../src/subprocess"
+import { fixtureGit } from "./git"
 
 const LINT = resolve(import.meta.dir, "../../scripts/lint.ts")
 
@@ -34,8 +35,7 @@ export const found = Effect.fn("found")(function*(files: Files, args: ReadonlyAr
 
 export const gitWorkTreeWith = Effect.fn("gitWorkTreeWith")(function*(files: Files) {
   const root = yield* directoryWith(files)
-  const made = yield* (yield* Subprocess).run(["git", "init", "--quiet"], { cwd: root })
-  expect(made.ending).toEqual({ _tag: "Exited", code: 0 })
+  yield* fixtureGit(["init", "--quiet"], root)
   return root
 })
 
