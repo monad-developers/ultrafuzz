@@ -10,13 +10,17 @@ import {
   BYTES_PER_MEBIBYTE,
   copyOneFileOrLink,
   directoryHeldOpen,
+  existsFollowingLinks,
   failInSystemWords,
   FileSystemFailure,
   ifPresent,
   namedByItsPath,
+  namesInAnyOrder,
   notRegularFile,
   OWNER_ONLY_FILE,
   readSmallRegularFile,
+  removeWholeTree,
+  sortedNamesIn,
   TEMPORARY_FILE_REMOVAL_LIMIT,
   textWithByteOrderMarkKept
 } from "./files"
@@ -65,10 +69,7 @@ const carriesWhatWasThrown = (failure: unknown): failure is FileSystemFailure | 
 
 export const asThrownByTheSystem = (failure: unknown): unknown => carriesWhatWasThrown(failure) ? failure.cause : failure
 
-export const pathExists = Effect.fn("Harnesses.pathExists")(function*(path: string) {
-  const fs = yield* FileSystem.FileSystem
-  return yield* Effect.orElseSucceed(fs.exists(path), () => false)
-})
+export const pathExists = Effect.fn("Harnesses.pathExists")((path: string) => Effect.orElseSucceed(existsFollowingLinks(path), () => false))
 
 export const HARNESS_UID = 10001
 
@@ -84,7 +85,7 @@ export const copyDirectory: (source: string, destination: string) => Effect.Effe
     const fs = yield* FileSystem.FileSystem
     if (!(yield* pathExists(source))) return
     yield* fs.makeDirectory(destination, { recursive: true })
-    for (const name of yield* fs.readDirectory(source)) {
+    for (const name of yield* namesInAnyOrder(source)) {
       const from = join(source, name)
       const to = join(destination, name)
       const info = yield* fs.lstat(from)
@@ -100,7 +101,7 @@ export const regularFilesBelow: (directory: string) => Effect.Effect<Array<strin
     const fs = yield* FileSystem.FileSystem
     if (!(yield* pathExists(directory))) return []
     const found: Array<string> = []
-    for (const name of [...(yield* fs.readDirectory(directory))].sort()) {
+    for (const name of yield* sortedNamesIn(directory)) {
       const path = join(directory, name)
       const info = yield* fs.lstat(path)
       if (info.type === "Directory") found.push(...(yield* regularFilesBelow(path)))
@@ -247,7 +248,7 @@ export const takeBackLoginFile = Effect.fn("Harnesses.takeBackLoginFile")(functi
   const path = join(root, LOGIN_FILE_BELOW_ROOT)
   const below = join(yield* directoryHeldOpen(home), LOGIN_FILE)
   const file = yield* readSmallRegularFile(below, LOGIN_FILE_LIMIT_BYTES)
-  yield* Effect.mapError(failInSystemWords(fs.remove(below, { recursive: true, force: true })), namedByItsPath(path, below))
+  yield* Effect.mapError(failInSystemWords(removeWholeTree(below)), namedByItsPath(path, below))
   switch (file._tag) {
     case "Read":
       return { _tag: "Read", tokens: tokenValuesOf(file.bytes.toString("utf8")) } satisfies LoginTakenBack
@@ -353,7 +354,7 @@ const privateCopyOfSessionStore = Effect.fn("Harnesses.privateCopyOfSessionStore
   const until = (yield* Clock.currentTimeMillis) + SESSION_STORE_COPY_LIMIT_MS
   const directory = yield* Effect.acquireRelease(
     failInSystemWords(fs.makeTempDirectory({ directory: besideSnapshot, prefix: "opencode-store-" })),
-    (made) => fs.remove(made, { recursive: true, force: true }).pipe(Effect.timeoutOption(TEMPORARY_FILE_REMOVAL_LIMIT), Effect.ignore)
+    (made) => removeWholeTree(made).pipe(Effect.timeoutOption(TEMPORARY_FILE_REMOVAL_LIMIT), Effect.ignore)
   )
   const copy = join(directory, DATABASE_FILE)
   for (const suffix of FILES_THAT_HOLD_THE_SESSIONS) {

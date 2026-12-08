@@ -2,7 +2,7 @@ import { join } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Option, Result } from "effect"
 import { Workspace } from "./config"
 import { CredentialsNotFound, ExecutorFailure, ExecutorRegistry, NO_RECORDED_VOLUME_ID, type RemovedResource, type StoreIdentity } from "./executor"
-import { failInSystemWords, type FileSystemFailure, ifPresent } from "./files"
+import { failInSystemWords, type FileSystemFailure, ifPresent, sortedNamesIn } from "./files"
 import { WorkspaceHome } from "./home"
 import { neverReachedExecutor, nowIso } from "./reconciler"
 import { redactedSentence } from "./redaction"
@@ -162,10 +162,12 @@ export class Retention extends Context.Service<Retention, {
       const registry = yield* RunRegistry
       const executors = yield* ExecutorRegistry
 
+      const files = Effect.provideService(FileSystem.FileSystem, fs)
+
       const runIdsOldestFirst = Effect.map(
-        ifPresent(fs.readDirectory(runsDirectory)),
-        (names) => Option.getOrElse(names, () => []).filter((name) => isRunId(name)).sort()
-      ).pipe(failInSystemWords)
+        ifPresent(sortedNamesIn(runsDirectory)),
+        (names) => Option.getOrElse(names, () => []).filter((name) => isRunId(name))
+      ).pipe(failInSystemWords, files)
 
       const usableRecord = Effect.fn("Retention.usableRecord")(function*(id: string, attempted?: Set<string>) {
         const read = yield* Effect.result(registry.read(id))

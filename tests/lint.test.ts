@@ -534,6 +534,112 @@ live("the global console is reported in src in every form, and nowhere else", ()
     ])
   }))
 
+const RAW_FILE_CALLS = [
+  "import { Effect, type FileSystem } from \"effect\"",
+  "declare const fs: FileSystem.FileSystem",
+  "declare const disk: FileSystem.FileSystem",
+  "declare const options: { readonly recursive: boolean }",
+  "declare const recursive: boolean",
+  "export const text = fs.readFileString(\"a\")",
+  "export const names = disk.readDirectory(\"a\")",
+  "export const copied = fs.copy(\"a\", \"b\")",
+  "export const there = Effect.forEach([\"a\"], fs.exists, { concurrency: 1 })",
+  "export const inBrackets = fs[\"readFileString\"](\"a\")",
+  "export const { exists, copy: tree } = fs",
+  "export const read = ({ readDirectory }: FileSystem.FileSystem) => readDirectory(\"a\")",
+  "export const removed = fs.remove(\"a\", { recursive: true, force: true })",
+  "export const notRemoved = fs.remove(\"a\", { recursive: false })",
+  "export const inQuotes = fs.remove(\"a\", { \"recursive\": true })",
+  "export const byShortName = fs.remove(\"a\", { recursive })",
+  "export const byComputedName = fs.remove(\"a\", { [\"recursive\"]: true })",
+  "export const bySpread = fs.remove(\"a\", { force: true, ...options })",
+  "export const byName = fs.remove(\"a\", options)",
+  "export const byArguments = (all: [string]) => fs.remove(...all)",
+  "export const removedInBrackets = disk[\"remove\"](\"a\", { recursive: true })",
+  "declare let copy: unknown",
+  "declare let later: unknown",
+  ";({ copy } = fs)",
+  ";({ exists: later } = disk)",
+  ";[{ readDirectory: later }] = [fs]",
+  ";({ deep: { readFileString: later } } = { deep: fs })",
+  ";({ deep: { copy: later } = Effect } = { deep: fs })",
+  "for ({ exists: later } of [fs]) void later",
+  "export const inParentheses = (fs.remove)(\"a\", { recursive: true })",
+  "export const byPrototype = fs.remove(\"a\", { __proto__: { recursive: true } })",
+  "export const byPrototypeInQuotes = fs.remove(\"a\", { \"__proto__\": options })"
+]
+
+live("a raw file call is reported in src in every form and on a value of any name, and a remove is reported when its options ask for a whole tree or cannot be read", () =>
+  Effect.gen(function*() {
+    const violations = yield* found({ "src/engine.ts": RAW_FILE_CALLS }, ["src"])
+    const file = "src/engine.ts"
+    expect(violations).toEqual([
+      at({ rule: "no-raw-file-call", file, line: 6, text: "fs.readFileString" }),
+      at({ rule: "no-raw-file-call", file, line: 7, text: "disk.readDirectory" }),
+      at({ rule: "no-raw-file-call", file, line: 8, text: "fs.copy" }),
+      at({ rule: "no-raw-file-call", file, line: 9, text: "fs.exists" }),
+      at({ rule: "no-raw-file-call", file, line: 10, text: "fs[\"readFileString\"]" }),
+      at({ rule: "no-raw-file-call", file, line: 11, text: "exists" }),
+      at({ rule: "no-raw-file-call", file, line: 11, text: "copy: tree" }),
+      at({ rule: "no-raw-file-call", file, line: 12, text: "readDirectory" }),
+      at({ rule: "no-raw-file-call", file, line: 13, text: "fs.remove(\"a\", { recursive: true, force: true })" }),
+      at({ rule: "no-raw-file-call", file, line: 14, text: "fs.remove(\"a\", { recursive: false })" }),
+      at({ rule: "no-raw-file-call", file, line: 15, text: "fs.remove(\"a\", { \"recursive\": true })" }),
+      at({ rule: "no-raw-file-call", file, line: 16, text: "fs.remove(\"a\", { recursive })" }),
+      at({ rule: "no-raw-file-call", file, line: 17, text: "fs.remove(\"a\", { [\"recursive\"]: true })" }),
+      at({ rule: "no-raw-file-call", file, line: 18, text: "fs.remove(\"a\", { force: true, ...options })" }),
+      at({ rule: "no-raw-file-call", file, line: 19, text: "fs.remove(\"a\", options)" }),
+      at({ rule: "no-raw-file-call", file, line: 20, text: "fs.remove(...all)" }),
+      at({ rule: "no-raw-file-call", file, line: 21, text: "disk[\"remove\"](\"a\", { recursive: true })" }),
+      at({ rule: "no-raw-file-call", file, line: 24, text: "copy" }),
+      at({ rule: "no-raw-file-call", file, line: 25, text: "exists: later" }),
+      at({ rule: "no-raw-file-call", file, line: 26, text: "readDirectory: later" }),
+      at({ rule: "no-raw-file-call", file, line: 27, text: "readFileString: later" }),
+      at({ rule: "no-raw-file-call", file, line: 28, text: "copy: later" }),
+      at({ rule: "no-raw-file-call", file, line: 29, text: "exists: later" }),
+      at({ rule: "no-raw-file-call", file, line: 30, text: "(fs.remove)(\"a\", { recursive: true })" }),
+      at({ rule: "no-raw-file-call", file, line: 31, text: "fs.remove(\"a\", { __proto__: { recursive: true } })" }),
+      at({ rule: "no-raw-file-call", file, line: 32, text: "fs.remove(\"a\", { \"__proto__\": options })" })
+    ])
+  }))
+
+live("a raw file call is not reported in the module of the file calls or outside src, and in src a member of an imported name, a remove of one entry and a member that is only declared are not reported", () =>
+  Effect.gen(function*() {
+    const allowed = [
+      "import { Effect, type FileSystem, Option } from \"effect\"",
+      "import * as Files from \"./files\"",
+      "declare const fs: FileSystem.FileSystem",
+      "declare const timer: { readonly remove: (home: string) => Effect.Effect<void> }",
+      "export const some = Option.exists(Option.some(1), (value) => value > 0)",
+      "export const inBrackets = Option[\"exists\"]",
+      "export const { exists } = Option",
+      "export const names = Files.readDirectory(\"a\")",
+      "export const one = fs.remove(\"a\")",
+      "export const forced = fs.remove(\"a\", { force: true })",
+      "export const inQuotes = fs.remove(\"a\", { \"force\": true })",
+      "export const each = Effect.forEach([\"a\"], fs.remove, { concurrency: 1 })",
+      "export const off = timer.remove(\"home\")",
+      "export const declared = { exists: true, copy: 1, readFileString: \"\", readDirectory: [], remove: 0 }",
+      "export interface Probe { readonly exists: boolean; readonly copy: () => void }",
+      "export const word = \"fs.exists(path) fs.remove(path, { recursive: true })\"",
+      "export const from = (copy: { readonly from: string }) => copy.from",
+      "export const kind = fs.stat(\"a\")",
+      "export const entries = fs.readDirectoryEntries(\"a\")",
+      "export const made = fs.makeDirectory(\"a\", { recursive: true })",
+      "export let holder: unknown = [{ deep: { exists, copy: 1 } }]",
+      "holder = { exists, readDirectory: holder }",
+      ";({ holder = { exists } } = { holder })",
+      "for (const each of [{ exists }]) void each",
+      ";({ exists: holder } = Option)",
+      "export const oneInParentheses = (fs.remove)(\"a\", { force: true })"
+    ]
+    const elsewhere = ["src/files.ts", "scripts/tool.ts", "tests/engine.test.ts", "tests/support/fake.ts"]
+    const violations = yield* found({ "src/engine.ts": allowed, ...Object.fromEntries(elsewhere.map((file) => [file, RAW_FILE_CALLS])) }, ["."])
+    expect(violations).toEqual([])
+    const deeper = yield* found({ "src/commands/files.ts": ["declare const fs: { exists: (path: string) => boolean }", "export const there = fs.exists(\"a\")"] }, ["src"])
+    expect(deeper).toEqual([at({ rule: "no-raw-file-call", file: "src/commands/files.ts", line: 2, text: "fs.exists" })])
+  }))
+
 live("a directory is checked in every TypeScript and JavaScript file, whatever the extension", () =>
   Effect.gen(function*() {
     const comment = ["// a comment", "export const answer = 42"]

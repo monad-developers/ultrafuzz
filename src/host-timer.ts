@@ -2,6 +2,7 @@ import { createHash } from "node:crypto"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { Context, Duration, Effect, FileSystem, Layer, Schema } from "effect"
+import { existsFollowingLinks } from "./files"
 import { exitCode, Subprocess } from "./subprocess"
 
 class HostTimerFailure extends Schema.TaggedError<HostTimerFailure>()("HostTimerFailure", { message: Schema.String }) {}
@@ -69,6 +70,8 @@ export class HostTimer extends Context.Service<HostTimer, {
         const fs = yield* FileSystem.FileSystem
         const subprocess = yield* Subprocess
 
+        const onDisk = Effect.provideService(FileSystem.FileSystem, fs)
+
         const filesOf = (home: string) => {
           const timer = timerUnitOf(home)
           return { timer, paths: [join(place.unitDirectory, `${unitNameOf(home)}.service`), join(place.unitDirectory, timer)] as const }
@@ -119,7 +122,7 @@ export class HostTimer extends Context.Service<HostTimer, {
 
         const remove = Effect.fn("HostTimer.remove")(function*(home: string) {
           const { paths, timer } = filesOf(home)
-          const present = yield* inWordsOfTheSystem(Effect.forEach(paths, (path) => fs.exists(path), { concurrency: 1 }), "read")
+          const present = yield* inWordsOfTheSystem(Effect.forEach(paths, (path) => onDisk(existsFollowingLinks(path)), { concurrency: 1 }), "read")
           if (!present.includes(true)) return
           const disabled = yield* Effect.exit(systemctl("disable", "--now", timer))
           yield* deleted(paths)

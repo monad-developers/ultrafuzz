@@ -2,7 +2,18 @@ import { isAbsolute, join, resolve } from "node:path"
 import { Console, Context, DateTime, Effect, FileSystem, Layer, Option, Result, Schema } from "effect"
 import { create as createTar } from "tar"
 import type { Config } from "./config"
-import { ANY_EXECUTE_BIT, BYTES_PER_MEBIBYTE, failInSystemWords, type FileSystemFailure, isFile, isInside, sha256OfFile } from "./files"
+import {
+  ANY_EXECUTE_BIT,
+  BYTES_PER_MEBIBYTE,
+  copyWholeTree,
+  failInSystemWords,
+  type FileSystemFailure,
+  isFile,
+  isInside,
+  namesInAnyOrder,
+  readTextWithoutByteOrderMark,
+  sha256OfFile
+} from "./files"
 import type { Credential } from "./routes"
 import { parsedJson, sentenceOf } from "./thrown"
 import { checked, ExecutorName, type ExecutorRecord, RunBuild, RunId, RunRecord, WorkerJob } from "./types"
@@ -207,7 +218,7 @@ export const stageRuntime = Effect.fn("Executor.stageRuntime")(function*(place: 
   const bundle = join(place.packageRoot, "dist/worker.js")
   if (!(yield* isFile(bundle))) return yield* workerBundleMissing()
   yield* fs.copyFile(bundle, stagedWorkerBundle(place.stagingDirectory))
-  yield* fs.copy(join(place.packageRoot, "plugins"), join(destination, "plugins"), { overwrite: true })
+  yield* copyWholeTree({ from: join(place.packageRoot, "plugins"), to: join(destination, "plugins"), existingFiles: "replaced" })
 }, failInSystemWords)
 
 const READABLE_BY_THE_HARNESS_USER = { directory: 0o755, executable: 0o755, file: 0o644 }
@@ -238,8 +249,7 @@ export const admitStagedInputs: (
 )
 
 export const tarOfDirectory = Effect.fn("Executor.tarOfDirectory")(function*(pack: { readonly directory: string; readonly archive: string }) {
-  const fs = yield* FileSystem.FileSystem
-  const names = yield* fs.readDirectory(pack.directory)
+  const names = yield* namesInAnyOrder(pack.directory)
   yield* Effect.tryPromise({
     try: () => createTar({ file: pack.archive, cwd: pack.directory, portable: true, strict: true }, names.map((name) => `./${name}`)),
     catch: (cause) => refused(sentenceOf(cause))
@@ -261,8 +271,7 @@ export const jobAtHandOver = Effect.fn("Executor.jobAtHandOver")(function*(start
   readonly stagingDirectory: string
   readonly timeoutSeconds: number
 }) {
-  const fs = yield* FileSystem.FileSystem
-  const text = yield* fs.readFileString(join(start.stagingDirectory, "job.json"))
+  const text = yield* readTextWithoutByteOrderMark(join(start.stagingDirectory, "job.json"))
   const staged = yield* parsedJson(text, refused)
   if (!isTrustedAsWorkerJob(staged)) return yield* refused("The staged job.json is not a worker job.")
   const now = yield* DateTime.now

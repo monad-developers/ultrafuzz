@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { dirname, join, relative } from "node:path"
 import { Cause, Clock, Console, Deferred, Duration, Effect, FileSystem, Option, Result, Schema, Stream } from "effect"
-import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, notRegularFile } from "./files"
+import { copyOneFileOrLink, failInSystemWords, FileSystemFailure, ifPresent, notRegularFile, sortedNamesIn } from "./files"
 import { asThrownByTheSystem, pathExists } from "./harnesses"
 import type { WalkStep } from "./redaction"
 import { FAILURE_EXIT_CODE, ProcessExit, Stop } from "./runtime"
@@ -63,9 +63,9 @@ export const eachWorkspaceFile = <E, R>(walk: {
 }): Effect.Effect<WalkStep, E, R | FileSystem.FileSystem> => {
   const below: (directory: string) => Effect.Effect<WalkStep, E, R | FileSystem.FileSystem> = Effect.fn("ExportChild.eachWorkspaceFile")(function*(directory: string) {
     const fs = yield* FileSystem.FileSystem
-    const listed = yield* Effect.result(failInSystemWords(fs.readDirectory(directory)))
+    const listed = yield* Effect.result(failInSystemWords(sortedNamesIn(directory)))
     if (Result.isFailure(listed)) yield* walk.onUnreadable(listed.failure)
-    for (const name of Result.isSuccess(listed) ? [...listed.success].sort() : []) {
+    for (const name of Result.isSuccess(listed) ? listed.success : []) {
       if (directoriesThatAreNotSource.has(name)) continue
       const path = join(directory, name)
       const info = yield* Effect.result(failInSystemWords(fs.lstat(path)))
@@ -126,7 +126,7 @@ const copyTreeWithoutLinks: (
     const fs = yield* FileSystem.FileSystem
     if (!(yield* pathExists(copy.from))) return
     yield* directoryWithoutLinks(below, copy.to)
-    for (const name of [...(yield* fs.readDirectory(copy.from))].sort()) {
+    for (const name of yield* sortedNamesIn(copy.from)) {
       const entry = { from: join(copy.from, name), to: join(copy.to, name) }
       const info = yield* fs.lstat(entry.from)
       if (info.type === "Directory") yield* copyTreeWithoutLinks(below, entry)

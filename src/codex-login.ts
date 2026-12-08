@@ -1,7 +1,7 @@
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { DateTime, Effect, FileSystem, Option, type PlatformError, Predicate, Schema } from "effect"
-import { ifPresent } from "./files"
+import { ifPresent, readTextWithoutByteOrderMark } from "./files"
 import { isLoginFile, type Route } from "./routes"
 import { sentenceOf } from "./thrown"
 
@@ -74,7 +74,7 @@ const smallFileOnHost = Effect.fn("CodexLogin.smallFileOnHost")(function*(path: 
   if (Option.isNone(info)) return { _tag: "Absent" } satisfies FileOnHost
   if (info.value.type !== "File") return { _tag: "NotAFile" } satisfies FileOnHost
   if (Number(info.value.size) > LOGIN_FILE_LIMIT_BYTES) return { _tag: "TooLarge" } satisfies FileOnHost
-  const text = yield* fs.readFileString(path)
+  const text = yield* readTextWithoutByteOrderMark(path)
   return (Buffer.byteLength(text) > LOGIN_FILE_LIMIT_BYTES ? { _tag: "TooLarge" } : { _tag: "Text", text }) satisfies FileOnHost
 })
 

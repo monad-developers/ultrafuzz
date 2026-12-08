@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { Console, DateTime, Effect, FileSystem, Option, Ref, Result, Schema } from "effect"
-import { failInSystemWords, ifPresent, OWNER_ONLY_FILE, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
+import { failInSystemWords, ifPresent, OWNER_ONLY_FILE, readTextWithoutByteOrderMark, TEMPORARY_FILE_REMOVAL_LIMIT } from "./files"
 import { WorkspaceHome } from "./home"
 import { HostTimer, timerUnitOf } from "./host-timer"
 import { lock, type LockPolicy, registryPolicy } from "./lock"
@@ -58,8 +58,7 @@ export const automaticCleanupLine = (stored: Omit<AutomaticCleanup, "schema">) =
 const fileOf = Effect.map(WorkspaceHome, (home) => join(home, DECISION_FILE))
 
 const stored = Effect.gen(function*() {
-  const fs = yield* FileSystem.FileSystem
-  const text = yield* ifPresent(fs.readFileString(yield* fileOf))
+  const text = yield* ifPresent(readTextWithoutByteOrderMark(yield* fileOf))
   return { present: Option.isSome(text), decision: Option.flatMap(text, storedDecision) }
 })
 

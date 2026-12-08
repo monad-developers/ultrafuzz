@@ -1,7 +1,16 @@
 import { createHash } from "node:crypto"
 import { dirname, join, resolve, sep } from "node:path"
 import { Context, Effect, FileSystem, Layer, Option, Schema } from "effect"
-import { failInSystemWords, type FileSystemFailure, ifPresent, isInside, isText, textWithByteOrderMarkKept } from "./files"
+import {
+  failInSystemWords,
+  type FileSystemFailure,
+  ifPresent,
+  isInside,
+  isText,
+  namesInAnyOrder,
+  readTextWithoutByteOrderMark,
+  textWithByteOrderMarkKept
+} from "./files"
 import { WorkspaceHome } from "./home"
 import { parsedJson } from "./thrown"
 import { Harness, type InputRecord } from "./types"
@@ -95,6 +104,8 @@ const unavailable = (profile: Profile): ProfileError => new ProfileError({ messa
 const make = Effect.fn("ProfileCatalog.make")(function*(root: string) {
   const fs = yield* FileSystem.FileSystem
 
+  const onDisk = Effect.provideService(FileSystem.FileSystem, fs)
+
   const filesOf: (directory: string, prefix: string) => Effect.Effect<Array<string>, ProfileError | FileSystemFailure> = Effect.fn("ProfileCatalog.filesOf")(
     function*(directory: string, prefix: string) {
       const found: Array<string> = []
@@ -160,7 +171,7 @@ const make = Effect.fn("ProfileCatalog.make")(function*(root: string) {
     if (harness !== undefined && !profile.harnesses.includes(harness)) {
       return yield* new ProfileError({ message: `Profile ${name} does not support ${harness}. Supported: ${profile.harnesses.join(", ")}` })
     }
-    if (!isNotBlank(yield* fs.readFileString(join(directory, PROMPT_FILE)))) return yield* new ProfileError({ message: `Profile ${name} has an empty prompt.` })
+    if (!isNotBlank(yield* onDisk(readTextWithoutByteOrderMark(join(directory, PROMPT_FILE))))) return yield* new ProfileError({ message: `Profile ${name} has an empty prompt.` })
     yield* filesOf(directory, "")
     return profile
   }, failInSystemWords)
@@ -171,7 +182,7 @@ const make = Effect.fn("ProfileCatalog.make")(function*(root: string) {
     if (isInside(source, target)) return yield* new ProfileError({ message: "A staged profile must be outside its source directory." })
     const paths = yield* filesOf(source, "")
     yield* fs.makeDirectory(target, { recursive: true })
-    if ((yield* fs.readDirectory(target)).length > 0) return yield* new ProfileError({ message: `Profile destination is not empty: ${target}` })
+    if ((yield* onDisk(namesInAnyOrder(target))).length > 0) return yield* new ProfileError({ message: `Profile destination is not empty: ${target}` })
     const digest = createHash("sha256")
     for (const path of paths) {
       const bytes = yield* fs.readFile(join(source, path))
@@ -189,7 +200,7 @@ const make = Effect.fn("ProfileCatalog.make")(function*(root: string) {
       return yield* new ProfileError({ message: `Profile ${profile.name} requires --properties <file | run-id>.` })
     }
     if (!Number.isFinite(context.timeout_seconds) || context.timeout_seconds <= 0) return yield* new ProfileError({ message: "Prompt timeout must be positive." })
-    return promptText(context, yield* fs.readFileString(join(profile.directory, PROMPT_FILE)))
+    return promptText(context, yield* onDisk(readTextWithoutByteOrderMark(join(profile.directory, PROMPT_FILE))))
   }, failInSystemWords)
 
   return { list, load, stage, renderPrompt }

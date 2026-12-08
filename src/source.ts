@@ -10,7 +10,9 @@ import {
   type FileSystemFailure,
   ifPresent,
   isInside,
+  removeWholeTree,
   sha256OfFile,
+  sortedNamesIn,
   textWithByteOrderMarkKept,
   TREE_REMOVAL_LIMIT
 } from "./files"
@@ -112,7 +114,7 @@ export const stagingOperations = Effect.gen(function*() {
   const temporaryDirectoryIn = (directory: string, prefix: string) =>
     Effect.acquireRelease(
       fs.makeTempDirectory({ directory, prefix }),
-      (path) => fs.remove(path, { recursive: true, force: true }).pipe(Effect.timeoutOption(TREE_REMOVAL_LIMIT), Effect.ignore)
+      (path) => files(removeWholeTree(path)).pipe(Effect.timeoutOption(TREE_REMOVAL_LIMIT), Effect.ignore)
     )
 
   const refuseLinkThatLeavesOrLoops = Effect.fn("SourceStaging.refuseLinkThatLeavesOrLoops")(function*(link: {
@@ -157,7 +159,7 @@ export const stagingOperations = Effect.gen(function*() {
       if (info.type === "Directory") {
         const leftOutPathsOfCommit: Array<string> = []
         yield* fs.makeDirectory(destination, { recursive: true })
-        for (const name of [...(yield* fs.readDirectory(source))].sort()) {
+        for (const name of yield* files(sortedNamesIn(source))) {
           if (!NAMES_LEFT_OUT_AT_ANY_DEPTH.has(name)) {
             leftOutPathsOfCommit.push(...(yield* copyWithoutLeftOutNames({ source: join(source, name), destination: join(destination, name), root, tree })))
           } else if (tree === "fresh-clone" && !gitItselfWrote(name)) leftOutPathsOfCommit.push(relative(root, join(source, name)))
@@ -257,7 +259,7 @@ export const stagingOperations = Effect.gen(function*() {
 
   const replaceWorkspace = Effect.fn("SourceStaging.replaceWorkspace")(function*(staged: { readonly destination: string; readonly clean: string }) {
     const workspace = join(staged.destination, WORKSPACE_DIRECTORY)
-    yield* fs.remove(workspace, { recursive: true, force: true })
+    yield* files(removeWholeTree(workspace))
     yield* fs.rename(staged.clean, workspace)
     return workspace
   })
@@ -294,7 +296,7 @@ export const stagingOperations = Effect.gen(function*() {
         else if (info.type === "File") hash.update(`F\0${name}\0${info.mode & ANY_EXECUTE_BIT ? "x" : "-"}\0${yield* files(sha256OfFile(path))}\0`)
         else {
           hash.update(`D\0${name}\0`)
-          for (const child of [...(yield* fs.readDirectory(path))].sort()) yield* add(join(path, child), name ? `${name}/${child}` : child)
+          for (const child of yield* files(sortedNamesIn(path))) yield* add(join(path, child), name ? `${name}/${child}` : child)
         }
       },
       failInSystemWords
@@ -343,7 +345,7 @@ export const stagingOperations = Effect.gen(function*() {
       })
     }
     yield* Effect.uninterruptible(Effect.gen(function*() {
-      yield* fs.remove(destination, { recursive: true, force: true })
+      yield* files(removeWholeTree(destination))
       yield* fs.rename(temporary, destination)
     }))
     return records

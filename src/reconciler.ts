@@ -4,7 +4,7 @@ import { packageOutputs } from "./artifacts"
 import { tokenValuesOnHost } from "./codex-login"
 import { type Config, variableNamedBy, Workspace } from "./config"
 import { type ExecutorFailure, ExecutorRegistry, type Observation, type OmittedOutput, type ExecutorRefused } from "./executor"
-import { failInSystemWords, type FileSystemFailure, isFile, isNonemptyFile } from "./files"
+import { failInSystemWords, type FileSystemFailure, isFile, isNonemptyFile, removeWholeTree } from "./files"
 import { WorkspaceHome } from "./home"
 import type { LockFailed } from "./lock"
 import { type PublicationFailed, Publisher, type ResultsMerged } from "./publish"
@@ -249,7 +249,7 @@ export class RunReconciler extends Context.Service<RunReconciler, {
       const files = Effect.provideService(FileSystem.FileSystem, fs)
 
       const downloadIntoFreshDirectory = Effect.fn("RunReconciler.downloadIntoFreshDirectory")(function*(record: RunRecord, destination: string) {
-        yield* fs.remove(destination, { recursive: true, force: true })
+        yield* files(removeWholeTree(destination))
         const executor = yield* executors.get(record.executor.name)
         const omitted = yield* executor.downloadOutputs({ record, destination })
         yield* fs.makeDirectory(destination, { recursive: true })

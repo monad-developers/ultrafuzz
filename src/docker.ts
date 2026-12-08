@@ -39,7 +39,7 @@ import {
   WORKER_COMMAND,
   workerBundleMissing
 } from "./executor"
-import { BYTES_PER_MEBIBYTE, failInSystemWords, isFile, sizeOfRegularFile, textWithByteOrderMarkKept } from "./files"
+import { BYTES_PER_MEBIBYTE, copyWholeTree, failInSystemWords, isFile, removeWholeTree, sizeOfRegularFile, textWithByteOrderMarkKept } from "./files"
 import { redactedSentence } from "./redaction"
 import { checked, type ExecutorRecord, type ExecutorResources, isRunId, RunId, RunRecord } from "./types"
 
@@ -304,7 +304,7 @@ export const dockerExecutor = Effect.gen(function*() {
   const removedFile = (file: string) => withinCleanupLimit(fs.remove(file, { force: true }))
 
   const privateDirectory = (prefix: string) =>
-    Effect.acquireRelease(fs.makeTempDirectory({ prefix }), (directory) => withinCleanupLimit(fs.remove(directory, { recursive: true, force: true })))
+    Effect.acquireRelease(fs.makeTempDirectory({ prefix }), (directory) => withinCleanupLimit(onDisk(removeWholeTree(directory))))
 
   const requireHostCapacity = Effect.fn("Docker.requireHostCapacity")(function*(resources: ExecutorResources) {
     const refusal = hostRefusal(resources, yield* exited({ args: ["info", "--format", HOST_CAPACITY_FORMAT] }))
@@ -333,7 +333,7 @@ export const dockerExecutor = Effect.gen(function*() {
     yield* fs.makeDirectory(join(context, "dist"))
     yield* fs.copyFile(sources.bundle, join(context, "dist/worker.js"))
     yield* fs.chmod(join(context, "dist/worker.js"), READABLE_BY_EVERY_USER)
-    yield* fs.copy(join(packageRoot, "plugins"), join(context, "plugins"))
+    yield* onDisk(copyWholeTree({ from: join(packageRoot, "plugins"), to: join(context, "plugins"), existingFiles: "kept" }))
     return context
   })
 

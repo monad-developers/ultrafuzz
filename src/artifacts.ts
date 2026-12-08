@@ -5,7 +5,7 @@ import { Context, Effect, Exit, FileSystem, Option, Schema } from "effect"
 import { Document, isScalar, parse, Scalar, stringify } from "yaml"
 import { TOKENS_MAY_REMAIN } from "./codex-login"
 import type { OmittedOutput } from "./executor"
-import { failInSystemWords, isInside, isText, sizeOfRegularFile, TREE_REMOVAL_LIMIT } from "./files"
+import { failInSystemWords, isInside, isText, removeWholeTree, sizeOfRegularFile, TREE_REMOVAL_LIMIT } from "./files"
 import { OWNERSHIP_MANIFEST } from "./publish"
 import { asBuffer, eachOutputInNameOrder, gunzippedUpTo, isRedactionTemporary, type OutputEntry, redactText, type Unpacked } from "./redaction"
 import type { RunRecord } from "./types"
@@ -80,7 +80,7 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   const stage = yield* Effect.acquireRelease(
     fs.makeTempDirectory({ directory: dirname(destination), prefix: ".ultrafuzz-artifacts-" }),
     (path, exit) => {
-      const removed = fs.remove(path, { recursive: true, force: true })
+      const removed = removeWholeTree(path)
       return (Exit.isSuccess(exit) ? Effect.orDie(removed) : Effect.ignore(removed)).pipe(Effect.timeoutOption(TREE_REMOVAL_LIMIT))
     }
   )
@@ -146,6 +146,6 @@ export const packageOutputs = Effect.fn("ArtifactPackager.packageOutputs")(funct
   found.redactions += run.count + usage.count
   yield* fs.writeFileString(join(stage, "run.yml"), run.text, { mode: 0o600 })
   yield* fs.writeFileString(join(stage, "usage.yml"), usage.text, { mode: 0o600 })
-  yield* Effect.uninterruptible(Effect.andThen(fs.remove(destination, { recursive: true, force: true }), fs.rename(stage, destination)))
+  yield* Effect.uninterruptible(Effect.andThen(removeWholeTree(destination), fs.rename(stage, destination)))
   return { omitted, redactions: found.redactions }
 }, failInSystemWords, Effect.scoped)
