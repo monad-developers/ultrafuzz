@@ -1,7 +1,7 @@
 {
   "name": "ultrafuzz",
-  "version": "0.2.0-experimental",
-  "description": "Prompt-driven audits on Docker or Modal (experimental)",
+  "version": "0.2.0",
+  "description": "Prompt-driven audits on Docker or Modal",
   "license": "MIT",
   "type": "module",
   "bin": {

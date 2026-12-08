@@ -1,4 +1,4 @@
-# Ultrafuzz v0.2 (experimental)
+# Ultrafuzz
 
 <img src="docs/assets/ultrafuzz-logo.svg" alt="Ultrafuzz logo" width="96" height="96" />
 
@@ -6,9 +6,9 @@ Ultrafuzz v0.2 is a command-line runner for prompt-driven security audits on Doc
 
 Ultrafuzz starts one security audit from one prompt and brings the agent's `report.md` back to your machine. A profile supplies the prompt and its skills. The agent harness (Claude Code, OpenCode or Codex) controls the audit and any subagents. The runner does the rest: launch, timeouts, one continuation when the report is missing, collection, and optional publication to GitHub.
 
-> **Experimental release (`0.2.0-experimental`)**
+> **Status of version `0.2.0`**
 >
-> This release has no compatibility with v0.1. The [evidence matrix](docs/status.md#evidence-matrix) lists the real runs for each executor, harness, auth mode and profile. No real run has completed on Docker, which the steps below use. No test calls a model. Expect failures, and expect the interface to change. See [Status](docs/status.md).
+> This release has no compatibility with v0.1. Real runs have ended with a report on Modal, with OpenCode, Codex and Claude Code, each with an API key: the [evidence matrix](docs/status.md#evidence-matrix) lists the real runs for each executor, harness, auth mode and profile. No real run has completed on Docker, which the steps below use, and no real run has used a subscription route. No test calls a model. The interface can still change before version 1.0. See [Status](docs/status.md).
 
 > **Security note**
 >

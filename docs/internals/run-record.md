@@ -43,7 +43,7 @@ A run record is the JSON object in `runs/<id>/run.json`. Its schema name is `ult
 
 ## The build of ultrafuzz
 
-`ultrafuzz_version` is the version of the package, and many commits have the same version. `ultrafuzz_build` says which build made a run:
+`ultrafuzz_version` is the version of the package, and many commits have the same version. No command checks the value. A record of a build from before the release holds `0.2.0-experimental`: every command reads such a record, and an update keeps the value. `ultrafuzz_build` says which build made a run:
 
 ```json
 "ultrafuzz_build": {

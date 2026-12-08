@@ -326,6 +326,27 @@ live("status shows no build line for a record from before the key existed and fo
     }
   }))
 
+const VERSION_OF_AN_EARLIER_BUILD = "0.2.0-experimental"
+
+live("a record with the version 0.2.0-experimental of an earlier build is read by status, wait, collect and list, and an update of the record keeps that version", () =>
+  Effect.gen(function*() {
+    const fs = yield* FileSystem.FileSystem
+    const home = yield* workspace
+    yield* settledRun(home, { ultrafuzz_version: VERSION_OF_AN_EARLIER_BUILD })
+    const text = `${id}  baseline  succeeded (completed)\nReport: ${reportOf(home)}\n`
+    for (const command of ["status", "wait", "collect"]) {
+      expect(yield* cli(home, command, id)).toEqual({ code: 0, err: "", out: text })
+      expect(memberAt(objectIn((yield* cli(home, command, id, "--json")).out), "run", "ultrafuzz_version")).toBe(VERSION_OF_AN_EARLIER_BUILD)
+    }
+    expect(yield* cli(home, "list")).toEqual({ code: 0, err: "", out: `${id}  baseline  ${repository}  succeeded (completed)  ${reportOf(home)}\n` })
+    yield* writeRecord(home, finished(home, { ultrafuzz_version: VERSION_OF_AN_EARLIER_BUILD, collection: FAILED_BEFORE }))
+    const waited = objectIn((yield* cli(home, "wait", id, "--json")).out)
+    expect(memberAt(waited, "run", "collection", "error")).toBe(STORE_FAILURE)
+    const stored = objectIn(yield* fs.readFileString(join(home, "runs", id, "run.json")))
+    expect(memberAt(stored, "collection", "error")).toBe(STORE_FAILURE)
+    expect(memberAt(stored, "ultrafuzz_version")).toBe(VERSION_OF_AN_EARLIER_BUILD)
+  }))
+
 live("launch takes the auth mode from --auth: a word that is no mode is refused by the command line, and a mode that the harness does not offer by the launch, before a run is recorded", () =>
   Effect.gen(function*() {
     const home = yield* workspace

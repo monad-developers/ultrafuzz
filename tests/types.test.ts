@@ -63,6 +63,12 @@ test("a run record with every field and one with only the required fields are bo
   expect(isRunRecord(finished())).toBe(true)
 })
 
+test("a run record with the version 0.2.0-experimental of an earlier build is a run record", () => {
+  expect(isRunRecord({ ...record(), ultrafuzz_version: "0.2.0-experimental" })).toBe(true)
+  expect(isRunRecord({ ...finished(), ultrafuzz_version: "0.2.0-experimental" })).toBe(true)
+  expect(isRunRecord({ ...record(), ultrafuzz_version: 2 })).toBe(false)
+})
+
 test("a run record with the provider and the auth mode of its route and one without them are both run records, and a provider or a mode that no route has is refused", () => {
   const routed = (route: unknown) => ({ ...record(), harness: { ...record().harness, ...Object(route) } })
   expect(isRunRecord(record())).toBe(true)

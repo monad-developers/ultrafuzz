@@ -4,8 +4,8 @@ This page lists the three bundled profiles and describes their inputs and their 
 
 | Profile | What it does | Harnesses | Inputs |
 | --- | --- | --- | --- |
-| `v2/pareto` | Pareto v2 security review: many independent hunters, merges, verification and appeals. Work in progress. | `opencode`, `codex`, `claude-code` | The source. Optional `threat-model` input. |
-| `v2/property-specification-collaborative` | Eight lenses each write a property catalog and share one log file. A fan-in merges the catalogs into `report.md` with stable IDs (`P-001`, ...). Work in progress. | `claude-code`, `opencode`, `codex` | The source. Optional offline copies of the pinned references. |
+| `v2/pareto` | Pareto v2 security review: many independent hunters, merges, verification and appeals. | `opencode`, `codex`, `claude-code` | The source. Optional `threat-model` input. |
+| `v2/property-specification-collaborative` | Eight lenses each write a property catalog and share one log file. A fan-in merges the catalogs into `report.md` with stable IDs (`P-001`, ...). | `claude-code`, `opencode`, `codex` | The source. Optional offline copies of the pinned references. |
 | `v2/stateful-fuzzing` | Implements the supplied properties and runs a bounded stateful fuzzing campaign. | `claude-code`, `opencode`, `codex` | The source and a properties report (`--properties`, required). |
 
 The [evidence matrix](status.md#evidence-matrix) lists the real runs of each profile with each harness. Each real `v2/stateful-fuzzing` run there took its properties from the real `v2/property-specification-collaborative` run with the same harness on the same target. The only deliverable of each profile is `report.md`. A launch with a harness that the profile does not list fails before execution.
@@ -35,9 +35,9 @@ The run records the package version, the profile name and a digest of the instal
 
 **A workspace with an older copy of `v2/pareto`.** `init` installs only the files that are missing. It adds the new files of the profile to an older copy, and it keeps the older `profile.json`, `prompt.mdx` and `SKILL.md`. The result is a mix of two versions: it still lists OpenCode only, so a launch with Codex or Claude Code is refused, and its digest is the digest of neither version. To get the new profile, remove `<home>/prompts/v2/pareto` and run `init` again. `<home>` is `~/.ultrafuzz` unless you selected another workspace. Copy your own edits of the profile to another place first, because the removal deletes them.
 
-## Pareto v2 (work in progress)
+## Pareto v2
 
-`v2/pareto` is the default profile, and the template that `init` writes names it. It is set up for OpenCode, Codex and Claude Code. **The [evidence matrix](status.md#evidence-matrix) lists the real runs of this profile with each harness. The matrix counts the real runs that ended with a report. It does not show how the coordinating session delegated: see [Not proven](status.md#not-proven). The three runs with OpenCode that ended with a report used the model `deepseek/deepseek-v4.1-flash-1017`, on Modal with `cpu = 8`. For Codex and Claude Code the tests check only that the profile loads and that its configuration is written. Expect failures.**
+`v2/pareto` is the default profile, and the template that `init` writes names it. It is set up for OpenCode, Codex and Claude Code. **The [evidence matrix](status.md#evidence-matrix) lists the real runs of this profile with each harness. The matrix counts the real runs that ended with a report. It does not show how the coordinating session delegated: see [Not proven](status.md#not-proven). The three runs with OpenCode that ended with a report used the model `deepseek/deepseek-v4.1-flash-1017`, on Modal with `cpu = 8`. For Codex and Claude Code the tests check only that the profile loads and that its configuration is written.**
 
 The profile contains the Pareto v2 workflow from [Can open-weight models achieve frontier security performance?](https://www.monad.xyz/blog/can-open-weight-models-achieve-frontier-security-performance):
 

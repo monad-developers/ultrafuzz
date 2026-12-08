@@ -1,8 +1,6 @@
 name: Check
 on:
   pull_request:
-  push:
-    branches: [release/v0.2.0]
 permissions:
   contents: read
 jobs:

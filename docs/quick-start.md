@@ -9,7 +9,7 @@ You need:
 - A Linux x86-64 machine with Docker Engine. Your user must be able to run `docker`. The worker image builds for amd64 only.
 - [Bun](https://bun.sh) 1.3 or later, and Git. Install Git LFS if the target uses it.
 - An API key in an environment variable. The harness selects the provider: `opencode` runs OpenRouter models, `codex` runs OpenAI models and `claude-code` runs Anthropic models. This page uses `opencode` with an OpenRouter key, which is what the template selects. [Codex and Claude Code](#codex-and-claude-code) shows the other two.
-- At least the CPUs and memory that the `[docker]` table asks for. The template asks for 8 CPUs and 65536 MiB, the resources of the completed `v2/pareto` runs. A launch fails when the Docker host has less: lower `cpu` and `memory_mib` in the `[docker]` table for a smaller machine.
+- At least the CPUs and memory that the `[docker]` table asks for. The template asks for 8 CPUs and 65536 MiB, the resources of the `v2/pareto` runs with OpenCode that ended with a report. A launch fails when the Docker host has less: lower `cpu` and `memory_mib` in the `[docker]` table for a smaller machine.
 
 Build and initialize:
 
