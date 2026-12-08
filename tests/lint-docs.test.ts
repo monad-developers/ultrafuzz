@@ -265,6 +265,36 @@ live("a command line of ultrafuzz is reported when its first word that is no opt
     expect(violations).toEqual([unknownCommand(1, "frobnicate"), unknownCommand(1, "frobnicate"), unknownCommand(1, "frobnicate"), unknownCommand(4, "frobnicate")])
   }), READS_THE_COMMAND_TREE)
 
+live("a backslash at the end of a shell comment joins no line, so a command line behind a comment line and behind a line that ends in a comment is read", () =>
+  Effect.gen(function*() {
+    const violations = yield* foundInWorkTree({
+      ...TREE,
+      [PAGE]: [
+        `${FENCE}sh`,
+        "# an example \\",
+        "ultrafuzz frobnicate",
+        "ultrafuzz list # a note \\",
+        "ultrafuzz frobnicate",
+        "ultrafuzz launch example --label '# no comment' \\",
+        "  --json",
+        FENCE
+      ]
+    })
+    expect(violations).toEqual([unknownCommand(3, "frobnicate"), unknownCommand(5, "frobnicate")])
+  }), READS_THE_COMMAND_TREE)
+
+live("a link of an HTML tag is read with double quotes, with single quotes and with no quotes, and with spaces around the equals sign", () =>
+  Effect.gen(function*() {
+    const violations = yield* foundInWorkTree({
+      ...TREE,
+      [PAGE]: [
+        `<img src='assets/gone.svg'> <a href=gone.md>text</a> <a href = "internals/gone.md">text</a>`,
+        `<img src='assets/chart.svg'> <a href=page.md>text</a> <a href='https://example.com/gone'>text</a>`
+      ]
+    })
+    expect(violations).toEqual([deadLink(1, "assets/gone.svg"), deadLink(1, "gone.md"), deadLink(1, "internals/gone.md")])
+  }))
+
 live("a command line passes with a command of the command tree, with a placeholder for the command and with no command, and a word behind `--`, a line of another program, a line behind a variable and a line in a block that is no shell block are not read", () =>
   Effect.gen(function*() {
     const violations = yield* foundInWorkTree({
