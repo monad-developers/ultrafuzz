@@ -265,7 +265,16 @@ onModal("a run on a real public target ends with a local report and no publicati
     expect(report).toContain("Exec in home: ok")
     expect(report).toContain("Lock: ok")
     expect(report).toContain("Database: wal")
-    expect(done.usage).toEqual({ input_tokens: 10, output_tokens: 5, cost_usd: 0.25, cost_provenance: expect.stringContaining("OpenCode native") })
+    expect(done.usage).toEqual({
+      input_tokens: 10,
+      uncached_input_tokens: 7,
+      cached_input_tokens: 2,
+      cache_write_input_tokens: 1,
+      output_tokens: 5,
+      reasoning_output_tokens: 2,
+      cost_usd: 0.25,
+      cost_provenance: expect.stringContaining("OpenCode native")
+    })
     expect(readFileSync(join(home, "runs", run.id, "collected/raw/sessions/ses_modaltest.json"), "utf8")).toContain('"type":"step-finish"')
     expect(done.omitted.map((item) => item.path).filter((path) => path.startsWith("raw/sessions"))).toEqual([])
     expectNoKey(join(home, "runs", run.id))
@@ -392,6 +401,10 @@ onModal("cleanup deletes the Volume of a run that ended longer ago than the rete
     progress.passed++
   }), 10 * MINUTE)
 
+const CODEX_TOKENS = { input_tokens: 30, uncached_input_tokens: 12, cached_input_tokens: 10, cache_write_input_tokens: 8, output_tokens: 4, reasoning_output_tokens: 1 } as const
+
+const CLAUDE_TOKENS = { input_tokens: 20, uncached_input_tokens: 6, cached_input_tokens: 12, cache_write_input_tokens: 2, output_tokens: 3, reasoning_output_tokens: null } as const
+
 const DIRECT_ROUTES = [
   {
     harness: "codex",
@@ -402,10 +415,9 @@ const DIRECT_ROUTES = [
     key: OPENAI_KEY,
     session: "0199c0de-0000-7000-8000-0000000c0de1",
     usage: {
-      input_tokens: 30,
-      output_tokens: 4,
+      ...CODEX_TOKENS,
       cost_usd: null,
-      cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
+      cost_provenance: "Codex native response tokens; no cost estimate: the price table has no price for the model ID fake-fast"
     },
     lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"', "Forced login method: none"]
   },
@@ -417,7 +429,7 @@ const DIRECT_ROUTES = [
     shown: "",
     key: CHATGPT_LOGIN,
     session: "0199c0de-0000-7000-8000-0000000c0de1",
-    usage: { input_tokens: 30, output_tokens: 4, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." },
+    usage: { ...CODEX_TOKENS, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." },
     lines: ["Provider lines in config.toml: 0", 'Credential store: cli_auth_credentials_store = "file"', 'Forced login method: forced_login_method = "chatgpt"']
   },
   {
@@ -428,7 +440,7 @@ const DIRECT_ROUTES = [
     shown: "ANTHROPIC_API_KEY",
     key: ANTHROPIC_KEY,
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
-    usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
+    usage: { ...CLAUDE_TOKENS, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
     lines: ["Base address: none"]
   },
   {
@@ -440,8 +452,7 @@ const DIRECT_ROUTES = [
     key: CLAUDE_TOKEN,
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: {
-      input_tokens: 6,
-      output_tokens: 3,
+      ...CLAUDE_TOKENS,
       cost_usd: 0.5,
       cost_provenance:
         "Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. Claude Code latest cumulative result.total_cost_usd per session; estimate"

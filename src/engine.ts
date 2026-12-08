@@ -478,7 +478,16 @@ export class Engine extends Context.Service<Engine, {
           continuation: null,
           inputs: [],
           omitted: [],
-          usage: { input_tokens: null, output_tokens: null, cost_usd: null, cost_provenance: "unknown" },
+          usage: {
+            input_tokens: null,
+            uncached_input_tokens: null,
+            cached_input_tokens: null,
+            cache_write_input_tokens: null,
+            output_tokens: null,
+            reasoning_output_tokens: null,
+            cost_usd: null,
+            cost_provenance: "unknown"
+          },
           executor: executorRecord({ executor, id, requestedTimeoutSeconds }),
           collection: { ...NOTHING_COLLECTED },
           publication: {

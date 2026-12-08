@@ -85,7 +85,7 @@ effort = "high"
 
 The workflow asks for maximum reasoning effort. `max` is the value that the OpenCode runs used. Whether Codex and Claude Code accept `max` for a model is not tested, so the two examples use `high`.
 
-A run on Codex records its tokens and no cost, whatever the profile: see [Result package](results.md).
+A run on Codex with an API key records its tokens and a cost estimate from list prices, whatever the profile, when the price table has its model: see [Result package](results.md#the-cost-of-a-run).
 
 The workflow requests 16 CPUs, 64 GiB of memory and a 24-hour limit. A profile cannot change the resources of a run: they come from the table of the executor in `~/.ultrafuzz/ultrafuzz.toml`. The template that `init` writes has the resources of the three completed runs, 8 CPUs and 65,536 MiB, in both tables. The Docker host must have that many CPUs and that much memory, or the launch fails: lower the two values in the `[docker]` table for a smaller machine. On Modal the longest run is 86,100 seconds, which is five minutes less than 24 hours, and the template sets it. The `[docker]` table of the template keeps a limit of 21,600 seconds (6 hours). Raise it for a full review:
 

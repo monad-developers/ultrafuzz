@@ -18,7 +18,7 @@ raw/agents/       when the run wrote them
 raw/workspace/    when the run wrote them
 ```
 
-`run.yml` records the source and the cloned commit, the profile digest, the harness, its version, the model and the effort, the times, the continuation, the outcome and the omissions. It also holds the prompt of the run in the key `prompt`: the text of `prompt.txt` after redaction, character for character, with its line ends, its blank lines and its last newlines. When redaction changed the prompt, `prompt_redactions` counts the replacements, and the text is then not the text that the harness got. The count holds the replacements that the worker made in `prompt.txt` before the collection and those that the collection made on this machine. A package without `prompt.txt` has neither key. The continuation message is not part of `prompt`; it is the file `raw/continuation.txt`. The harness block of `run.yml` also has `provider` (`openrouter`, `openai` or `anthropic`) and `auth` (`api-key` or `subscription`), the model route of the run. A run of an earlier commit of this release has neither key: it ran through OpenRouter with an API key. `status` prints the two values in its text as the line `Model route: <provider>, <auth mode>`. For a run on a subscription that has a cost estimate, `status` prints one more line: `Cost: ≈ $1.23 (subscription estimate)`. A run of Codex on a ChatGPT subscription has no estimate and so no such line: its line is `Model route: openai, subscription`.
+`run.yml` records the source and the cloned commit, the profile digest, the harness, its version, the model and the effort, the times, the continuation, the outcome and the omissions. It also holds the prompt of the run in the key `prompt`: the text of `prompt.txt` after redaction, character for character, with its line ends, its blank lines and its last newlines. When redaction changed the prompt, `prompt_redactions` counts the replacements, and the text is then not the text that the harness got. The count holds the replacements that the worker made in `prompt.txt` before the collection and those that the collection made on this machine. A package without `prompt.txt` has neither key. The continuation message is not part of `prompt`; it is the file `raw/continuation.txt`. The harness block of `run.yml` also has `provider` (`openrouter`, `openai` or `anthropic`) and `auth` (`api-key` or `subscription`), the model route of the run. A run of an earlier commit of this release has neither key: it ran through OpenRouter with an API key. `status` prints the two values in its text as the line `Model route: <provider>, <auth mode>`.
 
 `run.yml` also says which build of ultrafuzz made the run, in the key `ultrafuzz_build` after `executor`:
 
@@ -42,13 +42,122 @@ ultrafuzz_build:
 
 The same object is in `runs/<run-id>/run.json` and in the `run` object of the JSON output, and `status` prints it as one line ([Command line](cli.md)).
 
-`usage.yml` records the token counts and the cost estimate that were available, with the source of the estimate in `cost_provenance`. The source depends on the harness:
+## The usage of a run
 
-- OpenCode: the costs of the finished steps that OpenCode itself recorded, summed over all sessions. This is an estimate.
-- Claude Code: the total cost that Claude Code reports, the last cumulative figure of each session. It is marked as an estimate.
-- Claude Code on a Claude subscription: the same figure, which Claude Code computes on the client from the token prices of the API. It is an estimate and no charge: the run was not charged per token, and the figure is no invoice. When Claude Code printed a result line, `cost_provenance` starts with `Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token.` A run that ended before a result line has no figure: `cost_usd` is `null` and `cost_provenance` is `unavailable`, as for a run with an API key. The figure is never written as zero: when Claude Code reports no cost, or a cost of zero, `cost_usd` is `null`.
-- Codex: the token counts of the native session files, and no cost. `cost_usd` is `null`, and `cost_provenance` is `Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge`. Ultrafuzz has no price list for the OpenAI API, so the charge of such a run is on the usage page of the OpenAI account. A Codex run without token records in its session files gets the token counts of the completed turns of the lead session, also without a cost.
-- Codex on a ChatGPT subscription: the same token counts, and no cost. The run was not charged per token, and Ultrafuzz writes no estimate for it. `cost_usd` is `null` and never zero, and `cost_provenance` is `ChatGPT subscription; no charge per token; token counts from the native rollouts.` For a run without token records in its session files it is `ChatGPT subscription; no charge per token; token counts from the completed lead turns; subagents may be absent.` How much of the allowance of the plan a run used is not recorded.
+`usage.yml` records the token counts and the cost of the run that were available. The same object is `usage` in `runs/<run-id>/run.json` and in the `run` object of the JSON output. It has the same eight keys, in this order, for every harness and every model route:
+
+| Key | Meaning |
+|---|---|
+| `input_tokens` | All input tokens of the run: the sum of the three parts below. |
+| `uncached_input_tokens` | The input tokens that were not read from a cache and not written to one. |
+| `cached_input_tokens` | The input tokens that were read from a cache. |
+| `cache_write_input_tokens` | The input tokens that were written to a cache. |
+| `output_tokens` | All output tokens of the run. The reasoning tokens are a part of them. |
+| `reasoning_output_tokens` | The output tokens that were reasoning. |
+| `cost_usd` | The cost of the run in US dollars, by the rule of its route. |
+| `cost_provenance` | One sentence that says whose figure the cost is, or why there is none. |
+
+- A count is a number, or `null` when the harness did not report it. `null` is not zero.
+- A count is the sum over every session of the run, the lead session and the sessions of its subagents. Each response, each step and each session counts once. When one of them does not report a count, the sum of that key is `null`.
+- The three parts of the input are known only as far as the harness reports them. A step of OpenCode or a result of Claude Code without cache counts has `input_tokens` equal to `uncached_input_tokens`, and the two cache keys are `null`. A response of Codex without `cache_write_input_tokens` has its cache writes inside `uncached_input_tokens`, and one without `cached_input_tokens` has `uncached_input_tokens` as `null`, because Codex reports only the sum.
+- A run of an earlier commit of this release has only `input_tokens`, `output_tokens`, `cost_usd` and `cost_provenance`. For a Claude Code run of such a commit, `input_tokens` was the part that was not cached alone. It is now the sum, as it always was for OpenCode and for Codex.
+
+`status`, `wait`, `collect`, `publish` and `cancel` print the usage in two lines, `Tokens:` with the cached share and `Cost:` with a mark that says whose estimate it is ([Command line](cli.md#output-and-exit-codes)).
+
+Each harness reports its tokens in its own form. This table says where each count comes from:
+
+| Key | OpenCode | Claude Code | Codex |
+|---|---|---|---|
+| Read from | The finished steps of every session in the session database. | The last result line of each session, which is cumulative: `modelUsage`, summed over the models. | The `token_usage_record` lines of the session files, one for each response ID. |
+| `uncached_input_tokens` | `tokens.input` | `inputTokens` | `input_tokens` less the two cache counts |
+| `cached_input_tokens` | `tokens.cache.read` | `cacheReadInputTokens` | `cached_input_tokens` |
+| `cache_write_input_tokens` | `tokens.cache.write` | `cacheCreationInputTokens` | `cache_write_input_tokens` |
+| `input_tokens` | The sum of the three parts. | The sum of the three parts. | `input_tokens`: Codex reports the sum. |
+| `output_tokens` | `tokens.output` plus `tokens.reasoning`: OpenCode reports the two apart. | `outputTokens`, which holds the reasoning tokens. | `output_tokens`, which holds the reasoning tokens. |
+| `reasoning_output_tokens` | `tokens.reasoning` | `thinkingTokens` | `reasoning_output_tokens` |
+
+When the first source is not there, the worker reads a smaller one. For OpenCode and for Codex, `cost_provenance` then names the smaller source:
+
+- OpenCode without a session database: the `step_finish` events that the lead session printed, each step once. The subagents are then absent.
+- Claude Code with a result line that has no `modelUsage`: the `usage` object of that line, which holds the lead session alone (`input_tokens`, `cache_read_input_tokens`, `cache_creation_input_tokens`, `output_tokens` and `output_tokens_details.thinking_tokens`).
+- Codex with a session file that has no `token_usage_record` line: the last running total of that file (`total_token_usage`). The running totals are cumulative, so only the last one counts, and a file with token records is never counted by its totals. A session file with neither adds nothing.
+- Codex without a token count in any session file: the `turn.completed` events that the lead session printed. The subagents are then absent.
+
+### The cost of a run
+
+One rule gives the cost of a run on every route:
+
+1. When the harness reports a cost for the run, `cost_usd` is that figure, and `cost_provenance` says whose figure it is.
+2. When the harness reports tokens and no cost, `cost_usd` is an estimate from the list prices in the price table of ultrafuzz, and `cost_provenance` says that it is an estimate, from which date the prices are, and that it is not the charge.
+3. On a subscription route no figure is a charge, and `cost_provenance` says so first.
+
+No figure is an invoice. The charge of a run is on the usage page of the account at the provider. `cost_usd` is `null` when there is no figure, and it is never written as zero in place of an unknown value.
+
+| Route | `cost_usd` | `cost_provenance` |
+|---|---|---|
+| OpenCode on OpenRouter | The costs of the finished steps that OpenCode recorded in its database, summed over every session. It is the figure of OpenCode. | `OpenCode native completed step-finish.cost across all sessions; estimate, unfinished steps may be absent` |
+| Claude Code on the Anthropic API | The total cost that Claude Code reports, the last cumulative figure of each session. It is the estimate of Claude Code itself. | `Claude Code latest cumulative result.total_cost_usd per session; estimate` |
+| Claude Code on a Claude subscription | The same figure. It is not a charge. | `Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. Claude Code latest cumulative result.total_cost_usd per session; estimate` |
+| Codex on the OpenAI API | An estimate from the price table, because Codex reports tokens and no cost. | `Estimate from list prices of 2026-12-07 (https://developers.openai.com/api/docs/pricing), not the charge; Codex native response tokens at the prices of gpt-5.6-luna, cache writes at the lowest listed cache-write price` |
+| Codex on a ChatGPT subscription | `null`. | `ChatGPT subscription; no charge per token; token counts from the native rollouts.` |
+
+More sentences, each for one case:
+
+- `unavailable`: the run ended before the harness reported any usage. Every count and the cost are `null`.
+- `unknown`: the record of a run that has not ended.
+- `OpenCode completed lead step_finish.cost; estimate, subagents may be absent`: an OpenCode run without a session database. The cost is the sum of the steps that the lead session printed.
+- `Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. Claude Code reported a cost of zero, which is recorded as unknown`: Claude Code on a subscription reported a cost of zero. `cost_usd` is `null`, because zero would read as a charge of nothing.
+- `Estimate from list prices of <date> (<address>), not the charge; Codex native response tokens at the prices of <model>, cache writes at the input price`: the estimate of a Codex run whose model has no price for a cache write in the table, or whose session files do not report the cache writes.
+- `Estimate from list prices of <date> (<address>), not the charge; Codex native response tokens at the prices of <model>, cache writes at the lowest listed cache-write price where a response reports them and at the input price where it does not`: the estimate of a Codex run in which some responses report their cache writes and others do not, for a model that has a price for a cache write.
+- `Estimate from list prices of <date> (<address>), not the charge; Codex completed lead turns at the prices of <model>, cache writes at <price>; subagents may be absent`: the estimate of a Codex run without a token count in its session files. It covers the lead session alone.
+- `Codex native response tokens; no cost estimate: the price table has no price for the model ID <model>`: the model of the run is not in the price table. The token counts are recorded, and `cost_usd` is `null`.
+- `Codex native response tokens; no cost estimate: a token count is missing`: the model has a price, and Codex did not report the cached tokens or the output tokens, so a part of the tokens has no known price.
+- `Codex completed lead turns; subagents may be absent; no cost estimate: ...`: the two sentences above for a run without a token count in its session files.
+- `ChatGPT subscription; no charge per token; token counts from the completed lead turns; subagents may be absent.`: a Codex run on a ChatGPT subscription without a token count in its session files.
+
+Notes on the subscription routes:
+
+- Claude Code on a Claude subscription: Claude Code computes the figure on the client from the token prices of the API. The run was not charged per token. A run that ended before a result line has no figure: `cost_usd` is `null` and `cost_provenance` is `unavailable`, as for a run with an API key.
+- Codex on a ChatGPT subscription: the run was not charged per token, and ultrafuzz writes no estimate for it, also when the price table has the model. How much of the allowance of the plan a run used is not recorded.
+
+### The estimate from list prices
+
+The estimate of a Codex run with an API key is this sum, divided by one million and rounded to a millionth of a dollar:
+
+```text
+uncached_input_tokens    × input price
+cached_input_tokens      × cached input price
+cache_write_input_tokens × cache-write price
+output_tokens            × output price
+```
+
+The prices are US dollars for one million tokens, from the price table. For example, a run on `gpt-5.6-luna` with 400,000 input tokens that were not cached, 4,000,000 cached input tokens, 1,600,000 cache-write tokens and 300,000 output tokens has the estimate 0.4 × 0.20 + 4 × 0.02 + 1.6 × 0.25 + 0.3 × 1.20 = 0.92 dollars.
+
+When some responses of a run report their cache writes and others do not, `cache_write_input_tokens` is `null`, and the estimate does not lose the writes that were reported. It has them at the cache-write price. The cache writes of the other responses are inside `uncached_input_tokens`, at the input price. For example, a run on `gpt-5.6-luna` with two responses of 1,000,000 input tokens and 50,000 output tokens each, one with 900,000 cache-write tokens and no cached tokens, and one with 600,000 cached tokens and no count of its cache writes, has the estimate 0.5 × 0.20 + 0.6 × 0.02 + 0.9 × 0.25 + 0.1 × 1.20 = 0.457 dollars.
+
+The estimate is not the charge, for these reasons:
+
+- The prices are the list prices of the standard tier for a request of up to 272,000 input tokens, as they were on the date in the sentence. Another tier, a longer request, a discount and a later price change are not known to ultrafuzz.
+- The estimate is a low value for the cache writes. The price page lists two prices for a cache write, one for a cache that is kept 30 minutes and one for 12 hours, and does not say which one a request pays. The table holds the lower one. A model without a cache-write price in the table has its cache writes at the input price. For the one model whose cache-write prices were read, the input price is below both of them.
+- Only tokens are counted. A tool of the provider that has a price of its own is not in the estimate.
+- The reasoning tokens are a part of the output tokens and are priced as output.
+
+### The price table
+
+The price table is the file `src/list-prices.ts`. It is code: a run reads no price from the configuration, from a profile, from an environment variable or from the network, and the worker bundle holds the table of its build. Each entry has the model ID, the prices for input, cached input, a cache write (when one was read) and output, the address of the page that was read, and the date of the reading.
+
+| Model ID | Input | Cached input | Cache write | Output | Read on |
+|---|---|---|---|---|---|
+| `gpt-5.6-luna` | 0.20 | 0.02 | 0.25 | 1.20 | 2026-12-07 |
+| `gpt-6-luna` | 0.10 | 0.01 | none | 0.50 | 2026-12-07 |
+| `gpt-5.6-terra` | 2.00 | 0.20 | none | 12.00 | 2026-12-07 |
+| `gpt-5.6-sol` | 5.00 | 0.50 | none | 30.00 | 2026-12-07 |
+
+All four were read from `https://developers.openai.com/api/docs/pricing`, standard tier, requests of up to 272,000 input tokens. The cache-write price of `gpt-5.6-luna` is the price for 30 minutes; the page lists 0.50 for 12 hours.
+
+- A model has a price only under its exact ID, as `harness.model` of the record has it. A model that is not in the table gets no estimate.
+- To add a model or to change a price, edit the entry in `src/list-prices.ts` with the address of the page and the date on which you read it, change the table above, and adapt the tests that pin the prices in `tests/harness-adapters.test.ts`. When the page lists more than one cache-write price, write the lowest. Leave `cacheWrite` out when the page has none.
+- A changed price is used by runs that a later build launches. The record of an earlier run keeps its estimate, and its sentence names the date of the prices that made it.
 
 The worker makes no network request of its own to price a run, and the package has no price file.
 

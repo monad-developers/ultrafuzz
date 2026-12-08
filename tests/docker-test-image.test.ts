@@ -65,6 +65,10 @@ for (const image of FAKE_OPENCODE_OF_EACH_IMAGE) {
     }))
 }
 
+const CODEX_TOKENS = { input_tokens: 30, uncached_input_tokens: 12, cached_input_tokens: 10, cache_write_input_tokens: 8, output_tokens: 4, reasoning_output_tokens: 1 } as const
+
+const CLAUDE_TOKENS = { input_tokens: 20, uncached_input_tokens: 6, cached_input_tokens: 12, cache_write_input_tokens: 2, output_tokens: 3, reasoning_output_tokens: null } as const
+
 const ROUTE_HARNESSES = [
   {
     harness: "codex",
@@ -74,10 +78,9 @@ const ROUTE_HARNESSES = [
     shown: "CODEX_API_KEY",
     session: "0199c0de-0000-7000-8000-0000000c0de1",
     usage: {
-      input_tokens: 30,
-      output_tokens: 4,
+      ...CODEX_TOKENS,
       cost_usd: null,
-      cost_provenance: "Codex native response tokens; no price catalog for the direct OpenAI route, see the OpenAI usage page for the charge"
+      cost_provenance: "Codex native response tokens; no cost estimate: the price table has no price for the model ID gpt-example"
     },
     lines: [
       "Provider lines in config.toml: 0",
@@ -93,7 +96,7 @@ const ROUTE_HARNESSES = [
     variable: "ULTRAFUZZ_CODEX_AUTH_JSON",
     shown: "",
     session: "0199c0de-0000-7000-8000-0000000c0de1",
-    usage: { input_tokens: 30, output_tokens: 4, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." },
+    usage: { ...CODEX_TOKENS, cost_usd: null, cost_provenance: "ChatGPT subscription; no charge per token; token counts from the native rollouts." },
     lines: [
       "Provider lines in config.toml: 0",
       'Credential store: cli_auth_credentials_store = "file"',
@@ -108,7 +111,7 @@ const ROUTE_HARNESSES = [
     variable: "ANTHROPIC_API_KEY",
     shown: "ANTHROPIC_API_KEY",
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
-    usage: { input_tokens: 6, output_tokens: 3, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
+    usage: { ...CLAUDE_TOKENS, cost_usd: 0.5, cost_provenance: "Claude Code latest cumulative result.total_cost_usd per session; estimate" },
     lines: ["Base address: none", "Arguments: --print --verbose --output-format stream-json --permission-mode bypassPermissions --strict-mcp-config --setting-sources user --model claude-example"]
   },
   {
@@ -119,8 +122,7 @@ const ROUTE_HARNESSES = [
     shown: "CLAUDE_CODE_OAUTH_TOKEN",
     session: "c1a0de00-0000-4000-8000-0000000c0de2",
     usage: {
-      input_tokens: 6,
-      output_tokens: 3,
+      ...CLAUDE_TOKENS,
       cost_usd: 0.5,
       cost_provenance:
         "Token-price estimate at API list prices; the run used a Claude subscription and was not charged per token. Claude Code latest cumulative result.total_cost_usd per session; estimate"

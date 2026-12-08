@@ -102,7 +102,7 @@ cat > /dev/null
 raw="$HOME/../../outputs/raw"
 echo '{"type":"thread.started","thread_id":"0199c0de-0000-7000-8000-0000000c0de1"}'
 mkdir -p "$CODEX_HOME/sessions"
-echo '{"type":"token_usage_record","payload":{"response_id":"resp_1","usage":{"input_tokens":30,"cached_input_tokens":10,"output_tokens":4}}}' > "$CODEX_HOME/sessions/rollout-test.jsonl"
+echo '{"type":"token_usage_record","payload":{"response_id":"resp_1","usage":{"input_tokens":30,"cached_input_tokens":10,"cache_write_input_tokens":8,"output_tokens":4,"reasoning_output_tokens":1,"total_tokens":34}}}' > "$CODEX_HOME/sessions/rollout-test.jsonl"
 {
   echo "# Route report"
   echo
@@ -114,7 +114,7 @@ echo '{"type":"token_usage_record","payload":{"response_id":"resp_1","usage":{"i
   echo "Credential store: $(grep 'cli_auth_credentials_store' "$CODEX_HOME/config.toml")"
   echo "Arguments: $*"
 } > "$raw/report.md"
-echo '{"type":"turn.completed","usage":{"input_tokens":30,"output_tokens":4}}'
+echo '{"type":"turn.completed","usage":{"input_tokens":30,"cached_input_tokens":10,"cache_write_input_tokens":8,"output_tokens":4,"reasoning_output_tokens":1}}'
 EOF
 COPY <<'EOF' /usr/local/bin/claude
 #!/bin/sh
@@ -133,7 +133,7 @@ echo '{"type":"system","session_id":"'"$session"'"}'
   echo "Base address: ${ANTHROPIC_BASE_URL:-none}"
   echo "Arguments: $*"
 } > "$raw/report.md"
-echo '{"type":"result","session_id":"'"$session"'","total_cost_usd":0.5,"usage":{"input_tokens":6,"output_tokens":3}}'
+echo '{"type":"result","session_id":"'"$session"'","total_cost_usd":0.5,"usage":{"input_tokens":6,"cache_creation_input_tokens":2,"cache_read_input_tokens":12,"output_tokens":3}}'
 EOF
 RUN chmod 755 /usr/local/bin/codex /usr/local/bin/claude \
     && test "$(codex --version)" = "0.0.0-test" && test "$(claude --version)" = "0.0.0-test"
