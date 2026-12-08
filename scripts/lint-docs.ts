@@ -44,7 +44,7 @@ const CODE_SPAN = /(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)/g
 
 const LINK = /\]\(([^()\s]+)\)/g
 
-const LINK_OF_AN_HTML_TAG = /\b(?:src|href)="([^"]+)"/g
+const LINK_OF_AN_HTML_TAG = /\b(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)'|([^\s"'<>]+))/g
 
 const HEADING = /^ {0,3}#{1,6}\s+(.+?)(?:\s+#+)?\s*$/
 
@@ -128,13 +128,15 @@ const spansOf = (line: Line): ReadonlyArray<Placed> =>
 
 const linksOf = (line: Line): ReadonlyArray<Placed> => {
   const text = line.text.replace(CODE_SPAN, (span) => " ".repeat(span.length))
-  return [LINK, LINK_OF_AN_HTML_TAG].flatMap((form) => [...text.matchAll(form)].map((match) => ({ line: line.number, column: match.index + 1, text: match[1] ?? "" })))
+  return [LINK, LINK_OF_AN_HTML_TAG].flatMap((form) => [...text.matchAll(form)].map((match) => ({ line: line.number, column: match.index + 1, text: match[1] ?? match[2] ?? match[3] ?? "" })))
 }
 
 const rowOfOneOptionOf = (line: Line): ReadonlyArray<Placed> => {
   const row = ROW_OF_ONE_OPTION.exec(line.text)
   return row === null ? [] : [{ line: line.number, column: 1, text: `${row[1] ?? ""} ${row[2] ?? ""}` }]
 }
+
+const endsInAShellComment = (text: string): boolean => [...text.matchAll(WORD_OF_A_COMMAND_LINE)].some((word) => word[0].startsWith(START_OF_A_SHELL_COMMENT))
 
 const shellLinesOf = (lines: ReadonlyArray<Line>): ReadonlyArray<Placed> => {
   const whole: Array<Placed> = []
@@ -144,7 +146,7 @@ const shellLinesOf = (lines: ReadonlyArray<Line>): ReadonlyArray<Placed> => {
     const joined: Placed = open === undefined
       ? { line: line.number, column: line.text.length - line.text.trimStart().length + 1, text: part }
       : { ...open, text: `${open.text} ${part}` }
-    if (part.endsWith("\\")) open = { ...joined, text: joined.text.slice(0, -1).trimEnd() }
+    if (part.endsWith("\\") && !endsInAShellComment(joined.text)) open = { ...joined, text: joined.text.slice(0, -1).trimEnd() }
     else {
       whole.push(joined)
       open = undefined
