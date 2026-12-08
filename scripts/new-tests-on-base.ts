@@ -83,8 +83,9 @@ const pathsWithStatus = (statuses: string): ReadonlyArray<string> =>
 const registrationsAt = (commit: string, paths: ReadonlyArray<string>): ReadonlyArray<Registration> =>
   paths.flatMap((path) => registrationsIn({ path, text: answerOf(["show", `${commit}:${path}`]) }))
 
-const kindIn = (earlier: ReadonlyArray<Registration>, test: Registration): Kind | "same" => {
-  const withThisTitle = earlier.filter((old) => keyOf(old.title) === keyOf(test.title))
+const kindIn = (earlier: ReadonlyArray<Registration>, later: ReadonlyArray<Registration>) => (test: Registration): Kind | "same" => {
+  const stays = (old: Registration): boolean => later.some((now) => now.file === old.file && now.text === old.text)
+  const withThisTitle = earlier.filter((old) => keyOf(old.title) === keyOf(test.title) && (old.file === test.file || !stays(old)))
   if (withThisTitle.length === 0) return "added"
   return withThisTitle.some((old) => old.text === test.text) ? "same" : "changed"
 }
@@ -128,42 +129,46 @@ const section = (heading: string, lines: ReadonlyArray<string>): ReadonlyArray<s
 
 const marksIn = (text: string): ReadonlyArray<string> => text.split("\n").flatMap((line) => MARK_LINE.exec(line.trim())?.[1] ?? [])
 
+const marksOfNoTest = (marks: ReadonlyArray<string>): ReadonlyArray<string> =>
+  section("These lines of the pull request text name no new or changed test that passes on the old source. Remove them:", marks.map((mark) => `${MARK}${mark}`))
+
 const checked = (): number => {
   const title = `New and changed tests of ${shortOf(head)} on ${SOURCE}/ of ${shortOf(base)}`
   if (git(["diff", "--quiet", base, head, "--", SOURCE]).code === 0) {
     say([...uncommitted, `${title}: the change touches no file under ${SOURCE}/, so there is nothing to check.`])
     return 0
   }
-  const earlier = registrationsAt(base, pathsWithStatus("MD"))
-  const tests = registrationsAt(head, pathsWithStatus("AM")).flatMap((test) => {
-    const kind = kindIn(earlier, test)
+  const later = registrationsAt(head, pathsWithStatus("AM"))
+  const kindOf = kindIn(registrationsAt(base, pathsWithStatus("MD")), later)
+  const tests = later.flatMap((test) => {
+    const kind = kindOf(test)
     return kind === "same" ? [] : [{ ...test, kind }]
   })
+  const marked = marksIn(process.env[TEXT_OF_THE_PULL_REQUEST] ?? "")
   if (tests.length === 0) {
-    say([...uncommitted, `${title}: the change adds or changes no test under ${TESTS}/, so there is nothing to run.`])
-    return 0
+    say([...uncommitted, `${title}: the change adds or changes no test under ${TESTS}/, so there is nothing to run.`, ...marksOfNoTest(marked)])
+    return marked.length > 0 ? FOUND : 0
   }
   const scratch = realpathSync(mkdtempSync(join(tmpdir(), "ultrafuzz-old-source-")))
   process.on("exit", () => rmSync(scratch, { recursive: true, force: true }))
   const judged = judgedOn(scratch, tests)
-  const marked = marksIn(process.env[TEXT_OF_THE_PULL_REQUEST] ?? "")
   const passed = judged.filter((one) => one.state === "passed")
   const withoutMark = passed.filter((one) => !marked.includes(one.test))
-  const marksOfNoTest = marked.filter((mark) => !passed.some((one) => one.test === mark))
+  const withoutTest = marked.filter((mark) => !passed.some((one) => one.test === mark))
   const inState = (state: State): ReadonlyArray<string> => judged.filter((one) => one.state === state).map((one) => `${one.kind} ${one.test}`)
   say([
     ...uncommitted,
     title,
     ...section(`These tests pass on the old source. Such a test proves nothing about the change of ${SOURCE}/:`, withoutMark.map((one) => `${one.kind} ${one.test}`)),
     ...section("A test may pass there by intent. Then say so in the text of the pull request, with one line for each test:", withoutMark.map((one) => `${MARK}${one.test}`)),
-    ...section("These lines of the pull request text name no new or changed test that passes on the old source. Remove them:", marksOfNoTest.map((mark) => `${MARK}${mark}`)),
+    ...marksOfNoTest(withoutTest),
     ...section("These tests pass on the old source, and the text of the pull request says so:", passed.filter((one) => marked.includes(one.test)).map((one) => `${one.kind} ${one.test}`)),
     ...section("These tests fail on the old source:", inState("failed")),
     ...section("These tests did not run, because their file does not load with the old source. That shows that the file needs the change, and not that an assertion does:", inState("not loaded")),
     ...section("These tests are skipped on this host:", inState("skipped")),
     ...section("These tests are not in the report of the test run, so nothing is known about them:", inState("not found"))
   ])
-  return withoutMark.length > 0 || marksOfNoTest.length > 0 ? FOUND : 0
+  return withoutMark.length > 0 || withoutTest.length > 0 ? FOUND : 0
 }
 
 process.exitCode = checked()

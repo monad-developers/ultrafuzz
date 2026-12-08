@@ -158,19 +158,26 @@ const atListPrice = (tokens: PricedTokens, price: ListPrice): number => {
 }
 
 interface CountedByCodex {
-  readonly tokens: Tokens
+  readonly responses: ReadonlyArray<Tokens>
   readonly source: string
   readonly caveat: string
 }
 
-const estimateOfCodexCost = ({ tokens, source, caveat }: CountedByCodex, model: string): Cost => {
+const WRITE_PRICE = "the lowest listed cache-write price"
+const INPUT_PRICE = "the input price"
+const WRITE_PRICE_WHERE_REPORTED = `${WRITE_PRICE} where a response reports them and at ${INPUT_PRICE} where it does not`
+
+const estimateOfCodexCost = ({ responses, source, caveat }: CountedByCodex, model: string): Cost => {
   const price = Option.getOrUndefined(listPriceOf(model))
   if (price === undefined) return { cost_usd: null, cost_provenance: `${source}${caveat}; no cost estimate: the price table has no price for the model ID ${model}` }
-  const { uncached, cached, cacheWrite, output } = tokens
+  const { uncached, cached, output } = totalOfEach(responses)
   if (uncached === null || cached === null || output === null) return { cost_usd: null, cost_provenance: `${source}${caveat}; no cost estimate: a token count is missing` }
-  const priceOfAWrite = cacheWrite !== null && price.cacheWrite !== undefined ? "the lowest listed cache-write price" : "the input price"
+  const reportedWrites = responses.map((response) => response.cacheWrite).filter(isCounted)
+  const cacheWrite = reportedWrites.reduce((total, written) => total + written, 0)
+  const whereReported = reportedWrites.length === responses.length ? WRITE_PRICE : WRITE_PRICE_WHERE_REPORTED
+  const priceOfAWrite = price.cacheWrite === undefined || reportedWrites.length === 0 ? INPUT_PRICE : whereReported
   return {
-    cost_usd: atListPrice({ uncached, cached, cacheWrite: cacheWrite ?? 0, output }, price),
+    cost_usd: atListPrice({ uncached, cached, cacheWrite, output }, price),
     cost_provenance: `Estimate from list prices of ${price.readOn} (${price.source}), not the charge; ${source} at the prices of ${model}, cache writes at ${priceOfAWrite}${caveat}`
   }
 }
@@ -179,22 +186,22 @@ const CHATGPT_SUBSCRIPTION = "ChatGPT subscription; no charge per token;"
 
 const usageOfCodexEvents = (events: ReadonlyArray<HarnessEvent>, { auth, model }: AccountedHarness): Usage => {
   const turns = events.filter((event) => event["type"] === "turn.completed")
-  const tokens = totalOfEach(turns.map((turn) => tokensOfCodexResponse(turn["usage"])))
+  const responses = turns.map((turn) => tokensOfCodexResponse(turn["usage"]))
   return usageWith(
-    tokens,
+    totalOfEach(responses),
     auth === "subscription"
       ? { cost_usd: null, cost_provenance: `${CHATGPT_SUBSCRIPTION} token counts from the completed lead turns; subagents may be absent.` }
-      : estimateOfCodexCost({ tokens, source: "Codex completed lead turns", caveat: "; subagents may be absent" }, model)
+      : estimateOfCodexCost({ responses, source: "Codex completed lead turns", caveat: "; subagents may be absent" }, model)
   )
 }
 
 export const usageOfCodexResponses = (responses: ReadonlyArray<unknown>, { auth, model }: AccountedHarness): Usage => {
-  const tokens = totalOfEach(responses.map(tokensOfCodexResponse))
+  const counted = responses.map(tokensOfCodexResponse)
   return usageWith(
-    tokens,
+    totalOfEach(counted),
     auth === "subscription"
       ? { cost_usd: null, cost_provenance: `${CHATGPT_SUBSCRIPTION} token counts from the native rollouts.` }
-      : estimateOfCodexCost({ tokens, source: "Codex native response tokens", caveat: "" }, model)
+      : estimateOfCodexCost({ responses: counted, source: "Codex native response tokens", caveat: "" }, model)
   )
 }
 
